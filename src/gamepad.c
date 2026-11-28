@@ -22,6 +22,7 @@ typedef struct {
 static int64_t g_fd = -1;
 static sl_pad_slot_t g_slots[PEOS_GAMEPAD_MAX];
 static void *g_listeners[SL_PAD_LISTENERS];   // the apps that said "GAMEPAD 1"
+static uint8_t g_announced[SL_PAD_LISTENERS]; // the slots each one was told are there
 static void *g_active;    // the app whose window is the active one (listening or not)
 static void *g_target;    // g_active, when it listens: who gets the records
 static uint32_t g_rumbled;   // the slots g_target made vibrate
@@ -53,6 +54,13 @@ static int sl_pad_listens(const void *app) {
     return 0;
 }
 
+static uint8_t *sl_pad_announced(const void *app) {
+    for (uint32_t i = 0u; app && i < SL_PAD_LISTENERS; i++) {
+        if (g_listeners[i] == app) return &g_announced[i];
+    }
+    return NULL;
+}
+
 static void sl_pad_send(void *app, const char *line, int n) {
     if (app && n > 0) sl_app_host_gamepad_line(app, line, (size_t)n);
 }
@@ -72,6 +80,8 @@ static void sl_pad_send_connect(void *app, uint32_t slot) {
                      (unsigned)s->info.product, (unsigned)s->info.bus, (unsigned)s->info.flags,
                      (unsigned)s->info.battery, name);
     if (n > 0 && (size_t)n < sizeof(line)) sl_pad_send(app, line, n);
+    uint8_t *a = sl_pad_announced(app);
+    if (a) *a |= (uint8_t)(1u << slot);
 }
 
 static void sl_pad_send_state(void *app, uint32_t slot, const peos_gamepad_state_t *st) {
@@ -91,6 +101,8 @@ static void sl_pad_send_disconnect(void *app, uint32_t slot) {
     int n = snprintf(line, sizeof(line), "@SLUI EVENT GAMEPAD %u %u\n", (unsigned)PEOS_GAMEPAD_DISCONNECT,
                      (unsigned)slot);
     if (n > 0 && (size_t)n < sizeof(line)) sl_pad_send(app, line, n);
+    uint8_t *a = sl_pad_announced(app);
+    if (a) *a &= (uint8_t)~(1u << slot);
 }
 
 static void sl_pad_rumble_cmd(uint32_t slot, uint16_t low, uint16_t high, uint16_t lt, uint16_t rt, uint32_t ms) {
@@ -132,6 +144,9 @@ static void sl_pad_retarget(void) {
     }
     if (next) {
         for (uint32_t i = 0u; i < PEOS_GAMEPAD_MAX; i++) {
+            const uint8_t *a = sl_pad_announced(next);
+            // Gone while the app was in the background: it is told now.
+            if (!g_slots[i].present && a && (*a & (1u << i))) sl_pad_send_disconnect(next, i);
             if (!g_slots[i].present) continue;
             sl_pad_send_connect(next, i);
             sl_pad_send_state(next, i, &g_slots[i].state);
@@ -154,7 +169,9 @@ void sl_gamepad_tick(void) {
             if (r->slot >= PEOS_GAMEPAD_MAX) continue;
             sl_pad_slot_t *s = &g_slots[r->slot];
             if (r->type == PEOS_GAMEPAD_CONNECT) {
-                memset(s, 0, sizeof(*s));
+                // A CONNECT for a slot already there: its info changed (the
+                // battery); the state stays.
+                if (!s->present) memset(s, 0, sizeof(*s));
                 s->present = 1u;
                 s->kind = r->kind;
                 s->info = r->u.info;
@@ -188,6 +205,7 @@ void sl_gamepad_app_listen(void *app, int on) {
         for (uint32_t i = 0u; i < SL_PAD_LISTENERS; i++) {
             if (g_listeners[i]) continue;
             g_listeners[i] = app;
+            g_announced[i] = 0u;
             break;
         }
     } else if (!on) {
