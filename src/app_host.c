@@ -7,6 +7,7 @@
 #include "ui_sdk.h"
 #include "clipboard.h"
 #include "file_drag.h"
+#include "gamepad.h"
 #include "render/image_decode.h"
 #include "render/blit.h"
 #include "render/pixels.h"
@@ -881,6 +882,15 @@ static void orbit_send_active(orbit_shell_t *shell, int active, int minimized) {
 
 static void orbit_on_active(void *userdata, int active, int minimized) {
     orbit_send_active((orbit_shell_t *)userdata, active, minimized);
+    // After the ACTIVE line: a window that goes gets its controllers released.
+    sl_gamepad_app_active(userdata, active);
+}
+
+// A game controller's line (gamepad.c, SLUI SDK 1.0.33): to a SLUI app that said hello.
+void sl_app_host_gamepad_line(void *app, const char *line, size_t len) {
+    orbit_shell_t *shell = (orbit_shell_t *)app;
+    if (!shell || shell->child_stdin_fd < 0 || !shell->ui.host_hello_sent || !line || !len) return;
+    (void)peos_fwrite((uint64_t)shell->child_stdin_fd, line, len);
 }
 
 static void orbit_send_fb_host_windowed(orbit_shell_t *shell) {
@@ -2325,6 +2335,30 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             sl_clipboard_open_manager_then_paste();
             return 1;
         }
+        // The game controllers (SLUI SDK 1.0.33, gamepad.c): "HOST GAMEPAD 0|1",
+        // "HOST GAMEPAD_RUMBLE slot low high lt rt ms".
+        if (orbit_token_is(host_tok, host_len, "GAMEPAD")) {
+            uint32_t on = 0u;
+            if (!orbit_parse_u32(&p, &on)) {
+                orbit_send_ui_error(shell, ORBIT_SLUI_ERR_MALFORMED, "gamepad_invalid_args");
+                return 1;
+            }
+            shell->pixels.quiet_line = 1u;
+            sl_gamepad_app_listen(shell, on ? 1 : 0);
+            return 1;
+        }
+        if (orbit_token_is(host_tok, host_len, "GAMEPAD_RUMBLE")) {
+            uint32_t v[6];
+            for (uint32_t i = 0u; i < 6u; i++) {
+                if (!orbit_parse_u32(&p, &v[i])) {
+                    orbit_send_ui_error(shell, ORBIT_SLUI_ERR_MALFORMED, "gamepad_rumble_invalid_args");
+                    return 1;
+                }
+            }
+            shell->pixels.quiet_line = 1u;
+            sl_gamepad_app_rumble(shell, v[0], v[1], v[2], v[3], v[4], v[5]);
+            return 1;
+        }
         if (orbit_token_is(host_tok, host_len, "CLIPBOARD_GET")) {
             shell->pixels.quiet_line = 1u;
             orbit_send_ui_event_clipboard(shell);
@@ -3685,6 +3719,7 @@ static void orbit_stop_process(orbit_shell_t *shell) {
     if (!shell) return;
     int64_t pid = shell->child_pid;
     uint8_t exited = 0u;
+    sl_gamepad_app_gone(shell);   // its vibrations stopped
     orbit_request_child_exit(shell);
     orbit_close_fds(shell);
     if (pid > 0) {
@@ -3805,6 +3840,7 @@ static void orbit_on_close(void *userdata) {
 
 static void orbit_mark_child_exited(orbit_shell_t *shell) {
     if (!shell) return;
+    sl_gamepad_app_gone(shell);   // its vibrations stopped
     orbit_close_fds(shell);
     shell->child_pid = -1;
     orbit_ui_storage_free(&shell->ui);

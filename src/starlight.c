@@ -11,6 +11,7 @@
 #include "ui_sdk.h"
 #include "file_drag.h"
 #include "energy.h"
+#include "gamepad.h"
 #include "starlight_input.h"
 #include "i18n.h"
 
@@ -332,6 +333,7 @@ int main(int argc, char **argv) {
         sl_windows_tick_animations(&ctx);
 
         sl_app_host_tick(&ctx);
+        sl_gamepad_tick();   // after the apps' lines: a "GAMEPAD 1" in them is known
         sl_clipboard_tick(&ctx);
 
         {
@@ -374,6 +376,7 @@ int main(int argc, char **argv) {
         if (ctx.show_perf) sl_wake_at(ctx.fps_last_ns + 1000000000ull);   // its numbers, once a second
         sl_input_wake();
         sl_app_host_wake();
+        sl_gamepad_wake();
         sl_clipboard_wake();
         sl_desk_wake(&ctx);
         sl_notify_wake();
