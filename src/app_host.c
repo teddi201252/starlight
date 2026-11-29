@@ -1177,10 +1177,16 @@ static int orbit_fb_handle_line(orbit_shell_t *shell, const char *line) {
 // again at every step of a scroll: a folder of wallpapers was decoded whole
 // at every one of them (phase 3, "Choose a file").
 #define ORBIT_IMG_CACHE 64u
+// The file looked at again (has it changed?) at most this often: a stat at
+// every frame of an app went to the disk for each of its icons (the XFS
+// driver has no inode cache), 50 000 inode reads every 10 s while Pegasus
+// drew an animation (2026-11-29).
+#define ORBIT_IMG_RECHECK_NS 1000000000ull
 typedef struct {
     char path[256];
     uint32_t w, h;          // the size asked
     uint64_t mtime_ns;      // the file's, when it was read
+    uint64_t checked_ns;    // when its mtime was last looked at
     uint64_t used;
     uint8_t failed;
     sl_image_t img;         // w x h (or smaller, when the file is)
@@ -1246,26 +1252,35 @@ static int orbit_img_shrink(const sl_image_t *src, uint32_t w, uint32_t h, sl_im
 static const sl_image_t *orbit_img_get(const char *path, uint32_t w, uint32_t h, int *failed_now) {
     *failed_now = 0;
     if (!path || !path[0] || !w || !h || strlen(path) >= sizeof(g_img_cache[0].path)) return NULL;
+    uint64_t now = peos_time_ns();
+    orbit_img_entry_t *slot = &g_img_cache[0], *have = NULL;
+    for (uint32_t i = 0u; i < ORBIT_IMG_CACHE && !have; i++) {
+        orbit_img_entry_t *e = &g_img_cache[i];
+        if (e->path[0] && e->w == w && e->h == h && !strcmp(e->path, path)) have = e;
+        else if (!e->path[0] || e->used < slot->used) slot = e;   // a free one, or the oldest
+    }
+    if (have && now - have->checked_ns < ORBIT_IMG_RECHECK_NS) {   // looked at a moment ago
+        have->used = ++g_img_tick;
+        return have->failed ? NULL : &have->img;
+    }
     peos_stat_t st;
     uint64_t mtime = (int64_t)peos_stat(path, strlen(path), &st, sizeof(st)) >= 0 ? st.mtime_ns : 0u;
-    orbit_img_entry_t *slot = &g_img_cache[0];
-    for (uint32_t i = 0u; i < ORBIT_IMG_CACHE; i++) {
-        orbit_img_entry_t *e = &g_img_cache[i];
-        if (e->path[0] && e->w == w && e->h == h && !strcmp(e->path, path) && e->mtime_ns == mtime) {
-            e->used = ++g_img_tick;
-            return e->failed ? NULL : &e->img;
-        }
-        if (!e->path[0] || e->used < slot->used) slot = e;   // a free one, or the oldest
+    if (have && have->mtime_ns == mtime) {   // the same file
+        have->checked_ns = now;
+        have->used = ++g_img_tick;
+        return have->failed ? NULL : &have->img;
     }
-    for (uint32_t i = 0u; i < ORBIT_IMG_CACHE; i++)   // a free slot before an old one
-        if (!g_img_cache[i].path[0]) {
-            slot = &g_img_cache[i];
-            break;
-        }
+    if (have) slot = have;   // changed: read again where it was
+    else
+        for (uint32_t i = 0u; i < ORBIT_IMG_CACHE; i++)   // a free slot before an old one
+            if (!g_img_cache[i].path[0]) {
+                slot = &g_img_cache[i];
+                break;
+            }
     if (slot->img.data) sl_image_free(&slot->img);
     peos_memset(slot, 0, sizeof(*slot));
     snprintf(slot->path, sizeof(slot->path), "%s", path);
-    slot->w = w, slot->h = h, slot->mtime_ns = mtime, slot->used = ++g_img_tick;
+    slot->w = w, slot->h = h, slot->mtime_ns = mtime, slot->checked_ns = now, slot->used = ++g_img_tick;
     sl_image_t full;
     peos_memset(&full, 0, sizeof(full));
     if (!sl_decode_image_file(path, &full)) {
