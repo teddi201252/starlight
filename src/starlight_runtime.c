@@ -16,6 +16,7 @@
 #include "sysmenu.h"
 #include "file_drag.h"
 #include "energy.h"
+#include "gamepad.h"
 #include "peos/thread.h"
 
 #include <stdio.h>
@@ -1187,6 +1188,8 @@ int sl_init(sl_ctx_t *ctx) {
         ctx->input_raw = 1;
     }
     sl_input_state_reset();
+    // The game controllers, for the active app that asks for them (gamepad.h).
+    sl_gamepad_init();
 
     ctx->cursor_x = ctx->fb.width / 2u;
     ctx->cursor_y = ctx->fb.height / 2u;
@@ -1209,6 +1212,7 @@ void sl_shutdown(sl_ctx_t *ctx) {
         (void)peos_fclose((uint64_t)ctx->input_fd);
         ctx->input_fd = -1;
     }
+    sl_gamepad_shutdown();
     if (ctx->frame) (void)peos_munmap((uint64_t)(uintptr_t)ctx->frame, ctx->map_bytes);
     if (ctx->phys_frame) (void)peos_munmap((uint64_t)(uintptr_t)ctx->phys_frame, ctx->phys_map_bytes);
     sl_upscale_free(&ctx->upscale);
@@ -1873,8 +1877,11 @@ void sl_frame_pace(uint64_t *next_deadline_ns, int64_t input_fd, int drew) {
             now = peos_time_ns();
         }
         if (now < *next_deadline_ns) {
-            peos_wait_item_t it = { (int32_t)input_fd, PEOS_WAIT_READ, 0 };
-            if (peos_wait(&it, 1u, *next_deadline_ns - now) > 0) {
+            // The input and the game controllers (gamepad.h): either starts the frame now.
+            int64_t pad_fd = sl_gamepad_fd();
+            peos_wait_item_t it[2] = { { (int32_t)input_fd, PEOS_WAIT_READ, 0 },
+                                       { (int32_t)pad_fd, PEOS_WAIT_READ, 0 } };
+            if (peos_wait(it, pad_fd >= 0 ? 2u : 1u, *next_deadline_ns - now) > 0) {
                 last_frame_ns = peos_time_ns();
                 idle_frames = 0;
                 if (*next_deadline_ns > last_frame_ns + SL_FRAME_NS) *next_deadline_ns = last_frame_ns + SL_FRAME_NS;
