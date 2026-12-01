@@ -7,6 +7,7 @@
 #include "render/font.h"
 #include "render/pixels.h"
 #include "window.h"
+#include "capture.h"
 #include "peos/capability_parse.h"
 #include "peos/path_scope_parse.h"
 #include "peos/lang.h"
@@ -2217,6 +2218,47 @@ static int sl_window_is_closing(const sl_window_t *win) {
     idx = sl_anim_find_slot(win->task);
     if (idx < 0) return 0;
     return g_window_anims[(size_t)idx].closing ? 1 : 0;
+}
+
+// Screen capture (capture.c): the windows that can be shared, in the dock's
+// order (pinned, open, Impostazioni), then any window the dock does not
+// show, back to front; a closing one is left out. bundles[i] is the app's
+// bundle folder ("" for none).
+size_t sl_windows_capture_order(const sl_ctx_t *ctx, sl_window_t **out, const char **bundles, size_t max) {
+    size_t n = 0u;
+    if (!out || !max || !g_windows) return 0u;
+    uint8_t taken[256];
+    memset(taken, 0, sizeof(taken));
+    sl_dock_layout_t L;
+    sl_dock_layout_ex(ctx, &L, (size_t)-1, -1);
+    size_t order[SL_DOCK_MAX + 1u], norder = 0u;
+    for (size_t k = 0u; k < L.count && norder < SL_DOCK_MAX; k++) order[norder++] = L.item[k];
+    size_t settings = sl_dock_settings_item();
+    if (settings != (size_t)-1) order[norder++] = settings;
+    for (size_t k = 0u; k < norder && n < max; k++) {
+        const sl_launcher_item_t *item = &g_launcher_items[order[k]];
+        app_instance_t *app = sl_app_host_instance_peek_at(item->slot);
+        size_t w = app ? sl_window_index_for_task(app) : (size_t)-1;
+        if (w == (size_t)-1 || w >= sizeof(taken) || taken[w] || sl_window_is_closing(&g_windows[w])) continue;
+        taken[w] = 1u;
+        out[n] = &g_windows[w];
+        if (bundles) bundles[n] = item->bundle_path;
+        n++;
+    }
+    for (size_t w = 0u; w < g_window_count && w < sizeof(taken) && n < max; w++) {
+        if (taken[w] || sl_window_is_closing(&g_windows[w])) continue;
+        out[n] = &g_windows[w];
+        if (bundles) bundles[n] = "";
+        n++;
+    }
+    return n;
+}
+
+sl_window_t *sl_window_by_serial(uint32_t serial) {
+    for (size_t i = 0u; serial && g_windows && i < g_window_count; i++) {
+        if (g_windows[i].serial == serial) return &g_windows[i];
+    }
+    return NULL;
 }
 
 static int sl_window_contains_point(const sl_window_t *win, uint32_t x, uint32_t y) {

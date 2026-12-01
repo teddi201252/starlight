@@ -8,6 +8,7 @@
 #include "clipboard.h"
 #include "file_drag.h"
 #include "gamepad.h"
+#include "capture.h"
 #include "render/image_decode.h"
 #include "render/blit.h"
 #include "render/pixels.h"
@@ -410,6 +411,8 @@ static size_t g_orbit_slot_count = 0u;
 static size_t g_orbit_slot_cap = 0u;
 static uint8_t g_orbit_cfg_init = 0u;
 static uint32_t g_orbit_double_click_ms = ORBIT_UI_DOUBLE_CLICK_MS_DEFAULT;
+// The desktop, as the last tick gave it (screen capture lists and copies the frame).
+static sl_ctx_t *g_host_ctx = NULL;
 static uint8_t g_reload_display_requested = 0u;
 static uint8_t g_reload_theme_requested = 0u;
 static uint8_t g_open_app_requested = 0u;
@@ -891,6 +894,16 @@ void sl_app_host_gamepad_line(void *app, const char *line, size_t len) {
     orbit_shell_t *shell = (orbit_shell_t *)app;
     if (!shell || shell->child_stdin_fd < 0 || !shell->ui.host_hello_sent || !line || !len) return;
     (void)peos_fwrite((uint64_t)shell->child_stdin_fd, line, len);
+}
+
+// A screen capture's line (capture.c, SLUI SDK 1.0.34): to a SLUI app that said hello.
+void sl_app_host_line(void *app, const char *line, size_t len) {
+    sl_app_host_gamepad_line(app, line, len);
+}
+
+int64_t sl_app_host_pid(const void *app) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)app;
+    return shell ? shell->child_pid : -1;
 }
 
 static void orbit_send_fb_host_windowed(orbit_shell_t *shell) {
@@ -2374,6 +2387,49 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             sl_gamepad_app_rumble(shell, v[0], v[1], v[2], v[3], v[4], v[5]);
             return 1;
         }
+        // Screen capture (SLUI SDK 1.0.34, capture.c): "HOST CAPTURE_LIST tw th",
+        // "HOST CAPTURE_START source fps max_w max_h", "HOST CAPTURE_STOP",
+        // "HOST CAPTURE_ACK". Only for a process that holds "screen.capture"
+        // (the first capability Starlight checks itself); else "@SLUI HOST
+        // CAPTURE_DENIED <verb>".
+        if (host_len > 8u && orbit_token_is(host_tok, 8u, "CAPTURE_")) {
+            shell->pixels.quiet_line = 1u;
+            const char *verb = host_tok + 8;
+            size_t verb_len = host_len - 8u;
+            peos_cap_mask_t held = 0u;
+            if (shell->child_pid <= 0 || peos_cap_query((uint64_t)shell->child_pid, &held) != 0 ||
+                !(held & PEOS_CAP_SCREEN_CAPTURE)) {
+                char msg[64];
+                int n = snprintf(msg, sizeof(msg), "@SLUI HOST CAPTURE_DENIED %.*s\n", (int)(verb_len < 16u ? verb_len : 16u),
+                                 verb);
+                printf("starlight: capture refused to \"%s\": no screen.capture\n", shell->title);
+                if (n > 0 && (size_t)n < sizeof(msg)) sl_app_host_line(shell, msg, (size_t)n);
+                return 1;
+            }
+            uint32_t v[4] = { 0u, 0u, 0u, 0u };
+            if (orbit_token_is(verb, verb_len, "LIST")) {
+                if (!orbit_parse_u32(&p, &v[0]) || !orbit_parse_u32(&p, &v[1])) {
+                    orbit_send_ui_error(shell, ORBIT_SLUI_ERR_MALFORMED, "capture_list_invalid_args");
+                    return 1;
+                }
+                sl_capture_list(g_host_ctx, shell, v[0], v[1]);
+            } else if (orbit_token_is(verb, verb_len, "START")) {
+                for (uint32_t i = 0u; i < 4u; i++) {
+                    if (!orbit_parse_u32(&p, &v[i])) {
+                        orbit_send_ui_error(shell, ORBIT_SLUI_ERR_MALFORMED, "capture_start_invalid_args");
+                        return 1;
+                    }
+                }
+                sl_capture_start(g_host_ctx, shell, v[0], v[1], v[2], v[3]);
+            } else if (orbit_token_is(verb, verb_len, "STOP")) {
+                sl_capture_stop(shell);
+            } else if (orbit_token_is(verb, verb_len, "ACK")) {
+                sl_capture_ack(shell);
+            } else {
+                orbit_send_ui_error(shell, ORBIT_SLUI_ERR_MALFORMED, "capture_unknown_verb");
+            }
+            return 1;
+        }
         if (orbit_token_is(host_tok, host_len, "CLIPBOARD_GET")) {
             shell->pixels.quiet_line = 1u;
             orbit_send_ui_event_clipboard(shell);
@@ -3735,6 +3791,7 @@ static void orbit_stop_process(orbit_shell_t *shell) {
     int64_t pid = shell->child_pid;
     uint8_t exited = 0u;
     sl_gamepad_app_gone(shell);   // its vibrations stopped
+    sl_capture_app_gone(shell);   // its capture and list freed
     orbit_request_child_exit(shell);
     orbit_close_fds(shell);
     if (pid > 0) {
@@ -3856,6 +3913,7 @@ static void orbit_on_close(void *userdata) {
 static void orbit_mark_child_exited(orbit_shell_t *shell) {
     if (!shell) return;
     sl_gamepad_app_gone(shell);   // its vibrations stopped
+    sl_capture_app_gone(shell);   // its capture and list freed
     orbit_close_fds(shell);
     shell->child_pid = -1;
     orbit_ui_storage_free(&shell->ui);
@@ -6570,6 +6628,7 @@ int sl_app_host_blinks(const void *userdata) {
 
 void sl_app_host_tick(sl_ctx_t *ctx) {
     if (!ctx) return;
+    g_host_ctx = ctx;
     if (g_orbit_reap_count) orbit_reap_pending();
     g_orbit_double_click_ms = orbit_double_click_ms_clamp(ctx->double_click_ms);
     if (g_reload_display_requested) {

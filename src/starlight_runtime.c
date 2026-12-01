@@ -323,6 +323,24 @@ uint32_t sl_dirty_request_count(void) {
     return g_dirty_requests;
 }
 
+int sl_dirty_bounds(const sl_ctx_t *ctx, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
+    if (!ctx || !x || !y || !w || !h) return 0;
+    if (g_dirty.full) {
+        *x = *y = 0u;
+        *w = ctx->fb.width;
+        *h = ctx->fb.height;
+        return 1;
+    }
+    if (g_dirty.count == 0u) return 0;
+    sl_rect_t u = g_dirty.rects[0];
+    for (size_t i = 1u; i < g_dirty.count; i++) u = sl_rect_union(&u, &g_dirty.rects[i]);
+    *x = u.x;
+    *y = u.y;
+    *w = u.w;
+    *h = u.h;
+    return 1;
+}
+
 uint64_t sl_dirty_check(sl_ctx_t *ctx, void (*compose)(sl_ctx_t *ctx)) {
     static uint8_t *whole;
     static size_t whole_bytes;

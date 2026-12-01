@@ -112,6 +112,9 @@ struct sl_window {
     uint64_t next_render_ns;
     uint64_t last_activity_ns;
     uint64_t opened_ns;         // when it opened: the wait cursor until the app shows something
+    // A number of its own (screen capture, capture.c): never 0, never given twice
+    // while Starlight runs; the array of windows moves them, this stays.
+    uint32_t serial;
 };
 
 int sl_window_init(sl_window_t *win, sl_ctx_t *ctx, app_instance_t* task, uint32_t x, uint32_t y, uint32_t w, uint32_t h);

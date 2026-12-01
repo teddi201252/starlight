@@ -12,6 +12,7 @@
 #include "file_drag.h"
 #include "energy.h"
 #include "gamepad.h"
+#include "capture.h"
 #include "starlight_input.h"
 #include "i18n.h"
 
@@ -392,6 +393,9 @@ int main(int argc, char **argv) {
         int windows_waiting = sl_windows_prepare_render(&ctx);
 
         uint64_t render_start_ns = sl_compose_layers(&ctx, 1);
+        // Composed, the pointer not on it yet: the screen captures that are due
+        // (capture.c; nothing when none runs).
+        sl_capture_frame(&ctx, sl_dirty_request_count() != dirty_mark);
         if (ctx.check_damage) (void)sl_dirty_check(&ctx, sl_compose);
         sl_fps_account(&ctx, frame_start_ns);
         if (idle_check) {

@@ -4,6 +4,7 @@
 #include "app_host.h"
 #include "ui_sdk.h"
 #include "perf_stats.h"
+#include "capture.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -228,6 +229,8 @@ static int sl_window_cache_copy(sl_window_t *win, int64_t rx, int64_t ry, int64_
         if (to_cache) memcpy(c, f, bytes);
         else memcpy(f, c, bytes);
     }
+    // What the cache holds anew: a capture of this window copies it (capture.c).
+    if (to_cache) sl_capture_window_drawn(win, (uint32_t)(x0 - in.x), (uint32_t)(y0 - in.y), (uint32_t)(x1 - x0), (uint32_t)(y1 - y0));
     return 1;
 }
 
@@ -478,6 +481,9 @@ int sl_window_init(sl_window_t *win, sl_ctx_t *ctx, app_instance_t* task, uint32
     win->next_render_ns = 0ull;
     win->last_activity_ns = peos_time_ns();
     win->opened_ns = win->last_activity_ns;
+    static uint32_t s_next_serial = 1u;
+    win->serial = s_next_serial++;
+    if (s_next_serial == 0u) s_next_serial = 1u;
     if (ctx) (void)sl_window_frame_ready(ctx);
     if (task) {
         win->task = task;
@@ -487,6 +493,7 @@ int sl_window_init(sl_window_t *win, sl_ctx_t *ctx, app_instance_t* task, uint32
 
 void sl_window_shutdown(sl_window_t *win) {
     if (!win) return;
+    sl_capture_window_gone(win->serial);   // a capture of it ends
     if (win->client_surface) {
         free(win->client_surface);
         win->client_surface = NULL;
