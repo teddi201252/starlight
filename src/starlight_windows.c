@@ -1799,7 +1799,8 @@ static void sl_launcher_track_animation_dirty(sl_ctx_t *ctx) {
     uint64_t bits = sl_dock_indicator_bits(&L);
     if (bits != g_dock_indicators) {
         g_dock_indicators = bits;
-        sl_dirty_add_i64(ctx, (int64_t)L.px - 4, L.py, 40, L.ph);
+        // the dots and bars with their glow, which reaches past the panel's edge
+        sl_dirty_add_i64(ctx, (int64_t)L.px - 12, L.py, 48, L.ph);
     }
 }
 
@@ -2138,6 +2139,17 @@ static int sl_launcher_context_activate(sl_ctx_t *ctx, size_t item_index, uint8_
     }
 
     if (action == SL_CTX_OPEN) return sl_windows_open_launcher_item(ctx, item_index);
+    return 0;
+}
+
+// The app of that bundle opened, or its window brought to the front, as
+// "Open" in the dock's menu does (a mouse gesture's action, gesture.c).
+// 0 when no app has that bundle.
+int sl_launcher_open_bundle(sl_ctx_t *ctx, const char *bundle_path) {
+    if (!ctx || !bundle_path) return 0;
+    for (size_t i = 0u; i < g_launcher_count; i++)
+        if (strcmp(g_launcher_items[i].bundle_path, bundle_path) == 0)
+            return sl_launcher_context_activate(ctx, i, SL_CTX_OPEN, 0u, 0u);
     return 0;
 }
 
@@ -3214,6 +3226,8 @@ static int sl_windows_title_button_act(sl_ctx_t *ctx, size_t idx, int b);
 void sl_windows_toggle_maximize(sl_ctx_t *ctx) {
     if (!ctx || !g_windows || g_focused_window >= g_window_count) return;
     if (!g_windows[g_focused_window].resizable && !g_windows[g_focused_window].maximized) return;
+    printf("starlight: window %s: %s\n", g_windows[g_focused_window].title,
+           g_windows[g_focused_window].maximized ? "back from maximized" : "maximized");
     (void)sl_windows_title_button_act(ctx, g_focused_window, SL_WIN_BTN_MAX);
 }
 

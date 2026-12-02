@@ -15,6 +15,7 @@
 #include "gesture.h"
 #include "starlight_internal.h"
 #include "app_host.h"
+#include "notify.h"
 #include "i18n.h"
 #include "ui_sdk.h"
 #include "window.h"
@@ -58,10 +59,41 @@ static struct {
     const slsk_font_t *face;        // ui-15
 } g;
 
-// The starting gestures' actions, as the sign says them (the actions
-// themselves are phase 4's), and their icons: strokes in a 14 x 14 box.
+// The starting gestures' actions (docs/gesture-plan.md, question 3; phase
+// 4), as the sign says them, and their icons: strokes in a 14 x 14 box.
 static const char *const k_label[PEOS_GESTURE_STARTING] = {
     "gesture.back", "gesture.forward", "gesture.minimize", "gesture.maximize", "gesture.close", "gesture.open_curiosity",
+};
+
+// What a gesture does. The windows' act on the one in front, as their
+// Caps keys do; a key goes to the window in front (back and forward:
+// Alt+Left, Alt+Right, as Pegasus and Curiosity take them); an app opens,
+// or its window comes to the front. Settings will choose among them
+// (phase 5): the next window, the app manager, the notifications too.
+typedef enum {
+    GA_NONE = 0,
+    GA_KEY,           // key, with Alt when alt
+    GA_MINIMIZE,
+    GA_MAXIMIZE,      // or back from maximized
+    GA_CLOSE,
+    GA_NEXT_WINDOW,
+    GA_APP_MANAGER,   // its search takes what is typed next
+    GA_NOTIFICATIONS,
+    GA_OPEN_APP,      // bundle
+} ga_kind_t;
+typedef struct {
+    ga_kind_t kind;
+    uint16_t key;
+    uint8_t alt;
+    const char *bundle;
+} ga_action_t;
+static const ga_action_t k_action[PEOS_GESTURE_STARTING] = {
+    { GA_KEY, PEOS_KEY_LEFT, 1u, NULL },
+    { GA_KEY, PEOS_KEY_RIGHT, 1u, NULL },
+    { GA_MINIMIZE, 0u, 0u, NULL },
+    { GA_MAXIMIZE, 0u, 0u, NULL },
+    { GA_CLOSE, 0u, 0u, NULL },
+    { GA_OPEN_APP, 0u, 0u, "/system/apps/curiosity.app" },
 };
 typedef struct {
     uint8_t n;
@@ -227,9 +259,51 @@ static const char *sign_text(void) {
     return sl_tr(g.which >= 0 ? k_label[g.which] : "gesture.none");
 }
 
-// Where the trail ended: what it was. A gesture's sign over the trail's
-// middle; no gesture's under it (the design).
-static void finish(sl_ctx_t *ctx, int done) {
+// A key pressed and let go for the window in front, with Alt when asked:
+// put in the frame's keys, it goes where typed keys go.
+static void send_key(sl_input_frame_t *frame, uint16_t key, uint8_t alt) {
+    if (!frame || frame->key_event_count + 4u > 16u) return;
+    uint64_t now = peos_time_ns();
+    peos_input_event_t ev = { 0 };
+    ev.time_ns = now;
+    if (alt) {
+        ev.code = PEOS_KEY_LALT;
+        ev.pressed = 1u;
+        frame->key_events[frame->key_event_count++] = ev;
+    }
+    ev.code = key;
+    ev.pressed = 1u;
+    frame->key_events[frame->key_event_count++] = ev;
+    ev.pressed = 0u;
+    frame->key_events[frame->key_event_count++] = ev;
+    if (alt) {
+        ev.code = PEOS_KEY_LALT;
+        frame->key_events[frame->key_event_count++] = ev;
+    }
+}
+
+// What the gesture does (phase 4).
+static void act(sl_ctx_t *ctx, sl_input_frame_t *frame, const ga_action_t *a, const char *name) {
+    printf("starlight: gesture action: %s\n", name);
+    switch (a->kind) {
+    case GA_KEY: send_key(frame, a->key, a->alt); break;
+    case GA_MINIMIZE: sl_windows_key_minimize(ctx); break;
+    case GA_MAXIMIZE: sl_windows_toggle_maximize(ctx); break;
+    case GA_CLOSE: sl_windows_key_close(ctx); break;
+    case GA_NEXT_WINDOW: sl_windows_key_next(ctx); break;
+    case GA_APP_MANAGER: sl_launcher_key_toggle(ctx); break;
+    case GA_NOTIFICATIONS: sl_notify_toggle_center(ctx); break;
+    case GA_OPEN_APP:
+        if (!a->bundle || !sl_launcher_open_bundle(ctx, a->bundle))
+            printf("starlight: gesture: no app %s\n", a->bundle ? a->bundle : "");
+        break;
+    default: break;
+    }
+}
+
+// Where the trail ended: what it was, and that is done. A gesture's sign
+// over the trail's middle; no gesture's under it (the design).
+static void finish(sl_ctx_t *ctx, sl_input_frame_t *frame, int done) {
     trail_damage(ctx, g.x0, g.y0, g.x1, g.y1);
     if (!done) {
         printf("starlight: gesture: cancelled (%u points)\n", (unsigned)g.n);
@@ -261,6 +335,7 @@ static void finish(sl_ctx_t *ctx, int done) {
     g.state = G_SHOWN;
     g.shown_ns = peos_time_ns();
     sign_damage(ctx);
+    if (g.which >= 0) act(ctx, frame, &k_action[g.which], k_label[g.which] + 8);
 }
 
 // The focused window keeps the gestures out: a game holding the pointer,
@@ -273,13 +348,12 @@ static int gestures_here(void) {
 }
 
 int sl_gesture_input(sl_ctx_t *ctx, sl_input_frame_t *frame) {
-    (void)frame;
     if (!ctx) return 0;
     int32_t cx = (int32_t)ctx->cursor_x, cy = (int32_t)ctx->cursor_y;
     if (g.state == G_DRAWING) {
         int end = sl_input_gesture_end();
         if (end) {
-            finish(ctx, end == 1);
+            finish(ctx, frame, end == 1);
             return 2;
         }
         int32_t lx = g.pts[2 * (g.n - 1)], ly = g.pts[2 * (g.n - 1) + 1];

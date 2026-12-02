@@ -826,8 +826,11 @@ static void sl_render_plain(sl_ctx_t *ctx) {
     if (g_clipboard.count == 0u) sl_draw_text(ctx, cx + 16u, ly + 20u, sl_tr("clip.empty_title"), 150u, 164u, 184u);
 }
 
-void sl_clipboard_render_overlay(sl_ctx_t *ctx) {
-    if (!ctx) return;
+// One damaged rect: everything here draws in it only (the ring and the pill
+// blend, and outside the damage what is under them was not drawn again).
+static void sl_clipboard_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void *userdata) {
+    sl_ctx_t *ctx = (sl_ctx_t *)userdata;
+    sl_clip_set(ctx, x, y, w, h);
     if (!sl_clipboard_soft(ctx)) {
         sl_render_plain(ctx);
         return;
@@ -849,4 +852,11 @@ void sl_clipboard_render_overlay(sl_ctx_t *ctx) {
         float progress = (float)(sl_frame_time_ns() - g_feedback.start_ns) / (float)((uint64_t)g_feedback.duration_ms * 1000000ull);
         if (progress < 1.0f) sl_render_pill(ctx, &d, progress < 0.0f ? 0.0f : progress);
     }
+}
+
+void sl_clipboard_render_overlay(sl_ctx_t *ctx) {
+    if (!ctx) return;
+    if (!g_ring.shown && !g_clipboard.manager_open && !g_feedback.active) return;
+    sl_dirty_for_each_intersection(0u, 0u, ctx->fb.width, ctx->fb.height, sl_clipboard_draw_rect, ctx);
+    sl_clip_clear(ctx);
 }

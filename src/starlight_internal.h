@@ -114,6 +114,8 @@ sl_window_t* sl_window_get_focused(void);
 sl_window_t *sl_windows_find_task(const app_instance_t *task);
 // The window's app has gestures=off in its app.ini (gesture.c).
 int sl_windows_gestures_off(const sl_window_t *win);
+// The app of that bundle opened, or its window in front (gesture.c).
+int sl_launcher_open_bundle(sl_ctx_t *ctx, const char *bundle_path);
 void sl_launcher_render(sl_ctx_t *ctx);
 // The label of the hovered dock tile, over everything but a dialog's veil.
 void sl_dock_label_render(sl_ctx_t *ctx);
