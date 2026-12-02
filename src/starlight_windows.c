@@ -3704,7 +3704,13 @@ void sl_launcher_mark_dirty(sl_ctx_t *ctx) {
 }
 
 int sl_launcher_covers_point(const sl_ctx_t *ctx, uint32_t x, uint32_t y) {
-    if (!ctx || g_launcher_extra_width == 0u) return 0;
+    if (!ctx) return 0;
+    // the dock's or the desktop's menu open: what it covers is not under the
+    // mouse (a desktop widget lit under it, 2026-12-02)
+    if (g_launcher_ctx_open && g_launcher_ctx_w && g_launcher_ctx_h &&
+        sl_point_in_rect(x, y, g_launcher_ctx_x, g_launcher_ctx_y, g_launcher_ctx_w, g_launcher_ctx_h))
+        return 1;
+    if (g_launcher_extra_width == 0u) return 0;
     sl_dock_layout_t L;
     sl_dock_layout(ctx, &L);
     return sl_point_in_rect(x, y, L.cx, L.cy, L.cw + SL_FIN_W, L.ch);
