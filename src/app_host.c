@@ -9,6 +9,7 @@
 #include "file_drag.h"
 #include "gamepad.h"
 #include "capture.h"
+#include "gesture.h"
 #include "render/image_decode.h"
 #include "render/blit.h"
 #include "render/pixels.h"
@@ -16,6 +17,7 @@
 #include "peos/orbitfb.h"
 #include "peos/capability.h"
 #include "peos/lang.h"
+#include "peos/gesture.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -156,6 +158,7 @@ typedef enum {
     ORBIT_UI_CMD_PRESS_ZONE = 38, // PRESS_ZONE x y w h: a press there on no control is the app's (POINTER events)
     ORBIT_UI_CMD_TAB = 39,       // TAB id close_id x y w h current enabled text: a tab (value: close_id, primary: current)
     ORBIT_UI_CMD_MENU_ITEM = 40, // MENU_ITEM id kind x y w h flags enabled text|hint: a menu panel's item (min_v: kind, max_v: flags)
+    ORBIT_UI_CMD_GESTURE = 41,   // GESTURE x y w h style r g b shape: a gesture's drawing (value: style)
 } orbit_ui_cmd_type_t;
 
 #define ORBIT_TIP_ZONE_KEY 0x7E000000u   // TIP_ZONE n has the id KEY + n
@@ -391,7 +394,10 @@ typedef struct {
     uint64_t close_req_ns;
     uint32_t crash_btn_y, crash_reopen_x, crash_close_x, crash_btn_w;
     uint8_t veil_changed;       // a VEIL came or went: all of the window to the screen (next tick)
+    uint8_t veil_next;          // the frame just committed: its VEIL's alpha (0 none)
+    uint8_t veil_set;           // ... different from the one drawn: the window takes it before drawing
     uint8_t body_changed;       // a select or menu opened or closed while drawing: the body again (next tick)
+    uint8_t gesture_record;     // "HOST GESTURE_RECORD 1" (SLUI SDK 1.0.35): its gestures come to it, not done
     int64_t child_stdin_fd;
     int64_t child_stdout_fd;
     uint64_t next_poll_ns;
@@ -2316,6 +2322,15 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
                         shell->ui.cmd_count * sizeof(shell->ui.cmds[0]));
         }
         orbit_ui_cmd_clips(shell->ui.cmds, shell->ui.cmd_count);
+        {   // a dialog's veil came or went: the window knows before it is drawn
+            uint8_t veil = 0u;
+            for (size_t k = 0u; k < shell->ui.cmd_count; k++)
+                if (shell->ui.cmds[k].type == ORBIT_UI_CMD_VEIL) veil = (uint8_t)shell->ui.cmds[k].value;
+            if (veil != shell->ui.veil_drawn) {
+                shell->veil_next = veil;
+                shell->veil_set = 1u;
+            }
+        }
         shell->ui.staged_count = 0u;
         shell->ui.cmd_limit_reached = 0u;
         shell->ui.committed = 1u;
@@ -2350,6 +2365,22 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
         }
         if (orbit_token_is(host_tok, host_len, "RELOAD_THEME")) {
             g_reload_theme_requested = 1u;
+            return 1;
+        }
+        // The gestures (SLUI SDK 1.0.35, docs/gesture-plan.md phase 5): Settings
+        // changed gestures.cfg; or its window takes the gestures drawn while
+        // it is in front (GESTURE events) instead of their actions.
+        if (orbit_token_is(host_tok, host_len, "RELOAD_GESTURES")) {
+            sl_gesture_reload();
+            return 1;
+        }
+        if (orbit_token_is(host_tok, host_len, "GESTURE_RECORD")) {
+            uint32_t on = 0u;
+            if (!orbit_parse_u32(&p, &on)) {
+                orbit_send_ui_error(shell, ORBIT_SLUI_ERR_MALFORMED, "gesture_record_invalid_args");
+                return 1;
+            }
+            shell->gesture_record = on ? 1u : 0u;
             return 1;
         }
         if (orbit_token_is(host_tok, host_len, "SURFACE")) {
@@ -2902,6 +2933,27 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
         for (int i = 0; i < 3; i++) {
             cmd->grad[0][i] = (uint8_t)c[i];
             cmd->grad[1][i] = (uint8_t)c[3 + i];
+        }
+        return 1;
+    }
+
+    // GESTURE x y w h style r g b shape: a gesture's drawing (peos/gesture.h's text).
+    if (orbit_token_is(cmd_tok, cmd_len, "GESTURE")) {
+        orbit_ui_cmd_t *cmd = orbit_ui_next_cmd(shell, ORBIT_UI_CMD_GESTURE);
+        if (!cmd) return 1;
+        uint32_t c[3] = { 0u };
+        int ok = orbit_parse_u32(&p, &cmd->x) && orbit_parse_u32(&p, &cmd->y) && orbit_parse_u32(&p, &cmd->w) &&
+                 orbit_parse_u32(&p, &cmd->h) && orbit_parse_u32(&p, &cmd->value);
+        for (int i = 0; ok && i < 3; i++) ok = orbit_parse_u32(&p, &c[i]);
+        if (!ok) {
+            orbit_send_ui_error(shell, ORBIT_SLUI_ERR_LABEL, "gesture_invalid_args");
+            cmd->type = ORBIT_UI_CMD_NONE;
+            return 1;
+        }
+        for (int i = 0; i < 3; i++) cmd->grad[0][i] = (uint8_t)c[i];
+        p = orbit_skip_spaces(p);
+        if (!orbit_cmd_set_text_raw(cmd, p)) {
+            orbit_send_ui_error(shell, ORBIT_SLUI_ERR_CMD_LIMIT, "gesture_alloc_failed");
         }
         return 1;
     }
@@ -5179,6 +5231,9 @@ int sl_app_host_cursor(const sl_window_t *win, const void *userdata, uint32_t x,
     // The topmost command under the mouse (the last one drawn there).
     for (size_t i = shell->ui.cmd_count; i > 0u; i--) {
         const orbit_ui_cmd_t *cmd = &shell->ui.cmds[i - 1u];
+        // A dialog's veil: what was drawn before it is under it, out of reach
+        // (its controls off: their "not allowed" would show over the dialog)
+        if (cmd->type == ORBIT_UI_CMD_VEIL) return SL_CUR_ARROW;
         uint32_t cx = bx + cmd->x, cy = by + cmd->y;
         uint32_t ch = cmd->type == ORBIT_UI_CMD_SLIDER ? 16u : cmd->h;   // a slider has no height of its own
         if (x < cx || y < cy || x >= cx + cmd->w || y >= cy + ch) continue;
@@ -5225,6 +5280,7 @@ int sl_app_host_cursor(const sl_window_t *win, const void *userdata, uint32_t x,
         case ORBIT_UI_CMD_FACE:
         case ORBIT_UI_CMD_RING:
         case ORBIT_UI_CMD_GRAPH:
+        case ORBIT_UI_CMD_GESTURE:
         case ORBIT_UI_CMD_VEIL:
         case ORBIT_UI_CMD_RECT:
         case ORBIT_UI_CMD_RECTA:
@@ -5424,6 +5480,19 @@ int sl_app_host_has_caret(const void *userdata) {
 // The app holds the pointer: its pixels hid it (a game, "HOST CURSOR" 3) or
 // a press on them is followed until let go. The mouse gestures do not
 // start then (gesture.c).
+int sl_app_host_gesture_record(const void *userdata) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    return shell && shell->initialized && shell->gesture_record;
+}
+
+void sl_app_host_send_gesture(void *userdata, const char *shape) {
+    orbit_shell_t *shell = (orbit_shell_t *)userdata;
+    if (!shell || !shell->initialized || shell->child_stdin_fd < 0 || !shape) return;
+    char msg[32 + PEOS_GESTURE_TEXT_MAX];
+    int n = snprintf(msg, sizeof(msg), "@SLUI EVENT GESTURE %s\n", shape);
+    if (n > 0 && (size_t)n < sizeof(msg)) (void)peos_fwrite((uint64_t)shell->child_stdin_fd, msg, (size_t)n);
+}
+
 int sl_app_host_holds_pointer(const void *userdata) {
     const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
     if (!shell || !shell->initialized) return 0;
@@ -6155,6 +6224,9 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
                 sl_ui_set_label_face(&shell->ui.ui, cmd->text);
             } else if (cmd->type == ORBIT_UI_CMD_RING) {
                 sl_ui_ring(&shell->ui.ui, x, y, cmd->w, cmd->min_v, cmd->value, cmd->grad[0], cmd->grad[1]);
+            } else if (cmd->type == ORBIT_UI_CMD_GESTURE) {
+                sl_gesture_draw_shape(ctx, (int32_t)x, (int32_t)y, cmd->w, cmd->h, cmd->value, cmd->grad[0],
+                                      cmd->text ? cmd->text : "");
             } else if (cmd->type == ORBIT_UI_CMD_GRAPH) {
                 uint16_t vals[256];
                 uint32_t n = 0u;
@@ -6728,6 +6800,12 @@ void sl_app_host_tick(sl_ctx_t *ctx) {
         } else if (changed) {
             shell->pixels.damaged = 0u;   // drawn whole
             sl_windows_mark_app_dirty(ctx, shell);
+        }
+        if (shell->veil_set) {   // its veil from this frame on: the title bar and frame drawn with the body
+            shell->veil_set = 0u;
+            shell->ui.veil_drawn = shell->veil_next;
+            sl_windows_set_app_veil(shell, shell->veil_next);
+            shell->veil_changed = 1u;
         }
         if (shell->veil_changed) {   // the title bar and the frame changed too, not just the body
             shell->veil_changed = 0u;

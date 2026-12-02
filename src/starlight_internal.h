@@ -116,6 +116,8 @@ sl_window_t *sl_windows_find_task(const app_instance_t *task);
 int sl_windows_gestures_off(const sl_window_t *win);
 // The app of that bundle opened, or its window in front (gesture.c).
 int sl_launcher_open_bundle(sl_ctx_t *ctx, const char *bundle_path);
+// The app's name in the dock and the app manager, or NULL when there is none.
+const char *sl_launcher_title_for_bundle(const char *bundle_path);
 void sl_launcher_render(sl_ctx_t *ctx);
 // The label of the hovered dock tile, over everything but a dialog's veil.
 void sl_dock_label_render(sl_ctx_t *ctx);
@@ -199,6 +201,8 @@ int sl_windows_app_state(const void *userdata, int *active, int *minimized);
 void sl_windows_mark_app_pixels(const sl_ctx_t *ctx, const void *userdata);
 // The same for all of the window, title bar and frame (a modal dialog's veil).
 void sl_windows_mark_app_dirty_all(const sl_ctx_t *ctx, const void *userdata);
+// The app's dialog veil (0 none) on its window: the title bar and the frame too.
+void sl_windows_set_app_veil(const void *userdata, uint8_t alpha);
 // Close the window of an app that was ended (SYS_PROC_KILL, from Monitor).
 void sl_windows_close_task(sl_ctx_t *ctx, const app_instance_t *task);
 void sl_windows_tick_animations(sl_ctx_t *ctx);

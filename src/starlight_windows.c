@@ -2145,6 +2145,12 @@ static int sl_launcher_context_activate(sl_ctx_t *ctx, size_t item_index, uint8_
 // The app of that bundle opened, or its window brought to the front, as
 // "Open" in the dock's menu does (a mouse gesture's action, gesture.c).
 // 0 when no app has that bundle.
+const char *sl_launcher_title_for_bundle(const char *bundle_path) {
+    for (size_t i = 0u; bundle_path && i < g_launcher_count; i++)
+        if (strcmp(g_launcher_items[i].bundle_path, bundle_path) == 0) return g_launcher_items[i].title;
+    return NULL;
+}
+
 int sl_launcher_open_bundle(sl_ctx_t *ctx, const char *bundle_path) {
     if (!ctx || !bundle_path) return 0;
     for (size_t i = 0u; i < g_launcher_count; i++)
@@ -3431,6 +3437,11 @@ void sl_windows_mark_app_pixels(const sl_ctx_t *ctx, const void *userdata) {
         g_windows[i].last_activity_ns = now;
         g_windows[i].next_render_ns = 0ull;
     }
+}
+
+void sl_windows_set_app_veil(const void *userdata, uint8_t alpha) {
+    for (size_t i = 0; userdata && g_windows && i < g_window_count; i++)
+        if (g_windows[i].task && g_windows[i].task->userdata == userdata) g_windows[i].veil_alpha = alpha;
 }
 
 void sl_windows_mark_app_dirty_all(const sl_ctx_t *ctx, const void *userdata) {
