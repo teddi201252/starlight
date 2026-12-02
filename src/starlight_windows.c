@@ -84,6 +84,9 @@ typedef struct {
     // program opens, as File operations or Welcome); it still shows in the
     // dock while it runs.
     uint8_t hidden;
+    // gestures=off: the mouse gestures (Caps held) do not start over its
+    // window (docs/gesture-plan.md, question 4: Diablo II, Rift, PCSX2).
+    uint8_t no_gestures;
     char version[24];               // app.ini version= and author=: the app's card
     char author[96];
 } sl_app_bundle_t;
@@ -113,6 +116,7 @@ typedef struct {
     uint8_t fixed_size;
     uint8_t in_dock;                // app.ini dock=yes
     uint8_t hidden;                 // app.ini hidden=yes: not in the app manager
+    uint8_t no_gestures;            // app.ini gestures=off
     uint64_t signature;
     app_instance_t *instance;
     // Dock and app manager tiles (render/slsk.h), resolved on first draw.
@@ -571,6 +575,8 @@ static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir,
             out->in_dock = (strcmp(val, "1") == 0 || strcmp(val, "yes") == 0) ? 1u : 0u;
         } else if (strcmp(key, "hidden") == 0) {
             out->hidden = (strcmp(val, "1") == 0 || strcmp(val, "yes") == 0) ? 1u : 0u;
+        } else if (strcmp(key, "gestures") == 0) {
+            out->no_gestures = (strcmp(val, "off") == 0 || strcmp(val, "0") == 0 || strcmp(val, "no") == 0) ? 1u : 0u;
         } else if (strcmp(key, "version") == 0) {
             sl_copy_str(out->version, sizeof(out->version), val);
         } else if (strcmp(key, "author") == 0) {
@@ -648,6 +654,7 @@ static uint64_t sl_catalog_signature(const sl_scanned_app_t *entry) {
     hash = sl_catalog_hash_bytes(hash, &entry->app.min_width, sizeof(entry->app.min_width) * 4u);
     hash = sl_catalog_hash_bytes(hash, &entry->app.fixed_size, sizeof(entry->app.fixed_size));
     hash = sl_catalog_hash_bytes(hash, &entry->app.hidden, sizeof(entry->app.hidden));
+    hash = sl_catalog_hash_bytes(hash, &entry->app.no_gestures, sizeof(entry->app.no_gestures));
     return sl_catalog_hash_bytes(hash, &entry->app.height, sizeof(entry->app.height));
 }
 
@@ -868,6 +875,7 @@ static int sl_launcher_add_item(size_t slot, const sl_app_bundle_t *app,
     item->fixed_size = app->fixed_size;
     item->in_dock = app->in_dock;
     item->hidden = app->hidden;
+    item->no_gestures = app->no_gestures;
     item->instance = NULL;
     item->icon_loaded = 0u;
     item->icon_failed = 0u;
@@ -2480,6 +2488,12 @@ static sl_launcher_item_t *sl_launcher_item_for_task(const app_instance_t *task)
     return NULL;
 }
 
+// The window's app says gestures=off in its app.ini (gesture.c).
+int sl_windows_gestures_off(const sl_window_t *win) {
+    const sl_launcher_item_t *item = win ? sl_launcher_item_for_task(win->task) : NULL;
+    return item && item->no_gestures;
+}
+
 static void sl_launcher_pick_window_rect(const sl_ctx_t *ctx, const sl_launcher_item_t *item,
                                          uint32_t *out_x, uint32_t *out_y,
                                          uint32_t *out_w, uint32_t *out_h) {
@@ -2780,6 +2794,7 @@ static int sl_launcher_reconcile_catalog(sl_ctx_t *ctx,
         item->fixed_size = entry->app.fixed_size;
         item->in_dock = entry->app.in_dock;
         item->hidden = entry->app.hidden;
+        item->no_gestures = entry->app.no_gestures;
         item->signature = entry->signature;
         item->instance = sl_app_host_instance_peek_at(slot);
         sl_copy_str(item->title, sizeof(item->title), entry->app.title);

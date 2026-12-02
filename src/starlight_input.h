@@ -47,6 +47,12 @@ void sl_input_set_actionmod_hold_config(uint32_t hold_ms);
 // Caps held alone toward the clipboard manager: 0..1000 of the hold (0 when
 // not), and how long it has been held.
 uint32_t sl_input_caps_hold_permille(uint64_t now_ns, uint64_t *held_ns);
+// The mouse gestures (docs/gesture-plan.md, phase 3; gesture.c): Caps held
+// alone so far; the pointer moved with it, a gesture is drawn; how it ended
+// (once: 0 not yet, 1 Caps let go, 2 cancelled by a key).
+int sl_input_caps_alone(void);
+void sl_input_caps_gesture(void);
+int sl_input_gesture_end(void);
 int sl_input_poll(sl_ctx_t *ctx, sl_input_frame_t *out);
 // A key held (its next repeat) or Caps held (the clipboard manager opens): when.
 void sl_input_wake(void);

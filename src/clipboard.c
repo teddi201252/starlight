@@ -533,6 +533,7 @@ uint8_t sl_clipboard_handle_input(sl_ctx_t *ctx, sl_input_frame_t *frame,
     if (frame->clipboard_cmds & SL_CLIP_CMD_OPEN_MANAGER) {
         frame->clipboard_cmds &= ~SL_CLIP_CMD_OPEN_MANAGER;
         g_clipboard.manager_open = 1u;
+        printf("starlight: clipboard manager open\n");   // (test-gesture: a gesture does not open it)
         // the one in use selected first: Invio keeps it
         g_clipboard.manager_selected = g_clipboard.current_idx < g_clipboard.count ? g_clipboard.current_idx : 0u;
         if (g_ring.shown) sl_dirty_add(ctx, g_ring.x, g_ring.y, RING_SIZE, RING_SIZE);

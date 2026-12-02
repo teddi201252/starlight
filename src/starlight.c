@@ -14,6 +14,7 @@
 #include "energy.h"
 #include "gamepad.h"
 #include "capture.h"
+#include "gesture.h"
 #include "starlight_input.h"
 #include "i18n.h"
 
@@ -192,6 +193,7 @@ static const sl_layer_t k_layers[] = {
     { sl_dock_label_render, sl_perf_add_dock },              // the hovered tile's name
     { sl_sysmenu_render, NULL },                             // sun menu, veil and dialogs
     { sl_clipboard_render_overlay, NULL },
+    { sl_gesture_render, NULL },                             // a mouse gesture's trail and its sign
     { sl_file_drag_render, NULL },                           // files dragged between apps
     { sl_perf_card_render, NULL },
     { sl_intro_render, NULL },                               // the start: the sun rising (intro.c)
@@ -345,6 +347,7 @@ int main(int argc, char **argv) {
         sl_app_host_tick(&ctx);
         sl_gamepad_tick();   // after the apps' lines: a "GAMEPAD 1" in them is known
         sl_clipboard_tick(&ctx);
+        sl_gesture_tick(&ctx);
 
         {
             uint8_t app_prompt_blink_now = (uint8_t)((peos_time_ns() / 500000000ull) & 1ull);
@@ -389,6 +392,7 @@ int main(int argc, char **argv) {
         sl_app_host_wake();
         sl_gamepad_wake();
         sl_clipboard_wake();
+        sl_gesture_wake();
         sl_desk_wake(&ctx);
         sl_notify_wake();
         sl_stick_wake();

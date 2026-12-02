@@ -5421,6 +5421,15 @@ int sl_app_host_has_caret(const void *userdata) {
     return !shell->ui.enabled || shell->ui.ui.focused_id != 0u;
 }
 
+// The app holds the pointer: its pixels hid it (a game, "HOST CURSOR" 3) or
+// a press on them is followed until let go. The mouse gestures do not
+// start then (gesture.c).
+int sl_app_host_holds_pointer(const void *userdata) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    if (!shell || !shell->initialized) return 0;
+    return (shell->pixels.shown && shell->pixels.cursor == 3u) || shell->press_captured || shell->pixels.captured;
+}
+
 int sl_app_host_mark_field(void *userdata, const sl_input_frame_t *frame) {
     orbit_shell_t *shell = NULL;
     for (size_t i = 0u; userdata && i < g_orbit_slot_count; i++) {   // an app's, not the SDK demo's

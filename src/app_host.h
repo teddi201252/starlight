@@ -64,6 +64,9 @@ int sl_app_host_cache_update_rect(const sl_window_t *win, const void *userdata,
 /* Something in the app blinks at the caret's pace: the terminal's prompt, a
  * focused text field. */
 int sl_app_host_has_caret(const void *userdata);
+// The app holds the pointer (a game hid it over its pixels, a press is
+// followed): no mouse gestures (gesture.c).
+int sl_app_host_holds_pointer(const void *userdata);
 /* The focused SLUI text field (and its shadow) is all that these keys, or
  * the caret's blink (frame NULL), change: added to what the window redraws
  * in part (then sl_windows_mark_app_pixels). 0: the body changes. */

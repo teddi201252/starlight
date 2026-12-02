@@ -25,6 +25,7 @@ typedef enum {
     SL_ACTIONMOD_PRESSED,
     SL_ACTIONMOD_CHORD_USED,
     SL_ACTIONMOD_MANAGER_OPENED,
+    SL_ACTIONMOD_GESTURE,       // Caps held and the pointer moved: a gesture is drawn (gesture.c)
 } sl_actionmod_state_t;
 
 typedef struct {
@@ -50,6 +51,9 @@ static uint32_t g_key_repeat_delay_ms = SL_KEY_REPEAT_DELAY_MS_DEFAULT;
 static uint32_t g_key_repeat_rate_hz = SL_KEY_REPEAT_RATE_HZ_DEFAULT;
 static uint32_t g_actionmod_hold_ms = SL_ACTIONMOD_HOLD_MS_DEFAULT;
 static sl_actionmod_tracker_t g_actionmod;
+// How the gesture being drawn ended (sl_input_gesture_end): 0 not yet, 1 Caps
+// let go, 2 another key (Esc) pressed.
+static uint8_t g_gesture_end;
 
 static uint64_t sl_repeat_delay_ns(void) {
     return (uint64_t)g_key_repeat_delay_ms * 1000000ull;
@@ -118,6 +122,8 @@ static uint8_t sl_actionmod_filter_event(sl_input_frame_t *out,
             g_actionmod.swallow_d = 0u;
             g_actionmod.swallow_win = 0u;
         } else {
+            // A gesture drawn: done (gesture.c reads it), Caps Lock as it was.
+            if (g_actionmod.state == SL_ACTIONMOD_GESTURE) g_gesture_end = 1u;
             // Released before the clipboard opened, alone: a tap, however
             // long (between the tap and the hold time it did nothing).
             if (g_actionmod.state == SL_ACTIONMOD_PRESSED) {
@@ -137,6 +143,13 @@ static uint8_t sl_actionmod_filter_event(sl_input_frame_t *out,
         return 1u;
     }
     if (!g_actionmod.caps_down) return 0u;
+    // A key while a gesture is drawn: the gesture is cancelled (Esc stops
+    // there; another key goes on as a Caps chord, Caps+A copies).
+    if (g_actionmod.state == SL_ACTIONMOD_GESTURE && ev->pressed && !sl_is_modifier_key(ev->code)) {
+        g_gesture_end = 2u;
+        g_actionmod.state = SL_ACTIONMOD_CHORD_USED;
+        if (code == PEOS_KEY_ESC) return 1u;
+    }
     if (code == PEOS_KEY_A) {
         if (ev->pressed) {
             out->clipboard_cmds |= SL_CLIP_CMD_COPY;
@@ -294,7 +307,26 @@ void sl_input_set_actionmod_hold_config(uint32_t hold_ms) {
     g_actionmod_hold_ms = hold_ms;
 }
 
+// Caps held alone so far (no key with it, the clipboard manager not open):
+// a gesture may start (gesture.c).
+int sl_input_caps_alone(void) {
+    return g_actionmod.state == SL_ACTIONMOD_PRESSED && g_actionmod.caps_down;
+}
+
+// The pointer moved with Caps held alone: a gesture. The clipboard manager
+// does not open, Caps Lock does not change when Caps is let go.
+void sl_input_caps_gesture(void) {
+    if (g_actionmod.state == SL_ACTIONMOD_PRESSED) g_actionmod.state = SL_ACTIONMOD_GESTURE;
+}
+
+int sl_input_gesture_end(void) {
+    int e = g_gesture_end;
+    g_gesture_end = 0u;
+    return e;
+}
+
 void sl_input_state_reset(void) {
+    g_gesture_end = 0u;
     g_prev_mouse_buttons = 0u;
     g_held_n = 0u;
     peos_memset(g_key_repeat, 0, sizeof(g_key_repeat));

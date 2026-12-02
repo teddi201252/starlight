@@ -17,6 +17,7 @@
 #include "file_drag.h"
 #include "energy.h"
 #include "gamepad.h"
+#include "gesture.h"
 #include "peos/thread.h"
 
 #include <stdio.h>
@@ -1339,6 +1340,15 @@ int sl_handle_input(sl_ctx_t *ctx) {
     if (sl_input_poll(ctx, &input) < 0) return 1;
     // The screen dark: the first key or move only lights it again.
     if (sl_energy_input(ctx, &input)) return input.quit_requested ? 1 : 0;
+    // A mouse gesture (Caps held, the pointer moved; gesture.c): while it is
+    // drawn the mouse's moves are its, not the apps' nor the dock's.
+    int gesture = sl_gesture_input(ctx, &input);
+    if (gesture == 1) {
+        input.mouse_moved = 0u;
+        input.mouse_updated = 0u;
+    } else if (gesture == 2) {   // just ended: what is under the pointer now knows it
+        input.mouse_moved = 1u;
+    }
     // Files dragged from an app follow the mouse; Esc cancels them (the key
     // goes no further). The mouse itself goes on as always.
     (void)sl_file_drag_input(ctx, &input);
