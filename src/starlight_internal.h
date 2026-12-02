@@ -40,6 +40,8 @@ void sl_reload_theme(sl_ctx_t *ctx);
 void sl_skin_colors_apply(sl_ctx_t *ctx);
 // A skin baked on its thread put on when it is done (every frame).
 void sl_skin_colors_tick(sl_ctx_t *ctx);
+// A bake on its thread not back yet (the start waits for it: intro.c).
+int sl_skin_colors_busy(void);
 int sl_handle_input(sl_ctx_t *ctx);
 void sl_render_full(sl_ctx_t *ctx);
 void sl_render_dirty_background(sl_ctx_t *ctx);

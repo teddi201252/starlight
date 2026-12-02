@@ -327,6 +327,10 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
     printf("starlight: skin colours %016llx: baking on a thread\n", (unsigned long long)print);
 }
 
+int sl_skin_colors_busy(void) {
+    return g_job.tid != 0;
+}
+
 void sl_skin_colors_tick(sl_ctx_t *ctx) {
     if (!g_job.tid || !__atomic_load_n(&g_job.done, __ATOMIC_ACQUIRE)) return;
     if (g_job.tid > 0) {

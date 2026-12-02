@@ -5,6 +5,7 @@
 #include "notify.h"
 #include "stick.h"
 #include "music.h"
+#include "intro.h"
 #include "sysmenu.h"
 #include "render/pixels.h"
 #include "render/blit.h"
@@ -193,6 +194,7 @@ static const sl_layer_t k_layers[] = {
     { sl_clipboard_render_overlay, NULL },
     { sl_file_drag_render, NULL },                           // files dragged between apps
     { sl_perf_card_render, NULL },
+    { sl_intro_render, NULL },                               // the start: the sun rising (intro.c)
     { sl_energy_render, NULL },                              // the screen dark: black over all
 };
 
@@ -227,6 +229,11 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (argv[i] && strcmp(argv[i], "--perf") == 0) ctx.graphics_perf_enabled = 1u;
         if (argv[i] && strcmp(argv[i], "--check-damage") == 0) ctx.check_damage = 1u;
+        // --intro-at=MS: the start held on that frame (tests: screenshots that
+        // do not depend on the VM's speed)
+        if (argv[i] && strncmp(argv[i], "--intro-at=", 11) == 0) sl_intro_hold((int32_t)atoi(argv[i] + 11));
+        // --no-intro: the kernel's splash=0 (test images): the desktop at once
+        if (argv[i] && strcmp(argv[i], "--no-intro") == 0) sl_intro_hold(-2);
         // --idle-check=50: the same, the idle wait at most 50 ms (the fixed
         // pace Starlight had before, to compare with).
         if (argv[i] && strncmp(argv[i], "--idle-check", 12) == 0) {
@@ -249,6 +256,7 @@ int main(int argc, char **argv) {
     sl_skin_colors_apply(&ctx);   // the theme's colours over it (docs/skin-colors-plan.md)
     sl_cursor_init(&ctx);   // again, now that the skin (and its cursors) is there
     sl_audio_init(ctx.start_sound);
+    sl_intro_init(&ctx);   // the start's sun with "Alba", from the first frame
     peos_puts("starlight: minimal skeleton running\n");
     if (ctx.fb_direct) {
         peos_puts("starlight: renderer mode = fbmap zero-copy\n");
@@ -260,7 +268,8 @@ int main(int argc, char **argv) {
 
     sl_render_full(&ctx);
     sl_dirty_mark_full();
-    if (!ctx.hw_cursor) {
+    sl_intro_paint_first(&ctx);
+    if (!ctx.hw_cursor && !sl_intro_active()) {
         sl_sw_cursor_capture(&ctx, ctx.cursor_x, ctx.cursor_y);
         sl_render_cursor(&ctx);
         sl_sw_cursor_dirty(&ctx);
@@ -358,6 +367,7 @@ int main(int argc, char **argv) {
             sl_perf_add_desk(peos_time_ns() - d0);
         }
         sl_skin_colors_tick(&ctx);   // a skin baked on its thread, when it is ready
+        sl_intro_tick(&ctx);         // the start, until the desktop shows
         sl_notify_tick(&ctx);
         sl_stick_tick(&ctx);   // a stick mounted: Curiosity on it, if asked
         sl_music_tick(&ctx);
@@ -386,6 +396,7 @@ int main(int argc, char **argv) {
         sl_windows_wake();
         sl_sysmenu_wake();
         sl_energy_wake();
+        sl_intro_wake();
 
         // The damage is complete here: from now on, nothing adds to it until
         // the cursor (which restores what it covers next frame). Every layer
@@ -406,8 +417,8 @@ int main(int argc, char **argv) {
 
         int frame_active = (sl_dirty_request_count() != dirty_mark) || windows_waiting ||
                            ctx.cursor_x != old_x || ctx.cursor_y != old_y;
-        if (sl_energy_screen_off()) {
-            ctx.cursor_saved_valid = 0u;   // dark: no cursor either
+        if (sl_energy_screen_off() || sl_intro_active()) {
+            ctx.cursor_saved_valid = 0u;   // dark, or the start on the screen: no cursor either
         } else if (!ctx.hw_cursor) {
             sl_sw_cursor_capture(&ctx, ctx.cursor_x, ctx.cursor_y);
             sl_render_cursor(&ctx);
