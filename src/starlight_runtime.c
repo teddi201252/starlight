@@ -1491,7 +1491,9 @@ int sl_handle_input(sl_ctx_t *ctx) {
 
     if (input.quit_requested) return 1;
 
-    if (input.mouse_right_pressed) {
+    // The dock's and the desktop's menus open when the right button is let
+    // go, as on Windows (docs/gesture-plan.md, phase 1).
+    if (input.mouse_right_released) {
         if (sl_launcher_handle_right_click(ctx, ctx->cursor_x, ctx->cursor_y)) {
             sl_drag_stop();
             return 0;

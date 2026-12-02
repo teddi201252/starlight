@@ -3638,14 +3638,18 @@ static void orbit_feed_char(orbit_shell_t *shell, char c) {
         return;
     }
 
-    if ((uint8_t)c < 32u) return;
+    // Control characters are dropped, but a tab inside a protocol line is
+    // data: "label\tkey" in a menu (without it the menu was measured and
+    // drawn with the key on the label: release 0.18.0 plan, point 1).
+    uint8_t proto = shell->pending_line && shell->pending_len >= 6u && shell->pending_line[0] == '@' &&
+                    shell->pending_line[1] == 'S' && shell->pending_line[2] == 'L' && shell->pending_line[3] == 'U' &&
+                    shell->pending_line[4] == 'I' && shell->pending_line[5] == ' ';
+    if ((uint8_t)c < 32u && !(c == '\t' && proto)) return;
     if (shell->surface.active && shell->pending_len == 0u && c != '@') {
         shell->surface.active = 0u;
     }
     size_t line_limit = ORBIT_LINE_MAX_CHARS;
-    if (shell->pending_line && shell->pending_len >= 6u && shell->pending_line[0] == '@' &&
-        shell->pending_line[1] == 'S' && shell->pending_line[2] == 'L' && shell->pending_line[3] == 'U' &&
-        shell->pending_line[4] == 'I' && shell->pending_line[5] == ' ') {
+    if (proto) {
         line_limit = ORBIT_PROTO_LINE_MAX_CHARS;   // cut in two, a text area would lose its tail and vanish
     }
     if (shell->pending_cursor >= line_limit) {   // too long: it goes on in a new line
@@ -4265,7 +4269,10 @@ static void orbit_on_input(sl_ctx_t *ctx, const sl_input_frame_t *frame,
         shell->ui.mouse_pressed = frame->mouse_left_pressed;
         shell->ui.mouse_released = frame->mouse_left_released;
         shell->ui.mouse_r_down = (frame->mouse_buttons & 0x02u) ? 1u : 0u;
-        shell->ui.mouse_r_pressed = frame->mouse_right_pressed;
+        // The right click, for the menus (a zone's, a field's): when the
+        // button is let go, as on Windows (docs/gesture-plan.md, phase 1);
+        // an app that holds the pointer (a game) still gets the press.
+        shell->ui.mouse_r_pressed = frame->mouse_right_released;
         shell->ui.mouse_r_released = frame->mouse_right_released;
         shell->ui.mouse_wheel_x = frame->mouse_wheel_x;
         shell->ui.mouse_wheel_y = frame->mouse_wheel_y;
@@ -4527,31 +4534,16 @@ static void orbit_context_compute_popup(sl_ctx_t *ctx, const orbit_shell_t *shel
                                         uint32_t *out_row_h, uint32_t *out_visible, uint32_t *out_max_start) {
     if (!zone || !out_x || !out_y || !out_w || !out_h || !out_row_h || !out_visible || !out_max_start) return;
     uint32_t option_count = zone->min_v;
-    uint32_t row_h = 20u;
+    uint32_t row_h = sl_context_menu_row_h(ctx);
     uint32_t desired_items = (option_count < 10u) ? option_count : 10u;
     if (desired_items == 0u) desired_items = 1u;
 
-    // Each option measured in the menu's font: "label\tkey" is the label,
-    // 24 px, the key at the right (the keys sat against the labels:
-    // "Copy 11 itemsCaps+A", 2026-11-19).
-    uint32_t widest = 0u;
-    for (uint32_t i = 0u; i < option_count; i++) {
-        char opt_text[128];
-        orbit_select_option_text(zone->text, i, opt_text, sizeof(opt_text));
-        char *label = opt_text[0] == '~' ? opt_text + 1 : opt_text;
-        char *tab = strchr(label, '\t');
-        uint32_t w = 0u;
-        if (tab) {
-            *tab = '\0';
-            w = sl_ui_ctx_text_width(ctx, label) + 24u + sl_ui_ctx_text_width(ctx, tab + 1);
-        } else {
-            w = sl_ui_ctx_text_width(ctx, label);
-        }
-        if (w > widest) widest = w;
-    }
-    uint32_t popup_w = 12u + widest + 14u;   // the margins sl_context_menu_draw leaves
+    // Each option "label\tkey" measured as the menu draws it (the key at the
+    // right: context_menu_renderer.c, the release 0.18.0 plan, point 1).
+    orbit_context_label_source_t src = { zone };
+    uint32_t popup_w = sl_context_menu_width(ctx, orbit_context_label_cb, &src, option_count);
     if (option_count > desired_items) popup_w += 8u; // room for scrollbar when needed
-    if (popup_w < 120u) popup_w = 120u;
+    if (popup_w < 180u) popup_w = 180u;
     if (popup_w > 420u) popup_w = 420u;
     if (popup_w > body_w) popup_w = body_w;
 
@@ -4572,7 +4564,7 @@ static void orbit_context_compute_popup(sl_ctx_t *ctx, const orbit_shell_t *shel
     if (visible_items > fit_items) visible_items = fit_items;
     if (visible_items == 0u) visible_items = 1u;
 
-    uint32_t popup_h = visible_items * row_h + 2u;
+    uint32_t popup_h = sl_context_menu_height(ctx, visible_items);
     uint32_t px = anchor_x;
     uint32_t py = open_above ? ((anchor_y >= popup_h) ? (anchor_y - popup_h) : body_y) : anchor_y;
     if (px + popup_w > body_x + body_w) px = body_x + body_w - popup_w;
@@ -6014,11 +6006,10 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
                     uint8_t has_scrollbar = (zone->min_v > visible_items && shell->ui.context_popup_w > 20u) ? 1u : 0u;
                     uint32_t scrollbar_w = has_scrollbar ? 8u : 0u;
                     uint32_t list_w = (shell->ui.context_popup_w > scrollbar_w) ? (shell->ui.context_popup_w - scrollbar_w) : shell->ui.context_popup_w;
-                    uint8_t in_list = (cx >= px + 1u && cy >= py + 1u &&
-                                       cx < (px + list_w - 1u) && cy < (py + shell->ui.context_popup_h - 1u)) ? 1u : 0u;
-                    if (in_list) {
-                        uint32_t rel = cy - (py + 1u);
-                        uint32_t item = (shell->ui.context_popup_row_h > 0u) ? (rel / shell->ui.context_popup_row_h) : 0u;
+                    int32_t at = sl_context_menu_row_at(ctx, px, py, list_w, shell->ui.context_popup_h,
+                                                        shell->ui.context_popup_row_h, visible_items, cx, cy);
+                    if (at >= 0) {
+                        uint32_t item = (uint32_t)at;
                         uint32_t picked = shell->ui.context_scroll_idx + item;
                         if (item < visible_items && picked < zone->min_v) {
                             char opt[128];
@@ -6445,13 +6436,7 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
                 {
                     uint32_t cx = shell->ui.ui.cursor_x;
                     uint32_t cy = shell->ui.ui.cursor_y;
-                    uint8_t in_list = (cx >= px + 1u && cy >= py + 1u &&
-                                       cx < (px + list_w - 1u) && cy < (py + ph - 1u)) ? 1u : 0u;
-                    if (in_list) {
-                        uint32_t rel = cy - (py + 1u);
-                        uint32_t row = (row_h > 0u) ? (rel / row_h) : 0u;
-                        if (row < visible_items) hover_row = (int32_t)row;
-                    }
+                    hover_row = sl_context_menu_row_at(ctx, px, py, list_w, ph, row_h, visible_items, cx, cy);
                 }
                 orbit_context_label_source_t label_src;
                 label_src.zone = zone;

@@ -87,7 +87,7 @@ typedef struct {
     const slsk_font_t *label_face;   // FACE: the skin font labels use (NULL: by font_px)
     // A text field's menu (release 0.14.0, phase 3): the right button on a
     // field opens it; the field does what was chosen on its next pass.
-    uint8_t mouse_r_pressed;          // set by the host after sl_ui_begin
+    uint8_t mouse_r_pressed;          // the right click (the button let go), set by the host after sl_ui_begin
     uint32_t field_menu_id;           // the field whose menu is open, 0: none
     uint32_t field_menu_anchor_x, field_menu_anchor_y;
     uint32_t field_menu_x, field_menu_y, field_menu_w, field_menu_h, field_menu_row_h;

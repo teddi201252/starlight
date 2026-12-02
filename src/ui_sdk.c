@@ -1814,21 +1814,11 @@ static void sl_ui_field_menu_close(sl_ui_ctx_t *ui) {
 static void sl_ui_field_menu_layout(sl_ui_ctx_t *ui) {
     const char *app = NULL;
     uint32_t count = sl_ui_field_menu_count(ui, &app);
-    uint32_t row_h = 20u, widest = 0u, widest_key = 0u;   // as an app's context menu
-    for (uint32_t i = 0u; i < count; i++) {
-        char label[128];
-        sl_ui_field_menu_label(i, label, sizeof(label), ui);
-        char *tab = strchr(label, '\t');
-        if (tab) {
-            *tab = '\0';
-            uint32_t kw = sl_ui_ctx_text_width(ui->ctx, tab + 1);
-            if (kw > widest_key) widest_key = kw;
-        }
-        uint32_t w = sl_ui_ctx_text_width(ui->ctx, label[0] == '~' ? label + 1 : label);
-        if (w > widest) widest = w;
-    }
-    uint32_t w = widest + 36u + (widest_key ? widest_key + 28u : 0u), h = count * row_h + 2u;
-    if (w < 160u) w = 160u;
+    // as an app's context menu: the same measures (context_menu_renderer.c)
+    uint32_t row_h = sl_context_menu_row_h(ui->ctx);
+    uint32_t w = sl_context_menu_width(ui->ctx, sl_ui_field_menu_label, ui, count);
+    uint32_t h = sl_context_menu_height(ui->ctx, count);
+    if (w < 180u) w = 180u;
     uint32_t x = ui->field_menu_anchor_x, y = ui->field_menu_anchor_y;
     if (ui->win) {
         uint32_t right = ui->win->x + ui->win->width, bottom = ui->win->y + ui->win->height;
@@ -1880,7 +1870,10 @@ void sl_ui_field_menu_input(sl_ui_ctx_t *ui, const peos_input_event_t *events, u
     ui->field_menu_press = 0u;
     ui->mouse_released = 0u;
     if (!inside || ui->field_menu_row_h == 0u) return;
-    uint32_t row = (ui->cursor_y - ui->field_menu_y - (ui->cursor_y > ui->field_menu_y ? 1u : 0u)) / ui->field_menu_row_h;
+    int32_t at = sl_context_menu_row_at(ui->ctx, ui->field_menu_x, ui->field_menu_y, ui->field_menu_w, ui->field_menu_h,
+                                        ui->field_menu_row_h, UINT32_MAX, ui->cursor_x, ui->cursor_y);
+    if (at < 0) return;   // the menu's margin
+    uint32_t row = (uint32_t)at;
     const char *app = NULL;
     uint32_t count = sl_ui_field_menu_count(ui, &app);
     if (row >= count) return;
@@ -1900,11 +1893,8 @@ static void sl_ui_field_menu_draw(sl_ui_ctx_t *ui) {
     if (!ui->field_menu_id || !ui->field_menu_w) return;
     const char *app = NULL;
     uint32_t count = sl_ui_field_menu_count(ui, &app);
-    int32_t hover = -1;
-    if (sl_ui_point_in_rect(ui->cursor_x, ui->cursor_y, ui->field_menu_x, ui->field_menu_y + 1u, ui->field_menu_w,
-                            ui->field_menu_h > 2u ? ui->field_menu_h - 2u : 0u)) {
-        hover = (int32_t)((ui->cursor_y - ui->field_menu_y - 1u) / ui->field_menu_row_h);
-    }
+    int32_t hover = sl_context_menu_row_at(ui->ctx, ui->field_menu_x, ui->field_menu_y, ui->field_menu_w,
+                                           ui->field_menu_h, ui->field_menu_row_h, count, ui->cursor_x, ui->cursor_y);
     sl_context_menu_draw(ui->ctx, ui->field_menu_x, ui->field_menu_y, ui->field_menu_w, ui->field_menu_h,
                          ui->field_menu_row_h, count, 0u, count, hover, 0u, sl_ui_field_menu_label, ui);
 }

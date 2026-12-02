@@ -218,9 +218,7 @@ static void sl_dirty_add_snapshot(const sl_ctx_t *ctx, const sl_window_rect_snap
     sl_dirty_add(ctx, snap->x, snap->y, snap->w, snap->h);
 }
 
-#define SL_LAUNCHER_CTX_ROW_H 30u
-#define SL_LAUNCHER_CTX_MIN_W 108u
-#define SL_LAUNCHER_CTX_PAD_X 14u
+#define SL_LAUNCHER_CTX_MIN_W 180u   // the rows' measures: context_menu_renderer.c (release 0.18.0, point 2)
 
 static uint32_t sl_anim_tween_id(size_t slot, uint32_t channel) {
     return (uint32_t)(0xA1100000u + ((uint32_t)slot * 8u) + channel);
@@ -2023,18 +2021,25 @@ static void sl_launcher_context_label_cb(uint32_t option_index, char *out, size_
     } else sl_copy_str(out, out_cap, sl_launcher_context_action_name(g_launcher_ctx_actions[option_index]));
 }
 
+// The dock's menu row at y (UINT32_MAX: none, the menu's margin).
+static uint32_t sl_launcher_ctx_row(const sl_ctx_t *ctx, uint32_t y) {
+    sl_ctx_t *c = (sl_ctx_t *)(uintptr_t)ctx;
+    uint32_t pad = sl_context_menu_pad(c), row_h = sl_context_menu_row_h(c);
+    if (y < g_launcher_ctx_y + pad || row_h == 0u) return UINT32_MAX;
+    return (y - g_launcher_ctx_y - pad) / row_h;
+}
+
 // Opens the popup (menu or card) whose rows are already in place, as wide as
 // its longest row.
 static void sl_launcher_popup_open(sl_ctx_t *ctx, size_t item_index, uint32_t anchor_x, uint32_t anchor_y) {
     uint32_t action_count = g_launcher_ctx_rows;
-    uint32_t menu_w = SL_LAUNCHER_CTX_MIN_W;
-    for (uint32_t r = 0u; r < action_count; r++) {
-        char label[128];
-        sl_launcher_context_label_cb(r, label, sizeof(label), NULL);
-        uint32_t w = sl_ui_ctx_text_width(ctx, label) + 2u * SL_LAUNCHER_CTX_PAD_X;
-        if (w > menu_w) menu_w = w;
-    }
-    uint32_t menu_h = action_count * SL_LAUNCHER_CTX_ROW_H + 2u;
+    uint32_t menu_w = sl_context_menu_width(ctx, sl_launcher_context_label_cb, NULL, action_count);
+    if (menu_w < SL_LAUNCHER_CTX_MIN_W) menu_w = SL_LAUNCHER_CTX_MIN_W;
+    uint32_t menu_h = sl_context_menu_height(ctx, action_count);
+    // A dock tile's menu beside the dock, not over the tile under the pointer
+    // (release 0.18.0 plan, point 2).
+    if (item_index < g_launcher_count && anchor_x < sl_launcher_reserved_left(ctx) + 8u)
+        anchor_x = sl_launcher_reserved_left(ctx) + 8u;
     if (menu_w > ctx->fb.width) menu_w = ctx->fb.width;
     if (menu_h > ctx->fb.height) menu_h = ctx->fb.height;
     uint32_t menu_x = anchor_x;
@@ -2191,11 +2196,8 @@ void sl_launcher_handle_context_hover(sl_ctx_t *ctx) {
     int32_t next_row = -1;
     if (sl_point_in_rect(ctx->cursor_x, ctx->cursor_y, g_launcher_ctx_x, g_launcher_ctx_y,
                          g_launcher_ctx_w, g_launcher_ctx_h)) {
-        if (ctx->cursor_y >= g_launcher_ctx_y + 1u) {
-            uint32_t rel_y = ctx->cursor_y - (g_launcher_ctx_y + 1u);
-            uint32_t row = rel_y / SL_LAUNCHER_CTX_ROW_H;
-            if (row < action_count) next_row = (int32_t)row;
-        }
+        uint32_t row = sl_launcher_ctx_row(ctx, ctx->cursor_y);
+        if (row < action_count) next_row = (int32_t)row;
     }
     if (g_launcher_ctx_info && next_row != g_launcher_info_details_row) next_row = -1;   // only Details
     if (next_row == g_launcher_ctx_hover_row) return;
@@ -3880,8 +3882,7 @@ int sl_launcher_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
         uint8_t inside_menu = sl_point_in_rect(x, y, g_launcher_ctx_x, g_launcher_ctx_y,
                                                g_launcher_ctx_w, g_launcher_ctx_h) ? 1u : 0u;
         if (inside_menu) {
-            uint32_t rel_y = (y >= g_launcher_ctx_y + 1u) ? (y - (g_launcher_ctx_y + 1u)) : 0u;
-            uint32_t row = rel_y / SL_LAUNCHER_CTX_ROW_H;
+            uint32_t row = sl_launcher_ctx_row(ctx, y);
             uint8_t picked = (!g_launcher_ctx_info && row < g_launcher_ctx_rows) ? 1u : 0u;
             uint8_t action = picked ? g_launcher_ctx_actions[row] : 0u;
             size_t item_index = g_launcher_ctx_item_index;
@@ -3959,7 +3960,7 @@ int sl_launcher_cursor(const sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     if (!ctx || g_dock.ready != 1u) return -1;
     if (g_launcher_ctx_open && sl_point_in_rect(x, y, g_launcher_ctx_x, g_launcher_ctx_y, g_launcher_ctx_w, g_launcher_ctx_h)) {
         if (!g_launcher_ctx_info) return SL_CUR_HAND;
-        uint32_t row = y >= g_launcher_ctx_y + 1u ? (y - g_launcher_ctx_y - 1u) / SL_LAUNCHER_CTX_ROW_H : 0u;
+        uint32_t row = sl_launcher_ctx_row(ctx, y);
         return g_launcher_info_details_row >= 0 && row == (uint32_t)g_launcher_info_details_row ? SL_CUR_HAND
                                                                                                : SL_CUR_ARROW;
     }
@@ -4425,7 +4426,7 @@ static void sl_dock_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, vo
         uint32_t rows = g_launcher_ctx_rows;
         if (rows > 0u) {
             sl_context_menu_draw(ctx, g_launcher_ctx_x, g_launcher_ctx_y, g_launcher_ctx_w, g_launcher_ctx_h,
-                                 SL_LAUNCHER_CTX_ROW_H, rows, 0u, rows,
+                                 sl_context_menu_row_h(ctx), rows, 0u, rows,
                                  g_launcher_ctx_hover_row,
                                  0u, sl_launcher_context_label_cb, NULL);
         }
