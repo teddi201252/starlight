@@ -183,6 +183,11 @@ typedef struct {
     uint8_t enabled;
     uint8_t primary;            // BUTTONP: 1 the night button of its group, 2 the neon key
     uint8_t align;              // LABELA/LABELAT: 0 left of x, 1 centred on it, 2 right of it
+    // The clip it is drawn in (the CLIP_PUSHes around it, made one at
+    // COMMIT): the mouse finds it only there. A row of a list scrolled half
+    // out of its column took the clicks over the header (2026-12-02).
+    uint8_t has_clip;
+    uint32_t clip_x, clip_y, clip_w, clip_h;
 } orbit_ui_cmd_t;
 
 typedef struct {
@@ -1411,6 +1416,47 @@ static orbit_ui_cmd_t *orbit_ui_next_cmd(orbit_shell_t *shell, uint8_t type) {
 
 static int orbit_ui_cmd_is_interactive(const orbit_ui_cmd_t *cmd);
 
+// Each command's clip: the CLIP_PUSHes open around it, one inside the other.
+#define ORBIT_CLIP_DEPTH 16u
+static void orbit_ui_cmd_clips(orbit_ui_cmd_t *cmds, size_t n) {
+    uint32_t sx[ORBIT_CLIP_DEPTH], sy[ORBIT_CLIP_DEPTH], sw[ORBIT_CLIP_DEPTH], sh[ORBIT_CLIP_DEPTH];
+    uint32_t depth = 0u, over = 0u;   // over: pushes past the stack (their clip not kept)
+    for (size_t i = 0u; cmds && i < n; i++) {
+        orbit_ui_cmd_t *c = &cmds[i];
+        if (c->type == ORBIT_UI_CMD_CLIP_PUSH) {
+            if (depth == ORBIT_CLIP_DEPTH) { over++; continue; }
+            uint64_t x0 = c->x, y0 = c->y, x1 = (uint64_t)c->x + c->w, y1 = (uint64_t)c->y + c->h;
+            if (depth) {   // inside the one around it
+                uint64_t px1 = (uint64_t)sx[depth - 1u] + sw[depth - 1u], py1 = (uint64_t)sy[depth - 1u] + sh[depth - 1u];
+                if (x0 < sx[depth - 1u]) x0 = sx[depth - 1u];
+                if (y0 < sy[depth - 1u]) y0 = sy[depth - 1u];
+                if (x1 > px1) x1 = px1;
+                if (y1 > py1) y1 = py1;
+                if (x1 < x0) x1 = x0;
+                if (y1 < y0) y1 = y0;
+            }
+            sx[depth] = (uint32_t)x0;
+            sy[depth] = (uint32_t)y0;
+            sw[depth] = (uint32_t)(x1 - x0);
+            sh[depth] = (uint32_t)(y1 - y0);
+            depth++;
+            continue;
+        }
+        if (c->type == ORBIT_UI_CMD_CLIP_POP) {
+            if (over) over--;
+            else if (depth) depth--;
+            continue;
+        }
+        c->has_clip = depth != 0u;
+        if (depth) {
+            c->clip_x = sx[depth - 1u];
+            c->clip_y = sy[depth - 1u];
+            c->clip_w = sw[depth - 1u];
+            c->clip_h = sh[depth - 1u];
+        }
+    }
+}
+
 // Two controls with one id share the press: the first one drawn takes the
 // click and the other never sees it (only the keyboard reaches it). Said
 // once per app in the log, for whoever writes it.
@@ -2269,6 +2315,7 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             peos_memcpy(shell->ui.cmds, shell->ui.staged_cmds,
                         shell->ui.cmd_count * sizeof(shell->ui.cmds[0]));
         }
+        orbit_ui_cmd_clips(shell->ui.cmds, shell->ui.cmd_count);
         shell->ui.staged_count = 0u;
         shell->ui.cmd_limit_reached = 0u;
         shell->ui.committed = 1u;
@@ -5049,6 +5096,10 @@ static uint8_t orbit_ui_cmd_rect(const sl_window_t *win, const orbit_ui_cmd_t *c
     uint32_t rw = cmd->w;
     uint32_t rh = cmd->h;
     if (!orbit_clip_intersect(body_x, body_y, body_w, body_h, rx, ry, rw, rh, &rx, &ry, &rw, &rh)) return 0u;
+    if (cmd->has_clip &&   // only what shows of it (a list's row half out of its column)
+        !orbit_clip_intersect(body_x + cmd->clip_x, body_y + cmd->clip_y, cmd->clip_w, cmd->clip_h, rx, ry, rw, rh, &rx, &ry,
+                              &rw, &rh))
+        return 0u;
     *x = rx; *y = ry; *w = rw; *h = rh;
     return 1u;
 }
@@ -5139,6 +5190,9 @@ int sl_app_host_cursor(const sl_window_t *win, const void *userdata, uint32_t x,
         uint32_t cx = bx + cmd->x, cy = by + cmd->y;
         uint32_t ch = cmd->type == ORBIT_UI_CMD_SLIDER ? 16u : cmd->h;   // a slider has no height of its own
         if (x < cx || y < cy || x >= cx + cmd->w || y >= cy + ch) continue;
+        if (cmd->has_clip && (x < bx + cmd->clip_x || y < by + cmd->clip_y || x >= bx + cmd->clip_x + cmd->clip_w ||
+                              y >= by + cmd->clip_y + cmd->clip_h))
+            continue;   // the part of it its clip hides
         switch (cmd->type) {
         case ORBIT_UI_CMD_TEXT_INPUT:
         case ORBIT_UI_CMD_TEXT_AREA:
