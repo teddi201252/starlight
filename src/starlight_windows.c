@@ -3467,6 +3467,7 @@ void sl_windows_tick_animations(sl_ctx_t *ctx) {
     /* The launcher tween must keep repainting even when the desktop has no windows. */
     sl_launcher_track_animation_dirty(ctx);
     if (!g_windows || g_window_count == 0u) return;
+    size_t count_before = g_window_count;
 
     for (size_t i = 0u; i < g_window_count; ) {
         sl_window_t *win = &g_windows[i];
@@ -3532,6 +3533,9 @@ void sl_windows_tick_animations(sl_ctx_t *ctx) {
         i++;
     }
 
+    // A window closed just now: its app may leave the dock (or a pinned one
+    // lose its dot) in this frame, not the next one
+    if (g_window_count != count_before) sl_launcher_track_animation_dirty(ctx);
     (void)any_active;
 }
 
