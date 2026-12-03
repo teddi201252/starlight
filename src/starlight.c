@@ -206,9 +206,12 @@ static const sl_layer_t k_layers[] = {
 static uint64_t sl_compose_layers(sl_ctx_t *ctx, int timed) {
     uint64_t t = timed ? peos_time_ns() : 0ull, after_bg = t;
     // A window in full screen covers all that is under its layer: those are not drawn.
-    uint8_t covered = sl_windows_fullscreen(ctx) != NULL;
+    // The dock's label goes with the dock (the mouse left on a tile kept it
+    // over the full-screen video, 2026-12-03).
+    uint8_t full = sl_windows_fullscreen(ctx) != NULL, covered = full;
     for (size_t i = 0u; i < sizeof(k_layers) / sizeof(k_layers[0]); i++) {
         if (covered && k_layers[i].render != sl_windows_render_fullscreen) continue;
+        if (full && k_layers[i].render == sl_dock_label_render) continue;
         covered = 0u;
         k_layers[i].render(ctx);
         if (!timed) continue;
