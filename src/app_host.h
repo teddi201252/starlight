@@ -72,6 +72,8 @@ int sl_app_host_holds_pointer(const void *userdata);
 // peos/gesture.h's text), not to its action.
 int sl_app_host_gesture_record(const void *userdata);
 void sl_app_host_send_gesture(void *userdata, const char *shape);
+// "@SLUI EVENT FULLSCREEN on": the app's window went into full screen or out of it.
+void sl_app_host_send_fullscreen(void *userdata, int on);
 /* The focused SLUI text field (and its shadow) is all that these keys, or
  * the caret's blink (frame NULL), change: added to what the window redraws
  * in part (then sl_windows_mark_app_pixels). 0: the body changes. */

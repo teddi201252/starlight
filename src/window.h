@@ -68,6 +68,12 @@ struct sl_window {
     uint8_t minimized;          // hidden; the dock brings it back
     uint8_t told_state;         // what the app was last told: bit 0 active, 1 minimized, 7 told at all
     uint8_t maximized;          // restore_* holds the rect to go back to
+    // In full screen (SLUI HOST FULLSCREEN, SLUI SDK 1.0.36; a browser's
+    // video): the whole screen, no frame or title bar, over the dock and
+    // the top bar (sl_windows_render_fullscreen); fs_* holds the rect to
+    // go back to.
+    uint8_t fullscreen;
+    uint32_t fs_x, fs_y, fs_w, fs_h;
     uint8_t dragging;           // moved by its title bar: shown from the cache
     int8_t pressed_btn;         // title bar button under a press, SL_WIN_BTN_NONE
     uint32_t top_bar_height;    // the title bar: dragging starts here

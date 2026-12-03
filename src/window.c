@@ -67,6 +67,13 @@ static int sl_window_frame_ready(sl_ctx_t *ctx) {
 void sl_window_paint_rect(const sl_window_t *win, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
     uint32_t top = SL_WIN_PAD_TOP + SL_WIN_BAR_H;
     *x = *y = *w = *h = 0u;
+    if (win && win->fullscreen) {   // all of it is the app's
+        *x = win->x;
+        *y = win->y;
+        *w = win->width;
+        *h = win->height;
+        return;
+    }
     if (!win || win->width <= 2u * SL_WIN_OPAQUE_INSET || win->height <= top + SL_WIN_OPAQUE_INSET) return;
     *x = win->x + SL_WIN_OPAQUE_INSET;
     *y = win->y + top;
@@ -76,7 +83,12 @@ void sl_window_paint_rect(const sl_window_t *win, uint32_t *x, uint32_t *y, uint
 
 void sl_window_body_rect(const sl_window_t *win, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
     uint32_t bx = 0u, by = 0u, bw = 0u, bh = 0u;
-    if (win && win->width > 2u * SL_WIN_PAD_X && win->height > SL_WIN_BODY_TOP + SL_WIN_PAD_BOTTOM) {
+    if (win && win->fullscreen) {   // the whole window, which is the whole screen
+        bx = win->x;
+        by = win->y;
+        bw = win->width;
+        bh = win->height;
+    } else if (win && win->width > 2u * SL_WIN_PAD_X && win->height > SL_WIN_BODY_TOP + SL_WIN_PAD_BOTTOM) {
         bx = win->x + SL_WIN_PAD_X;
         by = win->y + SL_WIN_BODY_TOP;
         bw = win->width - 2u * SL_WIN_PAD_X;
@@ -90,6 +102,7 @@ void sl_window_body_rect(const sl_window_t *win, uint32_t *x, uint32_t *y, uint3
 
 // The opaque inside, cached between redraws.
 static sl_win_rect_t sl_window_inner_rect(const sl_window_t *win) {
+    if (win->fullscreen) return (sl_win_rect_t){ (int32_t)win->x, (int32_t)win->y, win->width, win->height };
     sl_win_rect_t r = { (int32_t)(win->x + SL_WIN_OPAQUE_INSET), (int32_t)(win->y + SL_WIN_OPAQUE_INSET), 0u, 0u };
     if (win->width > 2u * SL_WIN_OPAQUE_INSET) r.w = win->width - 2u * SL_WIN_OPAQUE_INSET;
     if (win->height > 2u * SL_WIN_OPAQUE_INSET) r.h = win->height - 2u * SL_WIN_OPAQUE_INSET;
@@ -104,6 +117,7 @@ static const slsk_entry_t *sl_window_body_sprite(const sl_window_t *win) {
 sl_win_rect_t sl_window_outer_rect(const sl_window_t *win) {
     sl_win_rect_t r = { 0, 0, 0u, 0u };
     if (!win || win->width == 0u || win->height == 0u) return r;
+    if (win->fullscreen) return (sl_win_rect_t){ (int32_t)win->x, (int32_t)win->y, win->width, win->height };   // no shadow
     // The larger of the two shadows, so that a focus change is covered too.
     uint32_t pl = 0u, pt = 0u, pr = 0u, pb = 0u;
     for (int i = 0; i < 2 && g_frame.ready == 1u; i++) {
@@ -342,6 +356,7 @@ void sl_window_draw_veil(sl_ctx_t *ctx, const sl_window_t *win, uint8_t alpha) {
 // frame is dirty (it blends over what the background restore put there).
 static void sl_window_ring_rect(uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, void *userdata) {
     sl_window_t *win = (sl_window_t *)userdata;
+    if (win->fullscreen) return;   // no frame around it
     sl_ctx_t *ctx = win->ctx;
     const slsk_entry_t *e = sl_window_body_sprite(win);
     if (!e) return;
@@ -382,10 +397,13 @@ static void sl_window_ring_rect(uint32_t dx, uint32_t dy, uint32_t dw, uint32_t 
 static void sl_window_draw_inside(sl_window_t *win) {
     sl_ctx_t *ctx = win->ctx;
     sl_win_rect_t in = sl_window_inner_rect(win);
-    sl_fill_rect(ctx, (uint32_t)in.x, (uint32_t)in.y, in.w, in.h, SL_WIN_RGB(SL_UI_COLOR_BG_CANVAS));
+    if (win->fullscreen) sl_fill_rect(ctx, (uint32_t)in.x, (uint32_t)in.y, in.w, in.h, 0u, 0u, 0u);   // black, no title bar
+    else sl_fill_rect(ctx, (uint32_t)in.x, (uint32_t)in.y, in.w, in.h, SL_WIN_RGB(SL_UI_COLOR_BG_CANVAS));
     const char *title = win->title[0] ? win->title : "App";
 
-    if (g_frame.ready == 1u) {
+    if (win->fullscreen) {
+        // only the app
+    } else if (g_frame.ready == 1u) {
         uint8_t saved_clip = ctx->clip_enabled;
         uint32_t scx = ctx->clip_x, scy = ctx->clip_y, scw = ctx->clip_w, sch = ctx->clip_h;
         sl_clip_set(ctx, (uint32_t)in.x, (uint32_t)in.y, in.w, in.h);

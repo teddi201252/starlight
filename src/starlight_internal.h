@@ -69,6 +69,13 @@ void sl_windows_screen_changed(sl_ctx_t *ctx);
 // The language changed: the dock and the app manager read the apps' titles again.
 void sl_windows_language_changed(sl_ctx_t *ctx);
 void sl_windows_render_all(sl_ctx_t *ctx);
+// Full screen (SLUI HOST FULLSCREEN): task's window over all of the screen
+// (on) or back; 0: not possible (not the window in front). The window in
+// full screen now (NULL: none; one no longer in front is taken out and its
+// app told); its layer.
+int sl_windows_set_fullscreen(sl_ctx_t *ctx, const app_instance_t *task, int on);
+sl_window_t *sl_windows_fullscreen(sl_ctx_t *ctx);
+void sl_windows_render_fullscreen(sl_ctx_t *ctx);
 void sl_windows_focus_at_cursor(uint32_t x, uint32_t y);
 // The opaque inside of the top window on screen, which covers whatever is
 // under it this frame (none while it fades or if every window is minimized).

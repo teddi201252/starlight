@@ -189,6 +189,7 @@ static const sl_layer_t k_layers[] = {
     { sl_launcher_render, sl_perf_add_dock },                // dock and app manager
     { sl_notify_render, NULL },
     { sl_music_render, NULL },                               // the mini player, the toast
+    { sl_windows_render_fullscreen, sl_perf_add_windows },   // a window in full screen: over all of the above
     { sl_desk_pill_render, NULL },                           // the volume or light pill
     { sl_dock_label_render, sl_perf_add_dock },              // the hovered tile's name
     { sl_sysmenu_render, NULL },                             // sun menu, veil and dialogs
@@ -204,7 +205,11 @@ static const sl_layer_t k_layers[] = {
 // background was done (the rest is "render" in the numbers).
 static uint64_t sl_compose_layers(sl_ctx_t *ctx, int timed) {
     uint64_t t = timed ? peos_time_ns() : 0ull, after_bg = t;
+    // A window in full screen covers all that is under its layer: those are not drawn.
+    uint8_t covered = sl_windows_fullscreen(ctx) != NULL;
     for (size_t i = 0u; i < sizeof(k_layers) / sizeof(k_layers[0]); i++) {
+        if (covered && k_layers[i].render != sl_windows_render_fullscreen) continue;
+        covered = 0u;
         k_layers[i].render(ctx);
         if (!timed) continue;
         uint64_t now = peos_time_ns();

@@ -3577,6 +3577,13 @@ void sl_windows_screen_changed(sl_ctx_t *ctx) {
     for (size_t i = 0u; i < g_window_count; i++) {
         sl_window_t *win = &g_windows[i];
         // Fitted to a smaller screen before: from where it was then.
+        if (win->fullscreen) {   // the new screen, all of it
+            win->x = win->y = 0u;
+            win->width = sw;
+            win->height = sh;
+            win->force_redraw = 1u;
+            continue;
+        }
         uint32_t x = win->x, y = win->y, w = win->width, h = win->height;
         if (!win->maximized && win->fit_w) {
             x = win->fit_x;
@@ -3635,6 +3642,13 @@ int sl_windows_top_opaque_rect(const sl_ctx_t *ctx, uint32_t *x, uint32_t *y, ui
     for (size_t i = g_window_count; i > 0u; i--) {
         const sl_window_t *win = &g_windows[i - 1u];
         if (win->minimized) continue;
+        if (win->fullscreen) {   // all the screen, opaque
+            *x = win->x;
+            *y = win->y;
+            *w = win->width;
+            *h = win->height;
+            return 1;
+        }
         // A fading window blends with what is under it: that must be there.
         if (win->anim_opacity < 255u || sl_window_is_closing(win)) return 0;
         if (win->width <= 2u * SL_WIN_OPAQUE_INSET || win->height <= 2u * SL_WIN_OPAQUE_INSET) return 0;
@@ -3673,10 +3687,80 @@ int sl_windows_prepare_render(sl_ctx_t *ctx) {
     return waiting;
 }
 
+// ------------------------------------------------------------ full screen
+// An app asks (SLUI HOST FULLSCREEN, SLUI SDK 1.0.36: a browser's video in
+// full screen, docs/release-0.18.0-plan.md point 3, phase 4): its window
+// takes the whole screen, without its frame, over the dock and the top
+// bar, the mouse and the keys all its own. It goes back when the app asks,
+// or when it stops being the window in front (another window, minimized):
+// the app is told (SLUI EVENT FULLSCREEN 0).
+
+static void sl_window_fullscreen_leave(sl_ctx_t *ctx, sl_window_t *win, int tell) {
+    win->fullscreen = 0u;
+    win->x = win->fs_x;
+    win->y = win->fs_y;
+    win->width = win->fs_w;
+    win->height = win->fs_h;
+    win->force_redraw = 1u;
+    win->cache_valid = 0u;
+    win->next_render_ns = 0ull;
+    sl_dirty_add(ctx, 0u, 0u, ctx->fb.width, ctx->fb.height);   // the desktop, the dock, the top bar again
+    if (tell && win->task && win->task->userdata) sl_app_host_send_fullscreen(win->task->userdata, 0);
+}
+
+int sl_windows_set_fullscreen(sl_ctx_t *ctx, const app_instance_t *task, int on) {
+    size_t i = sl_window_index_for_task(task);
+    if (!ctx || i == (size_t)-1) return 0;
+    sl_window_t *win = &g_windows[i];
+    if (on) {
+        if (win->minimized || i != g_focused_window) return 0;   // only the window in front
+        for (size_t k = 0u; k < g_window_count; k++)   // one at a time
+            if (k != i && g_windows[k].fullscreen) sl_window_fullscreen_leave(ctx, &g_windows[k], 1);
+        if (!win->fullscreen) {
+            win->fs_x = win->x;
+            win->fs_y = win->y;
+            win->fs_w = win->width;
+            win->fs_h = win->height;
+        }
+        win->fullscreen = 1u;
+        win->x = win->y = 0u;
+        win->width = ctx->fb.width;
+        win->height = ctx->fb.height;
+        win->force_redraw = 1u;
+        win->cache_valid = 0u;
+        win->next_render_ns = 0ull;
+        sl_dirty_add(ctx, 0u, 0u, ctx->fb.width, ctx->fb.height);
+        return 1;
+    }
+    if (win->fullscreen) sl_window_fullscreen_leave(ctx, win, 0);
+    return 1;
+}
+
+sl_window_t *sl_windows_fullscreen(sl_ctx_t *ctx) {
+    if (!ctx || !g_windows) return NULL;
+    for (size_t i = 0u; i < g_window_count; i++) {
+        sl_window_t *win = &g_windows[i];
+        if (!win->fullscreen) continue;
+        if (win->minimized || i != g_focused_window || sl_window_is_closing(win)) {   // no longer in front: back
+            sl_window_fullscreen_leave(ctx, win, 1);
+            return NULL;
+        }
+        return win;
+    }
+    return NULL;
+}
+
+// The layer of the window in full screen, over the dock (starlight.c).
+void sl_windows_render_fullscreen(sl_ctx_t *ctx) {
+    sl_window_t *win = sl_windows_fullscreen(ctx);
+    if (!win || !sl_dirty_intersects_rect(win->x, win->y, win->width, win->height)) return;
+    sl_window_render(win);
+}
+
 void sl_windows_render_all(sl_ctx_t *ctx) {
     if (!ctx || !g_windows || g_window_count == 0u) return;
     for (size_t i = 0; i < g_window_count; i++) {
-        if (g_windows[i].minimized) continue;
+        if (g_windows[i].minimized || g_windows[i].fullscreen) continue;   // full screen: its own layer, over the dock
         sl_window_rect_snapshot_t r = sl_window_snapshot(&g_windows[i]);
         if (!r.valid || !sl_dirty_intersects_rect(r.x, r.y, r.w, r.h)) continue;
         sl_window_render(&g_windows[i]);

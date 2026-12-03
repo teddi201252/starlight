@@ -1374,6 +1374,32 @@ int sl_handle_input(sl_ctx_t *ctx) {
         if (input.window_cmds & SL_WIN_CMD_CLOSE) sl_windows_key_close(ctx);
     }
 
+    // A window in full screen (SLUI HOST FULLSCREEN): the mouse and the keys
+    // are all its own; no dock, top bar, desktop or title bar under them.
+    sl_window_t *full = sl_windows_fullscreen(ctx);
+    if (full && full->task && full->task->on_input) {
+        if (input.mouse_updated || input.mouse_left_pressed || input.mouse_left_released || input.mouse_right_pressed ||
+            input.mouse_right_released || input.mouse_moved || input.mouse_wheel_x != 0 || input.mouse_wheel_y != 0 ||
+            input.clipboard_cmds) {
+            full->task->on_input(ctx, &input, NULL, full->task->userdata);
+            uint32_t dx = 0u, dy = 0u, dw = 0u, dh = 0u;
+            int moved = sl_app_host_input_dirty_rect(full, &input, full->task->userdata, &dx, &dy, &dw, &dh);
+            if (moved == 2) sl_windows_mark_app_pixels(ctx, full->task->userdata);
+            else if (moved) sl_dirty_add(ctx, dx, dy, dw, dh);
+            else if (input.mouse_left_pressed || input.mouse_left_released || input.mouse_right_pressed ||
+                     input.mouse_right_released || input.clipboard_cmds)
+                sl_window_dirty_body(ctx, full);
+            sl_windows_mark_focused_activity();
+        }
+        for (uint8_t i = 0u; i < input.key_event_count; i++)
+            full->task->on_input(ctx, &input, &input.key_events[i], full->task->userdata);
+        if (input.key_event_count) {
+            sl_windows_mark_focused_activity();
+            sl_window_dirty_body(ctx, full);
+        }
+        return input.quit_requested ? 1 : 0;
+    }
+
     // A window being resized by an edge owns the mouse until it is let go.
     if (sl_windows_resizing()) {
         if (input.mouse_moved) sl_windows_resize_move(ctx, ctx->cursor_x, ctx->cursor_y);

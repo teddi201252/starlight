@@ -2404,6 +2404,18 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             orbit_damage_add(px, (int64_t)v[0], (int64_t)v[1], (int64_t)v[0] + v[2], (int64_t)v[1] + v[3]);
             return 1;
         }
+        if (orbit_token_is(host_tok, host_len, "FULLSCREEN")) {   // the window over all the screen (SLUI SDK 1.0.36)
+            uint32_t on = 0u;
+            if (!orbit_parse_u32(&p, &on)) {
+                orbit_send_ui_error(shell, ORBIT_SLUI_ERR_MALFORMED, "fullscreen_invalid_args");
+                return 1;
+            }
+            sl_ctx_t *fctx = shell->ui.ui.ctx;
+            app_instance_t *app = shell->slot_index < g_orbit_slot_count ? g_orbit_app[shell->slot_index] : NULL;
+            int done = fctx && app && sl_windows_set_fullscreen(fctx, app, on ? 1 : 0);
+            sl_app_host_send_fullscreen(shell, done && on ? 1 : 0);   // what it is now
+            return 1;
+        }
         if (orbit_token_is(host_tok, host_len, "CURSOR")) {   // the pointer over the app's pixels
             uint32_t kind = 0u;
             if (!orbit_parse_u32(&p, &kind)) {
@@ -5483,6 +5495,13 @@ int sl_app_host_has_caret(const void *userdata) {
 int sl_app_host_gesture_record(const void *userdata) {
     const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
     return shell && shell->initialized && shell->gesture_record;
+}
+
+void sl_app_host_send_fullscreen(void *userdata, int on) {
+    orbit_shell_t *shell = (orbit_shell_t *)userdata;
+    if (!shell || !shell->initialized || shell->child_stdin_fd < 0) return;
+    const char *msg = on ? "@SLUI EVENT FULLSCREEN 1\n" : "@SLUI EVENT FULLSCREEN 0\n";
+    (void)peos_fwrite((uint64_t)shell->child_stdin_fd, msg, strlen(msg));
 }
 
 void sl_app_host_send_gesture(void *userdata, const char *shape) {
