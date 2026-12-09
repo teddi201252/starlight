@@ -13,6 +13,8 @@
 #include "file_drag.h"
 #include "energy.h"
 #include "gamepad.h"
+#include "focus.h"
+#include "guide.h"
 #include "capture.h"
 #include "gesture.h"
 #include "starlight_input.h"
@@ -192,6 +194,7 @@ static const sl_layer_t k_layers[] = {
     { sl_windows_render_fullscreen, sl_perf_add_windows },   // a window in full screen: over all of the above
     { sl_desk_pill_render, NULL },                           // the volume or light pill
     { sl_dock_label_render, sl_perf_add_dock },              // the hovered tile's name
+    { sl_guide_render, NULL },                               // the Guide button's panel, its veil
     { sl_sysmenu_render, NULL },                             // sun menu, veil and dialogs
     { sl_clipboard_render_overlay, NULL },
     { sl_gesture_render, NULL },                             // a mouse gesture's trail and its sign
@@ -327,6 +330,7 @@ int main(int argc, char **argv) {
             }
             sl_sw_cursor_restore(&ctx);
         }
+        sl_focus_frame_begin(&ctx);   // the controller's ring, under the pointer (focus.h)
         // Damage from here to the cursor redraw is real activity; the software
         // cursor's own restore/redraw happens every frame and does not count.
         uint32_t dirty_mark = sl_dirty_request_count();
@@ -354,6 +358,7 @@ int main(int argc, char **argv) {
 
         sl_app_host_tick(&ctx);
         sl_gamepad_tick();   // after the apps' lines: a "GAMEPAD 1" in them is known
+        if (sl_gamepad_take_guide()) sl_guide_toggle(&ctx);   // the Guide button: its panel
         sl_clipboard_tick(&ctx);
         sl_gesture_tick(&ctx);
 
@@ -429,8 +434,9 @@ int main(int argc, char **argv) {
 
         int frame_active = (sl_dirty_request_count() != dirty_mark) || windows_waiting ||
                            ctx.cursor_x != old_x || ctx.cursor_y != old_y;
-        if (sl_energy_screen_off() || sl_intro_active()) {
-            ctx.cursor_saved_valid = 0u;   // dark, or the start on the screen: no cursor either
+        if (!sl_energy_screen_off() && !sl_intro_active()) sl_focus_render(&ctx);
+        if (sl_energy_screen_off() || sl_intro_active() || ctx.cursor_hidden) {
+            ctx.cursor_saved_valid = 0u;   // dark, the start on the screen, or the controller's cross: no cursor
         } else if (!ctx.hw_cursor) {
             sl_sw_cursor_capture(&ctx, ctx.cursor_x, ctx.cursor_y);
             sl_render_cursor(&ctx);

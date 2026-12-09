@@ -16,6 +16,7 @@
 #include "render/surface.h"
 #include "ui_sdk.h"
 #include "window.h"
+#include "focus.h"
 #include "peos/notify.h"
 
 #include <stdio.h>
@@ -597,4 +598,21 @@ void sl_notify_render(sl_ctx_t *ctx) {
     uint32_t x = g_note.card_x > SL_NOTIFY_SHADOW ? g_note.card_x - SL_NOTIFY_SHADOW : 0u;
     sl_dirty_for_each_intersection(x, SL_NOTIFY_TOP - 20u, ctx->fb.width - x, g_note.card_h + 2u * SL_NOTIFY_SHADOW,
                                    sl_note_draw_rect, ctx);
+}
+
+// The pieces the controller's ring may take (focus.h): the time at the
+// right of the top bar (it opens and closes the centre); the centre open,
+// the time and "Cancella" alone.
+int sl_notify_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
+    if (!ctx || !l) return 0;
+    uint32_t left = sl_desk_time_x();
+    if (left == 0u) left = ctx->fb.width > 140u ? ctx->fb.width - 140u : 0u;
+    uint32_t x = left > 10u ? left - 10u : 0u;
+    uint32_t w = ctx->fb.width > x + 24u ? ctx->fb.width - x - 24u : 0u;
+    sl_focus_add(l, (int32_t)x, 6, w, SL_DESK_BAR_HEIGHT - 12u, 14u, 2u, SL_FOCUS_ID(SL_FOCUS_SRC_BAR, 9u));
+    if (!g_note.center_open) return 0;
+    uint32_t cx = sl_center_x(ctx);
+    sl_focus_add(l, (int32_t)(cx + SL_CENTER_W - 140u), (int32_t)SL_NOTIFY_TOP + 14, 120u, SL_CENTER_HEAD - 28u, 21u, 2u,
+                 SL_FOCUS_ID(SL_FOCUS_SRC_BAR, 10u));
+    return 1;
 }

@@ -9,6 +9,7 @@
 #include "ui_sdk.h"
 #include "notify.h"
 #include "music.h"
+#include "focus.h"
 #include "i18n.h"
 #include "peos/audio.h"
 #include "peos/calendar_file.h"
@@ -1552,4 +1553,17 @@ int sl_desk_wheel(sl_ctx_t *ctx, uint32_t x, uint32_t y, int32_t delta) {
     if (id < 0 || !k_widgets[id].wheel) return 0;
     k_widgets[id].wheel(ctx, delta);
     return 1;
+}
+
+// The pieces the controller's ring may take (focus.h): the widgets no
+// window covers.
+void sl_desk_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
+    if (!ctx || !l || g_desk.ready != 1u) return;
+    for (int id = 0; id < SL_DW_COUNT; id++) {
+        const sl_desk_rect_t *r = sl_desk_widget_rect(id);
+        if (!r || r->w == 0u || r->h == 0u) continue;
+        uint32_t cx = (uint32_t)(r->x + (int32_t)(r->w / 2u)), cy = (uint32_t)(r->y + (int32_t)(r->h / 2u));
+        if (sl_windows_any_at(cx, cy)) continue;
+        sl_focus_add(l, r->x, r->y, r->w, r->h, 30u, 6u, SL_FOCUS_ID(SL_FOCUS_SRC_DESK, (uint32_t)id));
+    }
 }

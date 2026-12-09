@@ -8,6 +8,7 @@
 #include "render/pixels.h"
 #include "window.h"
 #include "capture.h"
+#include "focus.h"
 #include "peos/capability_parse.h"
 #include "peos/path_scope_parse.h"
 #include "peos/lang.h"
@@ -2694,6 +2695,7 @@ static int sl_windows_open_launcher_item_try(sl_ctx_t *ctx, size_t launcher_inde
     sl_window_refresh_zorder();
     sl_anim_start_open(&g_windows[g_window_count - 1u], g_windows[g_window_count - 1u].task,
                        (int32_t)g_windows[g_window_count - 1u].y);
+    printf("starlight: window %s: opened\n", g_windows[g_window_count - 1u].title);
     sl_dirty_add_snapshot(ctx, &prev_focus);
     {
         sl_window_rect_snapshot_t opened = sl_window_snapshot(&g_windows[g_window_count - 1u]);
@@ -4191,6 +4193,137 @@ uint8_t sl_launcher_manager_open(void) {
 
 // Keys while the app manager is open: they type in its search field.
 // Esc clears it (or closes the manager), Enter opens the first app shown.
+// The pieces the controller's ring may take (focus.h): a menu's rows or an
+// app's card (modal), the app manager's tiles and categories (modal), else
+// the dock's tiles and its fin.
+int sl_launcher_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
+    if (!ctx || !l || !sl_dock_ready(ctx)) return 0;
+    if (g_launcher_ctx_open) {
+        uint32_t pad = sl_context_menu_pad(ctx), row_h = sl_context_menu_row_h(ctx);
+        for (uint32_t r = 0u; r < g_launcher_ctx_rows; r++) {
+            if (g_launcher_ctx_info && (int32_t)r != g_launcher_info_details_row) continue;
+            sl_focus_add(l, (int32_t)(g_launcher_ctx_x + pad), (int32_t)(g_launcher_ctx_y + pad + r * row_h),
+                         g_launcher_ctx_w > 2u * pad ? g_launcher_ctx_w - 2u * pad : g_launcher_ctx_w, row_h, 12u, 1u,
+                         SL_FOCUS_ID(SL_FOCUS_SRC_MENU, r));
+        }
+        return 1;
+    }
+    sl_dock_layout_t L;
+    sl_dock_layout(ctx, &L);
+    if (g_launcher_expanded) {
+        if (!sl_dock_expanded_fully()) return 1;   // still widening: nothing yet
+        for (size_t i = 0u; i < L.mgr_count; i++) {
+            if (!sl_mgr_tile_shown(&L, i)) continue;
+            uint32_t tx, ty;
+            sl_mgr_tile_rect(&L, i, &tx, &ty);
+            if (ty < L.grid_top || ty + SL_MGR_TILE > L.grid_bottom) continue;   // only whole tiles
+            sl_focus_add(l, (int32_t)tx, (int32_t)ty, SL_MGR_TILE, SL_MGR_TILE, 26u, 8u,
+                         SL_FOCUS_ID(SL_FOCUS_SRC_MGR, i));
+        }
+        sl_mgr_header_t H;
+        sl_mgr_header(&L, &H);
+        for (int c = 0; c < SL_CAT_COUNT; c++) {
+            uint32_t ch = SL_MGR_HDR_H - 2u * SL_MGR_SEG_PAD;
+            sl_focus_add(l, (int32_t)H.cell_x[c], (int32_t)(H.y + SL_MGR_SEG_PAD), H.cell_w[c], ch, ch / 2u, 3u,
+                         SL_FOCUS_ID(SL_FOCUS_SRC_MGR_CAT, (uint32_t)c));
+        }
+        return 1;
+    }
+    for (size_t k = 0u; k < L.count; k++) {
+        uint32_t tx, ty;
+        sl_dock_tile_rect(&L, k, &tx, &ty);
+        sl_focus_add(l, (int32_t)tx, (int32_t)ty, SL_DOCK_TILE, SL_DOCK_TILE, 18u, 7u, SL_FOCUS_ID(SL_FOCUS_SRC_DOCK, k));
+    }
+    uint32_t fx, fy;
+    sl_fin_rect(&L, &fx, &fy);
+    sl_focus_add(l, (int32_t)fx, (int32_t)fy, SL_FIN_W, SL_FIN_H, 13u, 4u, SL_FOCUS_ID(SL_FOCUS_SRC_FIN, 0u));
+    return 0;
+}
+
+// --- The Guide button's panel (guide.c; docs/gamepad-desktop-plan.md, phase 3)
+
+static void sl_dock_draw_tile(sl_ctx_t *ctx, const sl_target_t *t, sl_launcher_item_t *item, int set,
+                              int32_t x, int32_t y, uint32_t size);
+
+size_t sl_windows_guide_apps(size_t *idx, size_t cap) {
+    size_t n = 0u;
+    for (size_t i = g_window_count; i > 0u && n < cap; i--) {   // the one in front first
+        size_t w = i - 1u;
+        if (sl_window_is_closing(&g_windows[w])) continue;
+        idx[n++] = w;
+    }
+    return n;
+}
+
+void sl_windows_guide_draw_app(sl_ctx_t *ctx, const sl_target_t *t, size_t win, int hi, int32_t x, int32_t y) {
+    if (win >= g_window_count) return;
+    for (size_t i = 0u; i < g_launcher_count; i++) {
+        if (g_launcher_items[i].instance && g_launcher_items[i].instance == g_windows[win].task) {
+            if (hi) sl_dock_draw_tile(ctx, t, &g_launcher_items[i], 1, x - 3, y - 3, SL_DOCK_HI);
+            else sl_dock_draw_tile(ctx, t, &g_launcher_items[i], 0, x, y, SL_DOCK_TILE);
+            return;
+        }
+    }
+}
+
+const char *sl_windows_guide_title(size_t win) {
+    return win < g_window_count ? g_windows[win].title : "";
+}
+
+void sl_windows_guide_front(sl_ctx_t *ctx, size_t win) {
+    if (!ctx || win >= g_window_count || sl_window_is_closing(&g_windows[win])) return;
+    sl_window_rect_snapshot_t prev_focus = sl_window_snapshot_index(g_focused_window);
+    g_windows[win].minimized = 0u;
+    g_windows[win].force_redraw = 1u;
+    sl_focus_window(win);
+    printf("starlight: window %s: in front (Guide)\n", g_windows[g_focused_window].title);
+    sl_windows_mark_focused_activity();
+    sl_dirty_add_snapshot(ctx, &prev_focus);
+    sl_window_rect_snapshot_t now = sl_window_snapshot_index(g_focused_window);
+    sl_dirty_add_snapshot(ctx, &now);
+}
+
+// Every window down to the dock: the desktop shows.
+void sl_windows_guide_desktop(sl_ctx_t *ctx) {
+    if (!ctx) return;
+    printf("starlight: the desktop (Guide)\n");
+    for (size_t i = 0u; i < g_window_count; i++) {
+        if (g_windows[i].minimized || sl_window_is_closing(&g_windows[i])) continue;
+        (void)sl_windows_title_button_act(ctx, i, SL_WIN_BTN_MIN);
+    }
+}
+
+// A window in front, not minimized: its title (NULL: none).
+const char *sl_windows_front_title(void) {
+    if (g_focused_window >= g_window_count || g_windows[g_focused_window].minimized ||
+        sl_window_is_closing(&g_windows[g_focused_window]))
+        return NULL;
+    return g_windows[g_focused_window].title;
+}
+
+// The window in front's title bar buttons (focus.h).
+void sl_windows_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
+    (void)ctx;
+    if (!l || g_focused_window >= g_window_count || g_windows[g_focused_window].minimized) return;
+    for (int b = SL_WIN_BTN_CLOSE; b <= SL_WIN_BTN_MAX; b++) {
+        uint32_t bx, by;
+        sl_window_button_rect(&g_windows[g_focused_window], b, &bx, &by);
+        sl_focus_add(l, (int32_t)bx, (int32_t)by, SL_WIN_BTN, SL_WIN_BTN, SL_WIN_BTN / 2u, 4u,
+                     SL_FOCUS_ID(SL_FOCUS_SRC_WIN, (uint32_t)b));
+    }
+}
+
+// Esc closes the dock's or the desktop's menu (or an app's card), as a click
+// elsewhere does: the keyboard's, or a controller's B (gamepad.c).
+int sl_launcher_menu_key(sl_ctx_t *ctx, const peos_input_event_t *ev) {
+    if (!ctx || !ev || !g_launcher_ctx_open || ev->code != PEOS_KEY_ESC) return 0;
+    if (ev->pressed) {
+        printf("starlight: %s closed (Esc)\n", g_launcher_ctx_desk ? "desktop menu" : "dock menu");
+        sl_launcher_context_close(ctx);
+    }
+    return 1;
+}
+
 void sl_launcher_handle_key(sl_ctx_t *ctx, const peos_input_event_t *ev, uint8_t caps_lock_on) {
     if (!ctx || !ev || !g_launcher_expanded) return;
     uint16_t code = ev->code;

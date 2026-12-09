@@ -1,5 +1,9 @@
 #include "starlight_input.h"
 #include "starlight_internal.h"   // sl_wake_at
+#include "gamepad.h"              // the controllers on the desktop
+#include "focus.h"                // their ring on Starlight's pieces
+#include "window.h"
+#include <stdio.h>
 
 static uint8_t g_prev_mouse_buttons = 0u;
 
@@ -435,6 +439,45 @@ int sl_input_poll(sl_ctx_t *ctx, sl_input_frame_t *out) {
     if (mr < 0) return -1;
     uint64_t now_ns = peos_time_ns();
 
+    // The controllers, when the desktop has them (gamepad.h): their keys
+    // after the keyboard's, their motion and buttons on the mouse's. The
+    // mouse itself used shows the pointer again.
+    {
+        static uint8_t prev_endpoint;
+        if (has_abs || mev.dx || mev.dy || mev.wheel_x || mev.wheel_y || mev.buttons != prev_endpoint)
+            sl_gamepad_mouse_used();
+        prev_endpoint = mev.buttons;
+        // The cross on Starlight's pieces (the ring) or on the app in front.
+        {
+            static const void *prev_front;
+            sl_window_t *front = sl_window_get_focused();
+            int has_window = front && !front->minimized;
+            int focus_changed = (const void *)front != prev_front;
+            prev_front = front;
+            int modal = sl_gamepad_pointer_hidden() ? sl_focus_modal(ctx) : 0;
+            uint32_t nd = 0u;
+            uint8_t want_manager = 0u;
+            sl_gamepad_desk_ring(has_window, modal, focus_changed, ctx->pad_dirs, &nd, &want_manager);
+            ctx->pad_ndirs = (uint8_t)nd;
+            if (want_manager) sl_launcher_key_toggle(ctx);
+        }
+        uint32_t kn = (uint32_t)n;
+        int32_t wy = mev.wheel_y;
+        uint8_t log_pos = 0u;
+        sl_gamepad_desk_take(evs, 16u, &kn, &mev.dx, &mev.dy, &wy, &mev.buttons, &log_pos);
+        n = kn;
+        if (wy > 127) wy = 127;
+        if (wy < -128) wy = -128;
+        mev.wheel_y = (int8_t)wy;
+        ctx->pad_log_pos = log_pos;
+        uint8_t hidden = (uint8_t)sl_gamepad_pointer_hidden();
+        if (hidden != ctx->cursor_hidden) {
+            ctx->cursor_hidden = hidden;
+            if (ctx->hw_cursor) (void)peos_cursor_set_visible(hidden ? 0 : 1);
+            sl_sw_cursor_dirty(ctx);
+        }
+    }
+
     for (uint64_t i = 0; i < n; i++) {
         if (sl_actionmod_filter_event(out, &evs[i], now_ns)) {
             continue;
@@ -498,6 +541,27 @@ int sl_input_poll(sl_ctx_t *ctx, sl_input_frame_t *out) {
                               out->mouse_wheel_y != 0) ? 1u : 0u;
 
         g_prev_mouse_buttons = mev.buttons;
+        // The ring moved, or what it is on did: the hidden pointer goes with it,
+        // so the piece shows as under the mouse and A clicks it.
+        if (sl_gamepad_ring()) {
+            int32_t fx = 0, fy = 0;
+            if (sl_focus_input(ctx, ctx->pad_dirs, ctx->pad_ndirs, &fx, &fy) && fx >= 0 && fy >= 0 &&
+                (uint32_t)fx < ctx->fb.width && (uint32_t)fy < ctx->fb.height) {
+                out->mouse_dx += fx - (int32_t)ctx->cursor_x;
+                out->mouse_dy += fy - (int32_t)ctx->cursor_y;
+                ctx->cursor_x = (uint32_t)fx;
+                ctx->cursor_y = (uint32_t)fy;
+                out->mouse_moved = 1u;
+                out->mouse_updated = 1u;
+            }
+        } else {
+            sl_focus_off(ctx);
+        }
+        ctx->pad_ndirs = 0u;
+        if (ctx->pad_log_pos) {
+            ctx->pad_log_pos = 0u;
+            printf("starlight: pad: pointer at %u,%u\n", (unsigned)ctx->cursor_x, (unsigned)ctx->cursor_y);
+        }
     }
 
     return 0;

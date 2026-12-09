@@ -18,6 +18,7 @@
 #include "energy.h"
 #include "gamepad.h"
 #include "gesture.h"
+#include "guide.h"
 #include "peos/thread.h"
 
 #include <stdio.h>
@@ -1321,6 +1322,7 @@ void sl_cursor_update(sl_ctx_t *ctx) {
     last_y = y;
     int k = -1;
     if (g_drag_active) k = SL_CUR_MOVE;
+    if (k < 0) k = sl_guide_cursor(ctx, x, y);
     if (k < 0) k = sl_sysmenu_cursor(ctx, x, y);
     if (k < 0) k = sl_music_cursor(ctx, x, y);
     if (k < 0) k = sl_notify_cursor(ctx, x, y);
@@ -1342,6 +1344,12 @@ int sl_handle_input(sl_ctx_t *ctx) {
     if (sl_energy_input(ctx, &input)) return input.quit_requested ? 1 : 0;
     // A mouse gesture (Caps held, the pointer moved; gesture.c): while it is
     // drawn the mouse's moves are its, not the apps' nor the dock's.
+    // The Guide panel open (guide.c): the mouse and the keys are its own.
+    if (sl_guide_open()) {
+        for (uint8_t i = 0u; i < input.key_event_count; i++) (void)sl_guide_handle_key(ctx, &input.key_events[i]);
+        if (input.mouse_left_pressed) (void)sl_guide_handle_click(ctx, ctx->cursor_x, ctx->cursor_y);
+        return input.quit_requested ? 1 : 0;
+    }
     int gesture = sl_gesture_input(ctx, &input);
     if (gesture == 1) {
         input.mouse_moved = 0u;
@@ -1500,7 +1508,8 @@ int sl_handle_input(sl_ctx_t *ctx) {
     }
 
     for (uint8_t i = 0u; i < input.key_event_count; i++) {   // Esc closes the notification centre
-        if (sl_sysmenu_handle_key(ctx, &input.key_events[i]) || sl_desk_handle_key(ctx, &input.key_events[i]) ||
+        if (sl_launcher_menu_key(ctx, &input.key_events[i]) ||
+            sl_sysmenu_handle_key(ctx, &input.key_events[i]) || sl_desk_handle_key(ctx, &input.key_events[i]) ||
             sl_music_handle_key(ctx, &input.key_events[i]) ||
             sl_notify_handle_key(ctx, &input.key_events[i])) {
             input.key_events[i] = input.key_events[--input.key_event_count];

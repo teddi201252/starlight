@@ -12,6 +12,7 @@
 #include "ui_sdk.h"
 #include "i18n.h"
 #include "notify.h"
+#include "focus.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -252,6 +253,12 @@ void sl_sysmenu_wake(void) {
 
 void sl_sysmenu_show_about(sl_ctx_t *ctx) {
     if (ctx) sm_set_dialog(ctx, SM_ABOUT);
+}
+
+void sl_sysmenu_ask_power(sl_ctx_t *ctx, int reboot) {
+    if (!ctx) return;
+    sm_set_dialog(ctx, reboot ? SM_ASK_REBOOT : SM_ASK_OFF);
+    g_sm.btn_hover = 0;   // Cancel lit, as from the menu
 }
 
 int sl_sysmenu_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
@@ -497,4 +504,28 @@ void sl_sysmenu_render(sl_ctx_t *ctx) {
     x = x > SM_SHADOW ? x - SM_SHADOW : 0u;
     sl_dirty_for_each_intersection(x, SM_TOP - SM_SHADOW, SM_W + 2u * SM_SHADOW, sm_menu_h() + 2u * SM_SHADOW,
                                    sm_draw_rect, ctx);
+}
+
+// The pieces the controller's ring may take (focus.h): the dialog's buttons
+// or the menu's rows (modal), else the logo in the top bar.
+int sl_sysmenu_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
+    if (!ctx || !l) return 0;
+    if (g_sm.dialog) {
+        for (int b = 0; b < 2; b++) {
+            if (b == 0 && g_sm.dialog == SM_ABOUT) continue;
+            uint32_t bx, by, bw;
+            sm_button_rect(ctx, b, &bx, &by, &bw);
+            sl_focus_add(l, (int32_t)bx, (int32_t)by, bw, SM_BTN_H, SM_BTN_H / 2u, 4u, SL_FOCUS_ID(SL_FOCUS_SRC_DIALOG, (uint32_t)b));
+        }
+        return 1;
+    }
+    if (g_sm.open) {
+        uint32_t mx = sm_menu_x(ctx);
+        for (int i = 0; i < SM_ITEMS; i++)
+            sl_focus_add(l, (int32_t)(mx + SM_PAD), (int32_t)sm_row_y(i), SM_W - 2u * SM_PAD, SM_ROW, 12u, 1u,
+                         SL_FOCUS_ID(SL_FOCUS_SRC_SYSMENU, (uint32_t)i));
+        return 1;
+    }
+    sl_focus_add(l, (int32_t)sm_logo_x(ctx), 6, SM_LOGO_W, SL_DESK_BAR_HEIGHT - 12u, 14u, 2u, SL_FOCUS_ID(SL_FOCUS_SRC_BAR, 0u));
+    return 0;
 }

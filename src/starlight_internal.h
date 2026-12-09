@@ -4,6 +4,7 @@
 #include "clipboard.h"
 #include "tween.h"
 #include "window.h"
+#include "render/blit.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -133,11 +134,22 @@ uint32_t sl_windows_top(const sl_ctx_t *ctx);
 int sl_launcher_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y);
 // The app manager is open: keys type in its search field.
 uint8_t sl_launcher_manager_open(void);
+// The Guide button's panel (guide.c): the open windows (the one in front
+// first), the app tile of one, bringing one to the front, all down to the
+// dock; the title of the window in front (NULL: none).
+size_t sl_windows_guide_apps(size_t *idx, size_t cap);
+void sl_windows_guide_draw_app(sl_ctx_t *ctx, const sl_target_t *t, size_t win, int hi, int32_t x, int32_t y);
+const char *sl_windows_guide_title(size_t win);
+void sl_windows_guide_front(sl_ctx_t *ctx, size_t win);
+void sl_windows_guide_desktop(sl_ctx_t *ctx);
+const char *sl_windows_front_title(void);
 uint8_t sl_launcher_handle_wheel(sl_ctx_t *ctx, int32_t wheel);
 uint8_t sl_launcher_scrollbar_press(sl_ctx_t *ctx);
 void sl_launcher_scrollbar_drag(sl_ctx_t *ctx);
 uint8_t sl_launcher_scrollbar_release(void);
 void sl_launcher_handle_key(sl_ctx_t *ctx, const peos_input_event_t *ev, uint8_t caps_lock_on);
+// Esc with the dock's or the desktop's menu open: closed (1: the key is taken).
+int sl_launcher_menu_key(sl_ctx_t *ctx, const peos_input_event_t *ev);
 int sl_launcher_handle_right_click(sl_ctx_t *ctx, uint32_t x, uint32_t y);
 void sl_launcher_handle_context_hover(sl_ctx_t *ctx);
 void sl_launcher_handle_hover(sl_ctx_t *ctx);
