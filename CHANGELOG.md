@@ -2,6 +2,13 @@
 
 All notable changes to this module are documented in this file.
 
+## [0.22.0] - 2026-12-10
+- Mouse gestures: Caps held and the pointer drawn, the trail and its sign, the actions, the gestures sent to an app that records them (Settings, Tips)
+- The start animation; the skin's colours from the theme (shadows and outline), baked on a thread
+- Context menus open on release, with each row's key at its right; the dock and desktop menus kept off the screen's edges by their shadow
+- Game controllers handed to the active app; screen and window capture; full screen windows; files dragged between apps; Bluetooth and controller events
+- Apps told when the theme changes (SLUI SDK 1.0.37)
+
 ## [0.21.0] - 2026-11-17
 - The battery in the top bar, the light and volume keys, time zones in the clock and calendar
 - An app's app.ini read again before every launch (args, capabilities, paths, sizes)
