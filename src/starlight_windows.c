@@ -2051,14 +2051,19 @@ static void sl_launcher_popup_open(sl_ctx_t *ctx, size_t item_index, uint32_t an
         anchor_x = sl_launcher_reserved_left(ctx) + 8u;
     if (menu_w > ctx->fb.width) menu_w = ctx->fb.width;
     if (menu_h > ctx->fb.height) menu_h = ctx->fb.height;
+    // Kept off the right and bottom edges by its shadow's reach, so the
+    // shadow is not cut by the screen (release 0.18.0 plan, point 2).
+    uint32_t reach = sl_ui_ctx_face(ctx) ? SL_UI_SHADOW_REACH : 2u;
+    uint32_t right = ctx->fb.width > menu_w + reach ? ctx->fb.width - reach : ctx->fb.width;
+    uint32_t bottom = ctx->fb.height > menu_h + reach ? ctx->fb.height - reach : ctx->fb.height;
     uint32_t menu_x = anchor_x;
     uint32_t menu_y = anchor_y;
-    if (menu_x + menu_w > ctx->fb.width) menu_x = (ctx->fb.width > menu_w) ? (ctx->fb.width - menu_w) : 0u;
-    if (menu_y + menu_h > ctx->fb.height) {
+    if (menu_x + menu_w > right) menu_x = (right > menu_w) ? (right - menu_w) : 0u;
+    if (menu_y + menu_h > bottom) {
         menu_y = (anchor_y >= menu_h) ? (anchor_y - menu_h) : 0u;
     }
-    if (menu_y + menu_h > ctx->fb.height && ctx->fb.height >= menu_h) {
-        menu_y = ctx->fb.height - menu_h;
+    if (menu_y + menu_h > bottom && bottom >= menu_h) {
+        menu_y = bottom - menu_h;
     }
 
     g_launcher_ctx_open = 1u;
@@ -4269,7 +4274,9 @@ int sl_launcher_handle_right_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
         g_launcher_ctx_info = 0u;
         sl_launcher_popup_open(ctx, 0u, x, y);
         g_launcher_ctx_desk = 1u;
-        printf("starlight: desktop menu open\n");
+        printf("starlight: desktop menu open at %u,%u %ux%u (screen %ux%u)\n", (unsigned)g_launcher_ctx_x,
+               (unsigned)g_launcher_ctx_y, (unsigned)g_launcher_ctx_w, (unsigned)g_launcher_ctx_h,
+               (unsigned)ctx->fb.width, (unsigned)ctx->fb.height);
         return 1;
     }
     return 0;
