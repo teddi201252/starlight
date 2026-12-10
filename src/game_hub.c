@@ -59,6 +59,7 @@ static struct {
     uint8_t typing, shift;
     uint32_t scroll;                   // all the apps: the first row shown
     uint32_t ring_seen;
+    uint32_t hover;                    // the piece under the mouse (its id), 0
     uint32_t ring_last;                // the ring's last piece in the Hub: back there when it shows again
     uint32_t ring_screen[3];           // ... and on each screen: back there when B returns to it
     char recent[GH_RECENT][160];
@@ -678,10 +679,29 @@ int sl_hub_cursor(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     if (!sl_hub_shown(ctx) || !gh_load(ctx)) return -1;
     static gh_layout_t L;
     gh_layout(ctx, &L);
-    return gh_piece_at(&L, x, y) ? SL_CUR_HAND : SL_CUR_ARROW;
+    const sl_focus_item_t *it = gh_piece_at(&L, x, y);
+    uint32_t id = it ? it->id : 0u;
+    if (id != g_gh.hover) {   // the piece under the mouse lit (design: "Sotto il mouse")
+        g_gh.hover = id;
+        gh_dirty(ctx);
+    }
+    return it ? SL_CUR_HAND : SL_CUR_ARROW;
 }
 
 // --- drawing --------------------------------------------------------------------
+
+// A tile under the mouse: the accent's thin ring inside it, as the dock's.
+static void gh_tile_hover(sl_ctx_t *ctx, sl_target_t *t, uint32_t id, int32_t x, int32_t y, int big) {
+    if (g_gh.hover != id || !id) return;
+    const slsk_entry_t *e = sl_skin_find(&ctx->skin, big ? "ring-132" : "ring-104");
+    if (!e) return;
+    gh_rgb_t n = gh_col(SL_UI_COLOR_NEON);
+    sl_blit_mask(t, sl_skin_data(&ctx->skin, e), e->width, e->height, e->width, x, y, n.r, n.g, n.b, 115u);   // 45%
+}
+
+static sl_ui_surf_kind_t gh_raised(uint32_t id) {
+    return g_gh.hover == id && id ? SL_UI_SURF_RAISED_HI : SL_UI_SURF_RAISED;
+}
 
 // What the buttons do, at the bottom right.
 static void gh_hints(sl_ctx_t *ctx, sl_target_t *t, const sl_pad_hint_t *btn, const char *const *what, size_t n) {
@@ -717,8 +737,10 @@ static void gh_crumbs(sl_ctx_t *ctx, sl_target_t *t, const char *here) {
 // A cover: the app's own, or its icon big on the app tile's navy.
 static void gh_cover(sl_ctx_t *ctx, sl_target_t *t, size_t app, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                      uint32_t r, int open) {
+    // its own (app.ini cover=), else its icon big on the navy
     sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT, x, y, w, h, r);
-    sl_hub_draw_app(ctx, t, app, 2, (int32_t)(x + w / 2u) - 56, (int32_t)(y + h / 2u) - 56);
+    if (!sl_hub_draw_cover(ctx, t, app, (int32_t)x, (int32_t)y, w, h, r))
+        sl_hub_draw_app(ctx, t, app, 2, (int32_t)(x + w / 2u) - 56, (int32_t)(y + h / 2u) - 56);
     if (!open) return;
     // "Continue" on an open one
     const char *s = sl_tr("hub.continue");
@@ -779,9 +801,11 @@ static void gh_draw_home(sl_ctx_t *ctx, sl_target_t *t, const gh_layout_t *L) {
     // all the apps, small; the last tile opens the big grid
     gh_caps(t, (int32_t)GH_M, (int32_t)(L->row2_label + GH_CAPS_H / 2u), sl_tr("hub.all"));
     uint32_t x = GH_M;
-    for (uint32_t k = 0u; k < L->nrow; k++, x += GH_TILE + GH_TILE_GAP)
+    for (uint32_t k = 0u; k < L->nrow; k++, x += GH_TILE + GH_TILE_GAP) {
         sl_hub_draw_app(ctx, t, L->row[k], 0, (int32_t)x, (int32_t)L->row_y);
-    sl_ui_ctx_surface(ctx, SL_UI_SURF_RAISED, x, L->row_y, GH_ALL_W, GH_TILE, 28u);
+        gh_tile_hover(ctx, t, GH_ID(GS_ROW, k), (int32_t)x, (int32_t)L->row_y, 0);
+    }
+    sl_ui_ctx_surface(ctx, gh_raised(GH_ID(GS_ROW, 255u)), x, L->row_y, GH_ALL_W, GH_TILE, 28u);
     {
         const char *s = sl_tr("hub.all_apps");
         uint32_t cw = 26u + 12u + sl_text_width(g_gh.f_17, s);
@@ -791,7 +815,8 @@ static void gh_draw_home(sl_ctx_t *ctx, sl_target_t *t, const gh_layout_t *L) {
     }
     // quick settings, then leaving
     for (uint32_t q = 0u; q < GQ_COUNT; q++) {
-        sl_ui_ctx_surface(ctx, SL_UI_SURF_RAISED, L->quick_x[q], L->quick_y, L->quick_w[q], GH_QUICK_H, GH_QUICK_H / 2u);
+        sl_ui_ctx_surface(ctx, gh_raised(GH_ID(GS_QUICK, q)), L->quick_x[q], L->quick_y, L->quick_w[q], GH_QUICK_H,
+                          GH_QUICK_H / 2u);
         int32_t qcy = (int32_t)(L->quick_y + GH_QUICK_H / 2u);
         if (q == GQ_POWER) {
             gh_mask(ctx, t, g_gh.g_quick[q], (int32_t)(L->quick_x[q] + (GH_QUICK_H - 24u) / 2u), qcy, ink);
@@ -838,6 +863,7 @@ static void gh_draw_all(sl_ctx_t *ctx, sl_target_t *t, const gh_layout_t *L) {
         if (GH_SEC(it->id) != GS_GRID) continue;
         uint32_t k = GH_IDX(it->id);
         sl_hub_draw_app(ctx, t, L->grid[k], 1, it->x, it->y);
+        gh_tile_hover(ctx, t, it->id, it->x, it->y, 1);
         int chosen = ring == it->id;
         const slsk_font_t *f = chosen ? g_gh.f_18m : g_gh.f_16;
         gh_text_c(t, f, it->x + (int32_t)GH_BIG / 2, it->y + (int32_t)GH_BIG + 16 + 10, sl_hub_app_title(L->grid[k]),
@@ -870,7 +896,7 @@ static void gh_draw_page(sl_ctx_t *ctx, sl_target_t *t, const gh_layout_t *L) {
     uint32_t bx = L->px;
     for (uint32_t k = 0u; k < (open ? 2u : 1u); k++) {
         int lit = ring == GH_ID(GS_ACT, k);
-        sl_ui_ctx_surface(ctx, lit ? SL_UI_SURF_NIGHT_FLAT : SL_UI_SURF_RAISED, bx, L->act_y, L->act_w[k], 72u, 36u);
+        sl_ui_ctx_surface(ctx, lit ? SL_UI_SURF_NIGHT_FLAT : gh_raised(GH_ID(GS_ACT, k)), bx, L->act_y, L->act_w[k], 72u, 36u);
         int32_t acy = (int32_t)(L->act_y + 36u);
         gh_rgb_t c = lit ? neon : ink;
         const slsk_entry_t *g = k == 0u ? g_gh.g_play : g_gh.g_quick[GQ_POWER];

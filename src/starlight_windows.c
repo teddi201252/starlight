@@ -91,6 +91,7 @@ typedef struct {
     uint8_t no_gestures;
     char version[24];               // app.ini version= and author=: the app's card
     char author[96];
+    char cover[160];                // cover=: its cover in the Game Hub (3:4), like icon=
 } sl_app_bundle_t;
 
 // The app manager's filters (tavola App manager aperto): every app, or one
@@ -133,6 +134,13 @@ typedef struct {
 #define SL_OWN_ICONS 5
     uint8_t *own_icon[SL_OWN_ICONS];
     char initial[8];                // else its initial, on the blank tile
+    // Its cover (app.ini cover=, the Game Hub): the picture read once, and
+    // scaled with its corners rounded at the sizes the Hub draws it.
+    char cover_path[160];
+    sl_image_t cover_src;
+    uint8_t cover_failed;
+#define SL_COVER_SIZES 3
+    struct { uint8_t *px; uint32_t w, h, r; } cover[SL_COVER_SIZES];
 } sl_launcher_item_t;
 
 typedef struct {
@@ -498,6 +506,8 @@ static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir,
     raw_exec[0] = '\0';
     char raw_icon[160];
     raw_icon[0] = '\0';
+    char raw_cover[160];
+    raw_cover[0] = '\0';
     sl_bundle_resource_t resources[SL_APP_RESOURCE_MAX];
     size_t resource_count = 0u;
     uint8_t section_resources = 0u;
@@ -546,6 +556,8 @@ static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir,
             sl_copy_str(out->args, sizeof(out->args), val);
         } else if (strcmp(key, "icon") == 0) {
             sl_copy_str(raw_icon, sizeof(raw_icon), val);
+        } else if (strcmp(key, "cover") == 0) {
+            sl_copy_str(raw_cover, sizeof(raw_cover), val);
         } else if (strcmp(key, "capabilities") == 0) {
             peos_cap_mask_t parsed = 0u;
             // An unknown capability name rejects the bundle instead of guessing.
@@ -626,6 +638,14 @@ static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir,
             sl_copy_str(out->icon, sizeof(out->icon), icon_src);
         }
     }
+    if (raw_cover[0] != '\0') {   // as the icon: a resource, or a path in the bundle
+        const char *src = strncmp(raw_cover, "res:", 4u) == 0 ? raw_cover + 4 : raw_cover;
+        const char *res = sl_resource_lookup(resources, resource_count, src);
+        if (res) sl_copy_str(out->cover, sizeof(out->cover), res);
+        else if (src == raw_cover && bundle_dir && bundle_dir[0])
+            (void)sl_resolve_bundle_path(bundle_dir, src, out->cover, sizeof(out->cover));
+        else if (src == raw_cover) sl_copy_str(out->cover, sizeof(out->cover), src);
+    }
     return (out->exec[0] != '\0') ? 1 : 0;
 }
 
@@ -654,6 +674,7 @@ static uint64_t sl_catalog_signature(const sl_scanned_app_t *entry) {
     hash = sl_catalog_hash_bytes(hash, &entry->app.path_count, sizeof(entry->app.path_count));
     hash = sl_catalog_hash_text(hash, entry->app.args);
     hash = sl_catalog_hash_text(hash, entry->app.icon);
+    hash = sl_catalog_hash_text(hash, entry->app.cover);
     hash = sl_catalog_hash_bytes(hash, &entry->app.width, sizeof(entry->app.width));
     hash = sl_catalog_hash_bytes(hash, &entry->app.category, sizeof(entry->app.category));
     hash = sl_catalog_hash_bytes(hash, &entry->app.min_width, sizeof(entry->app.min_width) * 4u);
@@ -822,12 +843,22 @@ static int sl_scan_apps_from_system(sl_scanned_app_t **out_entries, size_t *out_
     return 1;
 }
 
+// A cover's picture and its scaled copies, gone (the next draw reads it again).
+static void sl_launcher_cover_free(sl_launcher_item_t *item) {
+    if (item->cover_src.data) sl_image_free(&item->cover_src);
+    peos_memset(&item->cover_src, 0, sizeof(item->cover_src));
+    for (int k = 0; k < SL_COVER_SIZES; k++) free(item->cover[k].px);
+    peos_memset(item->cover, 0, sizeof(item->cover));
+    item->cover_failed = 0u;
+}
+
 static void sl_launcher_items_reset(void) {
     for (size_t i = 0u; i < g_launcher_count; i++) {
         if (g_launcher_items[i].icon_image.data) {
             sl_image_free(&g_launcher_items[i].icon_image);
         }
         for (int k = 0; k < SL_OWN_ICONS; k++) free(g_launcher_items[i].own_icon[k]);
+        sl_launcher_cover_free(&g_launcher_items[i]);
     }
     if (g_launcher_items && g_launcher_cap > 0u) {
         peos_memset(g_launcher_items, 0,
@@ -886,6 +917,7 @@ static int sl_launcher_add_item(size_t slot, const sl_app_bundle_t *app,
     sl_copy_str(item->title, sizeof(item->title), app->title);
     sl_copy_str(item->bundle_path, sizeof(item->bundle_path), bundle_path);
     sl_copy_str(item->icon_path, sizeof(item->icon_path), app->icon);
+    sl_copy_str(item->cover_path, sizeof(item->cover_path), app->cover);
     sl_scanned_app_t entry;
     peos_memset(&entry, 0, sizeof(entry));
     entry.app = *app;
@@ -2761,6 +2793,7 @@ static void sl_launcher_release_items(sl_launcher_item_t *items, size_t count) {
     for (size_t i = 0u; i < count; i++) {
         if (items[i].icon_image.data) sl_image_free(&items[i].icon_image);
         for (int k = 0; k < SL_OWN_ICONS; k++) free(items[i].own_icon[k]);
+        sl_launcher_cover_free(&items[i]);
     }
     free(items);
 }
@@ -2799,6 +2832,9 @@ static int sl_launcher_reconcile_catalog(sl_ctx_t *ctx,
             *item = g_launcher_items[old_index];
             g_launcher_items[old_index].icon_image.data = NULL;
             for (int k = 0; k < SL_OWN_ICONS; k++) g_launcher_items[old_index].own_icon[k] = NULL;   // moved with the item
+            peos_memset(&g_launcher_items[old_index].cover_src, 0, sizeof(g_launcher_items[old_index].cover_src));
+            peos_memset(g_launcher_items[old_index].cover, 0, sizeof(g_launcher_items[old_index].cover));
+            if (strcmp(item->cover_path, entry->app.cover) != 0) sl_launcher_cover_free(item);   // a new picture
             item->tiles_ready = 0u;                            // the title may have changed
             // Its own icon stays as it is, scaled, unless its file changed
             // (it was lost at every new app: Orfeus and Abisso showed their initial).
@@ -2831,6 +2867,7 @@ static int sl_launcher_reconcile_catalog(sl_ctx_t *ctx,
         sl_copy_str(item->title, sizeof(item->title), entry->app.title);
         sl_copy_str(item->bundle_path, sizeof(item->bundle_path), entry->bundle_path);
         sl_copy_str(item->icon_path, sizeof(item->icon_path), entry->app.icon);
+        sl_copy_str(item->cover_path, sizeof(item->cover_path), entry->app.cover);
         if (item->title[0] == '\0') sl_copy_str(item->title, sizeof(item->title), "App");
     }
 
@@ -4451,6 +4488,82 @@ void sl_hub_draw_app(sl_ctx_t *ctx, const sl_target_t *t, size_t i, int kind, in
     uint32_t tw = sl_text_width(f, item->initial);
     int32_t base = y + (int32_t)size / 2 + (f->ascent - f->descent) / 2;
     sl_text_draw(t, f, x + ((int32_t)size - (int32_t)tw) / 2, base, item->initial, 0xEA, 0xF4, 0xFF);
+}
+
+// The picture at w x h (box-filtered, premultiplied BGRA as the icons), its
+// corners rounded to r with a soft edge.
+static uint8_t *sl_cover_scale(const sl_image_t *img, uint32_t w, uint32_t h, uint32_t r) {
+    if (!img || !img->data || !img->width || !img->height || img->channels < 3u || !w || !h) return NULL;
+    uint8_t *out = (uint8_t *)malloc((size_t)w * h * 4u);
+    if (!out) return NULL;
+    for (uint32_t y = 0; y < h; y++) {
+        uint32_t sy0 = y * img->height / h, sy1 = (y + 1u) * img->height / h;
+        if (sy1 <= sy0) sy1 = sy0 + 1u;
+        for (uint32_t x = 0; x < w; x++) {
+            uint32_t sx0 = x * img->width / w, sx1 = (x + 1u) * img->width / w;
+            if (sx1 <= sx0) sx1 = sx0 + 1u;
+            uint32_t acc[4] = { 0u, 0u, 0u, 0u }, n = 0u;
+            for (uint32_t sy = sy0; sy < sy1 && sy < img->height; sy++) {
+                const uint8_t *row = img->data + (size_t)sy * img->stride;
+                for (uint32_t sx = sx0; sx < sx1 && sx < img->width; sx++) {
+                    const uint8_t *p = row + (size_t)sx * img->channels;
+                    uint32_t a = img->channels >= 4u ? p[3] : 255u;
+                    acc[0] += p[2] * a;
+                    acc[1] += p[1] * a;
+                    acc[2] += p[0] * a;
+                    acc[3] += a;
+                    n++;
+                }
+            }
+            // the rounded corner: how much of the pixel is inside (1/16ths)
+            uint32_t cover = 16u;
+            float cx = x < r ? (float)r : x >= w - r ? (float)(w - r) : (float)x + 0.5f;
+            float cy = y < r ? (float)r : y >= h - r ? (float)(h - r) : (float)y + 0.5f;
+            if ((x < r || x >= w - r) && (y < r || y >= h - r)) {
+                float dx = (float)x + 0.5f - cx, dy = (float)y + 0.5f - cy;
+                float d2 = dx * dx + dy * dy, ro = (float)r + 0.5f, ri = (float)r - 0.5f;
+                cover = d2 >= ro * ro ? 0u : d2 <= ri * ri ? 16u : (uint32_t)(16.0f * (ro * ro - d2) / (ro * ro - ri * ri));
+            }
+            uint8_t *d = out + ((size_t)y * w + x) * 4u;
+            d[0] = (uint8_t)(acc[0] / (255u * n) * cover / 16u);
+            d[1] = (uint8_t)(acc[1] / (255u * n) * cover / 16u);
+            d[2] = (uint8_t)(acc[2] / (255u * n) * cover / 16u);
+            d[3] = (uint8_t)(acc[3] / n * cover / 16u);
+        }
+    }
+    return out;
+}
+
+int sl_hub_draw_cover(sl_ctx_t *ctx, const sl_target_t *t, size_t i, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                      uint32_t r) {
+    if (!ctx || !t || i >= g_launcher_count) return 0;
+    sl_launcher_item_t *item = &g_launcher_items[i];
+    if (!item->cover_path[0] || item->cover_failed) return 0;
+    int slot = -1;
+    for (int k = 0; k < SL_COVER_SIZES; k++)
+        if (item->cover[k].px && item->cover[k].w == w && item->cover[k].h == h && item->cover[k].r == r) slot = k;
+    if (slot < 0) {
+        if (!item->cover_src.data && !sl_decode_image_file(item->cover_path, &item->cover_src)) {
+            item->cover_failed = 1u;
+            printf("starlight: game hub: no cover at %s\n", item->cover_path);
+            return 0;
+        }
+        slot = 0;   // the oldest size gives way (the Hub draws two or three at once)
+        free(item->cover[SL_COVER_SIZES - 1].px);
+        for (int k = SL_COVER_SIZES - 1; k > 0; k--) item->cover[k] = item->cover[k - 1];
+        item->cover[0].px = sl_cover_scale(&item->cover_src, w, h, r);
+        item->cover[0].w = w;
+        item->cover[0].h = h;
+        item->cover[0].r = r;
+        if (!item->cover[0].px) return 0;
+    }
+    slsk_entry_t fake;
+    peos_memset(&fake, 0, sizeof(fake));
+    fake.kind = SLSK_KIND_PREMUL;
+    fake.width = (uint16_t)w;
+    fake.height = (uint16_t)h;
+    sl_blit_sprite(t, &fake, item->cover[slot].px, x, y, w, h);
+    return 1;
 }
 
 // Opened from the Game Hub: an app already open comes to the front, else it

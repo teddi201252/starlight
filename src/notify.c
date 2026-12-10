@@ -614,5 +614,16 @@ int sl_notify_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
     uint32_t cx = sl_center_x(ctx);
     sl_focus_add(l, (int32_t)(cx + SL_CENTER_W - 140u), (int32_t)SL_NOTIFY_TOP + 14, 120u, SL_CENTER_HEAD - 28u, 21u, 2u,
                  SL_FOCUS_ID(SL_FOCUS_SRC_BAR, 10u));
+    // its notifications: the row (A opens its app) and its cross (A takes it away), as a click
+    uint32_t top = SL_NOTIFY_TOP + SL_CENTER_HEAD;
+    uint32_t rows = g_note.history_count < SL_CENTER_ROWS ? g_note.history_count : SL_CENTER_ROWS;
+    uint32_t xw = 30u + SL_CENTER_X_W;   // the cross's place at the right
+    for (uint32_t i = 0u; i < rows; i++) {
+        uint32_t ry = top + i * SL_CENTER_ROW;
+        sl_focus_add(l, (int32_t)(cx + 14u), (int32_t)(ry + 4u), SL_CENTER_W - 28u - xw, SL_CENTER_ROW - 8u, 16u, 2u,
+                     SL_FOCUS_ID(SL_FOCUS_SRC_NOTE, 2u * i));
+        sl_focus_add(l, (int32_t)(cx + SL_CENTER_W - xw), (int32_t)(ry + (SL_CENTER_ROW - 24u) / 2u), xw - 20u, 24u, 12u,
+                     2u, SL_FOCUS_ID(SL_FOCUS_SRC_NOTE, 2u * i + 1u));
+    }
     return 1;
 }

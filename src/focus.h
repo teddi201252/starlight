@@ -45,6 +45,7 @@ enum {
     SL_FOCUS_SRC_OSK,
     SL_FOCUS_SRC_MGR_SEARCH,
     SL_FOCUS_SRC_HUB,
+    SL_FOCUS_SRC_NOTE,      // the notification centre's rows (2 i) and their crosses (2 i + 1)
 };
 
 #define SL_FOCUS_MAX 160u

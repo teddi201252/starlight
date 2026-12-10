@@ -26,7 +26,7 @@ static size_t g_saved_cap;
 
 static const char *const k_src_names[] = {
     "?", "dock", "fin", "app manager", "category", "menu", "bar", "system menu", "dialog", "desktop", "window",
-    "guide", "keyboard", "app search", "hub",
+    "guide", "keyboard", "app search", "hub", "notification",
 };
 
 static int sl_focus_collect(sl_ctx_t *ctx, sl_focus_list_t *l) {
@@ -161,6 +161,12 @@ void sl_focus_off(sl_ctx_t *ctx) {
 }
 
 static uint32_t g_prefer;   // the piece the ring goes back to, when it is there
+// The ring slides from one piece to the next (the only animation of the
+// cross: design/starlight-gamepad/), 140 ms, slowing down at the end.
+#define SL_RING_SLIDE_NS 140000000ull
+static sl_focus_item_t g_drawn_it;   // where it was last drawn
+static sl_focus_item_t g_from;       // where the slide started
+static uint64_t g_slide_t0;
 
 void sl_focus_prefer(uint32_t id) {
     g_prefer = id;
@@ -177,6 +183,7 @@ int sl_focus_shown(void) {
 int sl_focus_input(sl_ctx_t *ctx, const uint8_t *dirs, uint32_t ndirs, int32_t *x, int32_t *y) {
     static sl_focus_list_t l;
     if (!ctx) return 0;
+    if (g_slide_t0 && g_drawn) sl_dirty_add(ctx, (uint32_t)g_rx, (uint32_t)g_ry, g_rw, g_rh);   // sliding: a frame more
     (void)sl_focus_collect(ctx, &l);
     if (l.n == 0u) {
         sl_focus_off(ctx);
@@ -210,6 +217,10 @@ int sl_focus_input(sl_ctx_t *ctx, const uint8_t *dirs, uint32_t ndirs, int32_t *
         printf("starlight: pad: ring on %s %u\n", src < sizeof(k_src_names) / sizeof(k_src_names[0]) ? k_src_names[src] : "?",
                (unsigned)(it->id & 0xFFFFu));
     }
+    if (g_shown && it->id != g_cur.id) {   // a slide from where it is drawn now
+        g_from = g_drawn_it;
+        g_slide_t0 = peos_time_ns();
+    }
     g_cur = *it;
     g_shown = 1u;
     *x = cx_of(it);
@@ -237,9 +248,31 @@ static float sl_focus_sdf(float px, float py, float cx, float cy, float hx, floa
     return sl_focus_sqrt(ox * ox + oy * oy) + (in < 0.0f ? in : 0.0f) - r;
 }
 
+static int32_t sl_focus_lerp(int32_t a, int32_t b, float t) {
+    return a + (int32_t)((float)(b - a) * t + (b >= a ? 0.5f : -0.5f));
+}
+
 void sl_focus_render(sl_ctx_t *ctx) {
     if (!g_shown || !ctx || !ctx->frame || ctx->bytespp != 4u) return;
-    const sl_focus_item_t *it = &g_cur;
+    sl_focus_item_t slide = g_cur;
+    if (g_slide_t0) {
+        uint64_t now = peos_time_ns();
+        if (now - g_slide_t0 >= SL_RING_SLIDE_NS) {
+            g_slide_t0 = 0u;
+        } else {
+            float t = (float)(now - g_slide_t0) / (float)SL_RING_SLIDE_NS;
+            t = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);   // ease out
+            slide.x = sl_focus_lerp(g_from.x, g_cur.x, t);
+            slide.y = sl_focus_lerp(g_from.y, g_cur.y, t);
+            slide.w = (uint32_t)sl_focus_lerp((int32_t)g_from.w, (int32_t)g_cur.w, t);
+            slide.h = (uint32_t)sl_focus_lerp((int32_t)g_from.h, (int32_t)g_cur.h, t);
+            slide.r = (uint32_t)sl_focus_lerp((int32_t)g_from.r, (int32_t)g_cur.r, t);
+            slide.pad = (uint32_t)sl_focus_lerp((int32_t)g_from.pad, (int32_t)g_cur.pad, t);
+            sl_wake_at(now + 16000000ull);   // the next step
+        }
+    }
+    g_drawn_it = slide;
+    const sl_focus_item_t *it = &slide;
     int32_t rx, ry;
     uint32_t rw, rh;
     sl_focus_ring_rect(it, &rx, &ry, &rw, &rh);

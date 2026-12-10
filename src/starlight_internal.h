@@ -157,6 +157,9 @@ const char *sl_hub_category_label(uint32_t c);
 int sl_hub_app_open(size_t i);
 void sl_hub_app_facts(size_t i, char *version, size_t vcap, int *system);
 void sl_hub_draw_app(sl_ctx_t *ctx, const sl_target_t *t, size_t i, int kind, int32_t x, int32_t y);
+// Its cover (app.ini cover=) at w x h, corners r: 0 when it has none.
+int sl_hub_draw_cover(sl_ctx_t *ctx, const sl_target_t *t, size_t i, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                      uint32_t r);
 int sl_hub_open_app(sl_ctx_t *ctx, size_t i);
 void sl_hub_close_app(sl_ctx_t *ctx, size_t i);
 void sl_hub_app_down(sl_ctx_t *ctx);
