@@ -143,6 +143,8 @@ const char *sl_windows_guide_title(size_t win);
 void sl_windows_guide_front(sl_ctx_t *ctx, size_t win);
 void sl_windows_guide_desktop(sl_ctx_t *ctx);
 const char *sl_windows_front_title(void);
+// The app manager's search field, open all the way (osk.c); 0: not open.
+int sl_launcher_search_rect(sl_ctx_t *ctx, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
 uint8_t sl_launcher_handle_wheel(sl_ctx_t *ctx, int32_t wheel);
 uint8_t sl_launcher_scrollbar_press(sl_ctx_t *ctx);
 void sl_launcher_scrollbar_drag(sl_ctx_t *ctx);

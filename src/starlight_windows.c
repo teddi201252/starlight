@@ -4222,6 +4222,8 @@ int sl_launcher_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
         }
         sl_mgr_header_t H;
         sl_mgr_header(&L, &H);
+        sl_focus_add(l, (int32_t)H.search_x, (int32_t)H.y, H.search_w, SL_MGR_HDR_H, SL_MGR_HDR_H / 2u, 3u,
+                     SL_FOCUS_ID(SL_FOCUS_SRC_MGR_SEARCH, 0u));   // A there: the keyboard on the screen
         for (int c = 0; c < SL_CAT_COUNT; c++) {
             uint32_t ch = SL_MGR_HDR_H - 2u * SL_MGR_SEG_PAD;
             sl_focus_add(l, (int32_t)H.cell_x[c], (int32_t)(H.y + SL_MGR_SEG_PAD), H.cell_w[c], ch, ch / 2u, 3u,
@@ -4238,6 +4240,21 @@ int sl_launcher_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
     sl_fin_rect(&L, &fx, &fy);
     sl_focus_add(l, (int32_t)fx, (int32_t)fy, SL_FIN_W, SL_FIN_H, 13u, 4u, SL_FOCUS_ID(SL_FOCUS_SRC_FIN, 0u));
     return 0;
+}
+
+// The app manager's search field, once it is open all the way (the
+// keyboard on the screen, osk.c): 0 when it is not.
+int sl_launcher_search_rect(sl_ctx_t *ctx, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
+    if (!ctx || !sl_dock_ready(ctx) || !g_launcher_expanded || !sl_dock_expanded_fully()) return 0;
+    sl_dock_layout_t L;
+    sl_dock_layout(ctx, &L);
+    sl_mgr_header_t H;
+    sl_mgr_header(&L, &H);
+    *x = H.search_x;
+    *y = H.y;
+    *w = H.search_w;
+    *h = SL_MGR_HDR_H;
+    return 1;
 }
 
 // --- The Guide button's panel (guide.c; docs/gamepad-desktop-plan.md, phase 3)

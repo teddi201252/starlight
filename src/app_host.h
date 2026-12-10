@@ -64,6 +64,9 @@ int sl_app_host_cache_update_rect(const sl_window_t *win, const void *userdata,
 /* Something in the app blinks at the caret's pace: the terminal's prompt, a
  * focused text field. */
 int sl_app_host_has_caret(const void *userdata);
+/* The SLUI text field or area that has the keyboard (its id), 0: none
+ * (the keyboard on the screen, osk.c). */
+uint32_t sl_app_host_text_focus(const void *userdata);
 // The app holds the pointer (a game hid it over its pixels, a press is
 // followed): no mouse gestures (gesture.c).
 int sl_app_host_holds_pointer(const void *userdata);

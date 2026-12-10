@@ -33,6 +33,12 @@ static uint32_t g_wakes;     // frames the descriptor had something for (the log
 static uint32_t g_guide_prev;   // the slots whose Guide was down
 static uint8_t g_guide_pressed;
 static uint8_t g_panel;
+// The keyboard on the screen (osk.c; phase 4): while it is open B, X and
+// Menu are Backspace, Space and Enter; LT and Y are its own.
+static uint8_t g_osk;
+static uint8_t g_osk_shift, g_osk_hide;
+static uint8_t g_lt_down[PEOS_GAMEPAD_MAX];
+static uint8_t g_pad_last;   // the last command came from a controller (not the mouse, not the keys)
 
 // --- The desktop (docs/gamepad-desktop-plan.md, phase 1) --------------------
 // When no app in front listens, the controllers are a mouse and some keys:
@@ -110,7 +116,8 @@ int64_t sl_gamepad_fd(void) {
 void sl_gamepad_wake(void) {
     if (g_fd >= 0) sl_wake_fd(g_fd);
     // The desktop's part: keys not taken yet, or a stick that moves the pointer.
-    if (g_keyq_n || g_log_pos || g_btnq_n || g_navq_n || g_toggle_ring || g_want_manager || g_guide_pressed)
+    if (g_keyq_n || g_log_pos || g_btnq_n || g_navq_n || g_toggle_ring || g_want_manager || g_guide_pressed ||
+        g_osk_shift || g_osk_hide)
         sl_wake_at(peos_time_ns());
     else if (g_nav_held >= 0 && g_ring && !g_target) sl_wake_at(g_nav_next_ns);
     else if (g_moving && !g_target) sl_wake_at(peos_time_ns() + 16000000ull);
@@ -321,6 +328,28 @@ static void sl_pad_desk_state(uint32_t slot, const peos_gamepad_state_t *st) {
     uint32_t down = now_b & ~was, up = was & ~now_b;
     d->prev = now_b;
     if (down | up) g_busy = 1u;
+    if (down | up || left) g_pad_last = 1u;
+    {
+        uint8_t lt = st->triggers[PEOS_GAMEPAD_TRIGGER_L] > 32768u ? 1u : 0u;
+        if (lt && !g_lt_down[slot]) {
+            g_pad_last = 1u;
+            if (g_osk) g_osk_shift = 1u;
+        }
+        g_lt_down[slot] = lt;
+    }
+    if (g_osk) {   // the keyboard on the screen: these buttons are its keys
+        static const struct { uint32_t bit; uint16_t key; } osk_keys[] = {
+            {PEOS_GAMEPAD_BTN_B, PEOS_KEY_BACKSPACE}, {PEOS_GAMEPAD_BTN_X, PEOS_KEY_SPACE},
+            {PEOS_GAMEPAD_BTN_MENU, PEOS_KEY_ENTER},
+        };
+        for (uint32_t i = 0u; i < 3u; i++) {
+            if (down & osk_keys[i].bit) sl_pad_key(osk_keys[i].key, 1u);
+            if (up & osk_keys[i].bit) sl_pad_key(osk_keys[i].key, 0u);
+        }
+        if (down & PEOS_GAMEPAD_BTN_Y) g_osk_hide = 1u;
+        down &= ~(uint32_t)(PEOS_GAMEPAD_BTN_B | PEOS_GAMEPAD_BTN_X | PEOS_GAMEPAD_BTN_MENU | PEOS_GAMEPAD_BTN_Y);
+        up &= ~(uint32_t)(PEOS_GAMEPAD_BTN_B | PEOS_GAMEPAD_BTN_X | PEOS_GAMEPAD_BTN_MENU | PEOS_GAMEPAD_BTN_Y);
+    }
     static const struct { uint32_t bit; uint16_t key; } arrows[] = {
         {PEOS_GAMEPAD_BTN_UP, PEOS_KEY_UP}, {PEOS_GAMEPAD_BTN_DOWN, PEOS_KEY_DOWN},
         {PEOS_GAMEPAD_BTN_LEFT, PEOS_KEY_LEFT}, {PEOS_GAMEPAD_BTN_RIGHT, PEOS_KEY_RIGHT},
@@ -528,6 +557,32 @@ int sl_gamepad_pointer_hidden(void) {
 
 void sl_gamepad_mouse_used(void) {
     if (g_keys_mode) sl_pad_set_mode(0u);
+    g_pad_last = 0u;
+}
+
+void sl_gamepad_keyboard_used(void) {
+    g_pad_last = 0u;
+}
+
+int sl_gamepad_last_used(void) {
+    return g_pad_last;
+}
+
+void sl_gamepad_set_osk(int open) {
+    g_osk = open ? 1u : 0u;
+    g_osk_shift = 0u;
+    g_osk_hide = 0u;
+    if (open) {   // its keys: the ring on them
+        sl_pad_set_mode(1u);
+        g_mode_known = 0u;
+    }
+}
+
+void sl_gamepad_take_osk(uint8_t *shift, uint8_t *hide) {
+    *shift = g_osk_shift;
+    *hide = g_osk_hide;
+    g_osk_shift = 0u;
+    g_osk_hide = 0u;
 }
 
 void sl_gamepad_tick(void) {

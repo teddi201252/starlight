@@ -15,6 +15,7 @@
 #include "gamepad.h"
 #include "focus.h"
 #include "guide.h"
+#include "osk.h"
 #include "capture.h"
 #include "gesture.h"
 #include "starlight_input.h"
@@ -194,6 +195,7 @@ static const sl_layer_t k_layers[] = {
     { sl_windows_render_fullscreen, sl_perf_add_windows },   // a window in full screen: over all of the above
     { sl_desk_pill_render, NULL },                           // the volume or light pill
     { sl_dock_label_render, sl_perf_add_dock },              // the hovered tile's name
+    { sl_osk_render, NULL },                                 // the keyboard on the screen
     { sl_guide_render, NULL },                               // the Guide button's panel, its veil
     { sl_sysmenu_render, NULL },                             // sun menu, veil and dialogs
     { sl_clipboard_render_overlay, NULL },

@@ -19,6 +19,7 @@
 #include "gamepad.h"
 #include "gesture.h"
 #include "guide.h"
+#include "osk.h"
 #include "peos/thread.h"
 
 #include <stdio.h>
@@ -1323,6 +1324,7 @@ void sl_cursor_update(sl_ctx_t *ctx) {
     int k = -1;
     if (g_drag_active) k = SL_CUR_MOVE;
     if (k < 0) k = sl_guide_cursor(ctx, x, y);
+    if (k < 0) k = sl_osk_cursor(ctx, x, y);
     if (k < 0) k = sl_sysmenu_cursor(ctx, x, y);
     if (k < 0) k = sl_music_cursor(ctx, x, y);
     if (k < 0) k = sl_notify_cursor(ctx, x, y);
@@ -1350,6 +1352,9 @@ int sl_handle_input(sl_ctx_t *ctx) {
         if (input.mouse_left_pressed) (void)sl_guide_handle_click(ctx, ctx->cursor_x, ctx->cursor_y);
         return input.quit_requested ? 1 : 0;
     }
+    // The keyboard on the screen (osk.c): opened or closed; its keys clicked
+    // become the keyboard's events here.
+    sl_osk_input(ctx, &input);
     int gesture = sl_gesture_input(ctx, &input);
     if (gesture == 1) {
         input.mouse_moved = 0u;

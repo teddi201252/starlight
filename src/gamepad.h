@@ -50,6 +50,15 @@ void sl_gamepad_desk_take(peos_input_event_t *keys, uint32_t cap, uint32_t *n, i
 // presses for the ring (dirs, up to 16), and Y pressed (the app manager).
 void sl_gamepad_desk_ring(int has_window, int modal, int focus_changed, uint8_t *dirs, uint32_t *ndirs,
                           uint8_t *want_manager);
+// The last command came from a controller (1), or from the mouse or the
+// keys (0): the keyboard on the screen opens only after a controller's.
+int sl_gamepad_last_used(void);
+void sl_gamepad_keyboard_used(void);
+// The keyboard on the screen open (osk.c): B, X and Menu become Backspace,
+// Space and Enter, the ring goes on its keys; LT (capitals) and Y (hide)
+// taken once a frame.
+void sl_gamepad_set_osk(int open);
+void sl_gamepad_take_osk(uint8_t *shift, uint8_t *hide);
 // The Guide button (Starlight's, never an app's): 1 once per press.
 int sl_gamepad_take_guide(void);
 // The Guide panel open: no app gets the controllers (the one in front gets

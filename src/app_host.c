@@ -5483,6 +5483,12 @@ int sl_app_host_cache_update_rect(const sl_window_t *win, const void *userdata,
     return orbit_ui_body_rect(win, x, y, w, h) ? 1 : 0;
 }
 
+uint32_t sl_app_host_text_focus(const void *userdata) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    if (!shell || !shell->initialized || !shell->ui.enabled) return 0u;
+    return shell->ui.ui.focused_id;   // only the text fields and areas take it
+}
+
 int sl_app_host_has_caret(const void *userdata) {
     const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
     if (!shell || !shell->initialized) return 0;

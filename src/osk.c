@@ -1,0 +1,463 @@
+// The keyboard on the screen: see osk.h.
+#include "osk.h"
+
+#include "app_host.h"
+#include "gamepad.h"
+#include "i18n.h"
+#include "keyboard_layout.h"
+#include "render/pixels.h"
+#include "ui_sdk.h"
+
+#include <stdio.h>
+#include <string.h>
+
+// The design's measures (1440 x 900), scaled down on a narrower screen.
+#define OK_PANEL_W 1140u
+#define OK_PANEL_R 40u
+#define OK_PAD_Y 30u
+#define OK_KEY_H 64u
+#define OK_KEY_R 20u
+#define OK_KEY_GAP 12u
+#define OK_ROW_GAP 14u
+#define OK_BOTTOM 96u        // the panel's bottom from the screen's
+#define OK_HINT_BOTTOM 30u   // the hints' row from the screen's bottom
+#define OK_HINT_RIGHT 72u
+#define OK_HINT_BTN 30u
+#define OK_HINT_GAP 28u
+#define OK_ROWS 4u
+#define OK_COLS 12u
+
+enum { K_CHAR = 0, K_SHIFT, K_BACK, K_PAGE, K_SPACE, K_ENTER };
+enum { T_NONE = 0, T_APP, T_SEARCH };
+
+typedef struct {
+    uint16_t code;     // the key code (K_CHAR)
+    uint16_t w;        // the design's width
+    uint8_t kind;
+    uint8_t shift;     // always with Shift (the symbols' row)
+} ok_key_t;
+
+typedef struct {
+    uint32_t s;                          // scale, 1/1024
+    uint32_t px, py, pw, ph;
+    uint32_t hint_cy;                    // the hints' row middle
+    uint32_t hint_x, hint_w;             // its pill
+    uint32_t nrow[OK_ROWS];
+    ok_key_t key[OK_ROWS][OK_COLS];
+    uint32_t kx[OK_ROWS][OK_COLS], kw[OK_ROWS][OK_COLS], ky[OK_ROWS], kh;
+} ok_layout_t;
+
+static struct {
+    uint8_t open;
+    uint8_t target;
+    uint8_t page;                        // 0 letters, 1 numbers and symbols
+    uint8_t shift;                       // the next letter a capital (LT, the arrow key)
+    uint8_t press_in;                    // a press on it: its release is its own too
+    uint8_t recheck;                     // a controller's click: frames to see the field still has the keyboard
+    int hover;                           // the key under the pointer (row * 16 + col), -1
+    uint32_t ring_seen;                  // the key with the ring when it was last drawn
+    const void *win, *seen_win;
+    uint32_t fid, seen_fid;
+    const slsk_font_t *key_f, *small_f, *hint_f, *btn_f;
+    const slsk_entry_t *shift_g, *shift_on_g, *back_g;
+} g_ok = { .hover = -1 };
+
+static uint32_t ok_sc(const ok_layout_t *L, uint32_t v) {
+    return (v * L->s + 512u) / 1024u;
+}
+
+static int ok_fonts(sl_ctx_t *ctx) {
+    if (g_ok.key_f) return 1;
+    if (!ctx->skin_loaded) return 0;
+    const char *names[4] = { "ui-24", "ui-17", "ui-16", "ui-13-semi" };
+    const slsk_font_t *f[4];
+    for (int i = 0; i < 4; i++) {
+        const slsk_entry_t *e = sl_skin_find(&ctx->skin, names[i]);
+        if (!e) return 0;
+        f[i] = sl_skin_font(&ctx->skin, e);
+    }
+    g_ok.key_f = f[0];
+    g_ok.small_f = f[1];
+    g_ok.hint_f = f[2];
+    g_ok.btn_f = f[3];
+    g_ok.shift_g = sl_skin_find(&ctx->skin, "kb-shift");
+    g_ok.shift_on_g = sl_skin_find(&ctx->skin, "kb-shift-on");
+    g_ok.back_g = sl_skin_find(&ctx->skin, "kb-back");
+    return 1;
+}
+
+// A key's label in the chosen layout (empty: the layout has nothing there).
+static size_t ok_label(const ok_key_t *k, uint8_t shift, char *out, size_t cap) {
+    out[0] = '\0';
+    size_t n = sl_keyboard_translate(k->code, (k->shift || shift) ? SL_KEYMOD_SHIFT : 0u, out, cap - 1u);
+    out[n] = '\0';
+    if (n == 1u && (unsigned char)out[0] < 0x20u) {   // a control character: nothing to show
+        out[0] = '\0';
+        n = 0u;
+    }
+    return n;
+}
+
+static void ok_row_add(ok_layout_t *L, uint32_t r, uint16_t code, uint16_t w, uint8_t kind, uint8_t shift) {
+    if (L->nrow[r] >= OK_COLS) return;
+    ok_key_t k = { code, w, kind, shift };
+    if (kind == K_CHAR) {
+        char b[16];
+        if (!ok_label(&k, 0u, b, sizeof(b))) return;
+    }
+    L->key[r][L->nrow[r]++] = k;
+}
+
+static void ok_layout(const sl_ctx_t *ctx, ok_layout_t *L) {
+    memset(L, 0, sizeof(*L));
+    uint32_t room = ctx->fb.width > 96u ? ctx->fb.width - 96u : ctx->fb.width;
+    L->s = room >= OK_PANEL_W ? 1024u : room * 1024u / OK_PANEL_W;
+    if (g_ok.page == 0u) {
+        for (uint16_t c = 0x10u; c <= 0x19u; c++) ok_row_add(L, 0u, c, 84u, K_CHAR, 0u);
+        for (uint16_t c = 0x1Eu; c <= 0x26u; c++) ok_row_add(L, 1u, c, 84u, K_CHAR, 0u);
+        ok_row_add(L, 2u, 0u, 96u, K_SHIFT, 0u);
+        for (uint16_t c = 0x2Cu; c <= 0x32u; c++) ok_row_add(L, 2u, c, 84u, K_CHAR, 0u);
+        ok_row_add(L, 2u, 0u, 96u, K_BACK, 0u);
+        ok_row_add(L, 3u, 0u, 110u, K_PAGE, 0u);
+        ok_row_add(L, 3u, 0x33u, 84u, K_CHAR, 0u);
+        ok_row_add(L, 3u, 0u, 420u, K_SPACE, 0u);
+        ok_row_add(L, 3u, 0x34u, 84u, K_CHAR, 0u);
+        ok_row_add(L, 3u, 0u, 150u, K_ENTER, 0u);
+    } else {
+        // the digits, the same keys with Shift, the keys beside the letters
+        for (uint16_t c = 0x02u; c <= 0x0Bu; c++) ok_row_add(L, 0u, c, 84u, K_CHAR, 0u);
+        for (uint16_t c = 0x02u; c <= 0x0Bu; c++) ok_row_add(L, 1u, c, 84u, K_CHAR, 1u);
+        static const uint16_t side[] = { 0x0Cu, 0x0Du, 0x1Au, 0x1Bu, 0x27u, 0x28u, 0x2Bu, 0x35u };
+        for (size_t i = 0u; i < sizeof(side) / sizeof(side[0]); i++) ok_row_add(L, 2u, side[i], 84u, K_CHAR, 0u);
+        ok_row_add(L, 2u, 0u, 96u, K_BACK, 0u);
+        ok_row_add(L, 3u, 0u, 110u, K_PAGE, 0u);
+        ok_row_add(L, 3u, 0x33u, 84u, K_CHAR, 1u);
+        ok_row_add(L, 3u, 0u, 420u, K_SPACE, 0u);
+        ok_row_add(L, 3u, 0x34u, 84u, K_CHAR, 1u);
+        ok_row_add(L, 3u, 0u, 150u, K_ENTER, 0u);
+    }
+    L->kh = ok_sc(L, OK_KEY_H);
+    uint32_t gap = ok_sc(L, OK_KEY_GAP), rgap = ok_sc(L, OK_ROW_GAP);
+    L->pw = ok_sc(L, OK_PANEL_W);
+    L->ph = 2u * ok_sc(L, OK_PAD_Y) + OK_ROWS * L->kh + (OK_ROWS - 1u) * rgap;
+    L->px = (ctx->fb.width - L->pw) / 2u;
+    uint32_t bottom = ok_sc(L, OK_BOTTOM);
+    L->py = ctx->fb.height > L->ph + bottom ? ctx->fb.height - bottom - L->ph : 0u;
+    for (uint32_t r = 0u; r < OK_ROWS; r++) {
+        uint32_t rw = 0u;
+        for (uint32_t c = 0u; c < L->nrow[r]; c++) rw += ok_sc(L, L->key[r][c].w) + (c ? gap : 0u);
+        uint32_t x = L->px + (L->pw > rw ? (L->pw - rw) / 2u : 0u);
+        L->ky[r] = L->py + ok_sc(L, OK_PAD_Y) + r * (L->kh + rgap);
+        for (uint32_t c = 0u; c < L->nrow[r]; c++) {
+            L->kx[r][c] = x;
+            L->kw[r][c] = ok_sc(L, L->key[r][c].w);
+            x += L->kw[r][c] + gap;
+        }
+    }
+    uint32_t hb = ok_sc(L, OK_HINT_BOTTOM);
+    L->hint_cy = ctx->fb.height > hb + OK_HINT_BTN / 2u ? ctx->fb.height - hb - OK_HINT_BTN / 2u : 0u;
+}
+
+// --- the hints' row: what the buttons do ------------------------------------
+
+typedef struct {
+    const char *btn;      // its letter ("=" the Menu button's lines)
+    const char *what;     // String.lang key
+} ok_hint_t;
+
+static const ok_hint_t k_hints[] = {
+    { "A", "osk.type" }, { "B", "osk.delete" }, { "X", "osk.space_hint" },
+    { "LT", "osk.shift" }, { "=", "osk.enter_hint" }, { "Y", "osk.hide" },
+};
+#define OK_NHINTS (sizeof(k_hints) / sizeof(k_hints[0]))
+
+static uint32_t ok_hint_btn_w(const char *btn) {
+    return strlen(btn) > 1u ? 40u : OK_HINT_BTN;
+}
+
+static uint32_t ok_hints_width(void) {
+    uint32_t w = 0u;
+    for (size_t i = 0u; i < OK_NHINTS; i++)
+        w += ok_hint_btn_w(k_hints[i].btn) + 10u + sl_text_width(g_ok.hint_f, sl_tr(k_hints[i].what)) + (i ? OK_HINT_GAP : 0u);
+    return w;
+}
+
+static void ok_hint_pill(const sl_ctx_t *ctx, ok_layout_t *L) {
+    uint32_t w = ok_hints_width() + 2u * 18u;
+    uint32_t right = ctx->fb.width > ok_sc(L, OK_HINT_RIGHT) ? ctx->fb.width - ok_sc(L, OK_HINT_RIGHT) : ctx->fb.width;
+    L->hint_w = w;
+    L->hint_x = right > w ? right - w : 0u;
+}
+
+// --- input -------------------------------------------------------------------
+
+static void ok_dirty(sl_ctx_t *ctx) {
+    ok_layout_t L;
+    ok_layout(ctx, &L);
+    uint32_t top = L.py > 32u ? L.py - 32u : 0u;
+    sl_dirty_add(ctx, 0u, top, ctx->fb.width, ctx->fb.height - top);
+}
+
+static void ok_set_open(sl_ctx_t *ctx, int open, uint8_t target) {
+    if ((uint8_t)(open ? 1u : 0u) == g_ok.open) return;
+    if (open) ok_dirty(ctx);   // its place before it shows
+    g_ok.open = open ? 1u : 0u;
+    g_ok.target = open ? target : (uint8_t)T_NONE;
+    g_ok.page = 0u;
+    g_ok.shift = 0u;
+    g_ok.hover = -1;
+    g_ok.press_in = 0u;
+    g_ok.recheck = 0u;
+    sl_gamepad_set_osk(open);
+    ok_dirty(ctx);
+    printf("starlight: osk: %s\n", open ? (target == T_SEARCH ? "open (app search)" : "open (app field)") : "closed");
+}
+
+int sl_osk_open(void) {
+    return g_ok.open;
+}
+
+static void ok_add(sl_input_frame_t *in, uint16_t code, uint8_t pressed) {
+    if (in->key_event_count >= 16u) return;
+    peos_input_event_t *e = &in->key_events[in->key_event_count++];
+    memset(e, 0, sizeof(*e));
+    e->code = code;
+    e->pressed = pressed;
+    e->time_ns = peos_time_ns();
+}
+
+static void ok_press(sl_ctx_t *ctx, sl_input_frame_t *in, const ok_key_t *k) {
+    char label[16];
+    switch (k->kind) {
+    case K_SHIFT:
+        g_ok.shift ^= 1u;
+        printf("starlight: osk: key shift %s\n", g_ok.shift ? "on" : "off");
+        ok_dirty(ctx);
+        return;
+    case K_PAGE:
+        g_ok.page ^= 1u;
+        g_ok.shift = 0u;
+        printf("starlight: osk: key %s\n", g_ok.page ? "123" : "ABC");
+        ok_dirty(ctx);
+        return;
+    case K_BACK: ok_add(in, PEOS_KEY_BACKSPACE, 1u); ok_add(in, PEOS_KEY_BACKSPACE, 0u); printf("starlight: osk: key delete\n"); return;
+    case K_SPACE: ok_add(in, PEOS_KEY_SPACE, 1u); ok_add(in, PEOS_KEY_SPACE, 0u); printf("starlight: osk: key space\n"); return;
+    case K_ENTER: ok_add(in, PEOS_KEY_ENTER, 1u); ok_add(in, PEOS_KEY_ENTER, 0u); printf("starlight: osk: key enter\n"); return;
+    default: break;
+    }
+    uint8_t shift = (uint8_t)(k->shift || g_ok.shift);
+    (void)ok_label(k, g_ok.shift, label, sizeof(label));
+    if (shift) ok_add(in, PEOS_KEY_LSHIFT, 1u);
+    ok_add(in, k->code, 1u);
+    ok_add(in, k->code, 0u);
+    if (shift) ok_add(in, PEOS_KEY_LSHIFT, 0u);
+    printf("starlight: osk: key %s\n", label);
+    if (g_ok.shift && !k->shift) {   // a capital, then small letters again
+        g_ok.shift = 0u;
+        ok_dirty(ctx);
+    }
+}
+
+static int ok_hit(const ok_layout_t *L, uint32_t x, uint32_t y) {
+    for (uint32_t r = 0u; r < OK_ROWS; r++) {
+        if (y < L->ky[r] || y >= L->ky[r] + L->kh) continue;
+        for (uint32_t c = 0u; c < L->nrow[r]; c++)
+            if (x >= L->kx[r][c] && x < L->kx[r][c] + L->kw[r][c]) return (int)(r * 16u + c);
+    }
+    return -1;
+}
+
+static int ok_in(const ok_layout_t *L, uint32_t x, uint32_t y) {
+    if (x >= L->px && x < L->px + L->pw && y >= L->py && y < L->py + L->ph) return 1;
+    return x >= L->hint_x && x < L->hint_x + L->hint_w && y + OK_HINT_BTN / 2u + 8u >= L->hint_cy &&
+           y < L->hint_cy + OK_HINT_BTN / 2u + 8u;
+}
+
+void sl_osk_input(sl_ctx_t *ctx, sl_input_frame_t *in) {
+    if (!ctx || !in || !ok_fonts(ctx)) return;
+    uint8_t lt = 0u, hide = 0u;
+    sl_gamepad_take_osk(&lt, &hide);
+
+    // what has the keyboard now: a field of the app in front, the app manager's search
+    sl_window_t *front = sl_window_get_focused();
+    const void *fw = (front && !front->minimized && front->task) ? (const void *)front : NULL;
+    uint32_t fid = (fw && front->task->userdata) ? sl_app_host_text_focus(front->task->userdata) : 0u;
+    uint32_t sx = 0u, sy = 0u, sw = 0u, sh = 0u;
+    int search = sl_launcher_search_rect(ctx, &sx, &sy, &sw, &sh);
+    if (search) fid = 0u;   // the app manager over the app: its search has the keys
+    int pad = sl_gamepad_last_used();
+
+    if (g_ok.open) {
+        int lost = g_ok.target == T_APP ? (!fid || fw != g_ok.win || fid != g_ok.fid) : !search;
+        if (lost || hide) ok_set_open(ctx, 0, T_NONE);
+    } else if (pad) {
+        if (fid && (fw != g_ok.seen_win || fid != g_ok.seen_fid || g_ok.recheck)) {
+            ok_set_open(ctx, 1, T_APP);
+            g_ok.win = fw;
+            g_ok.fid = fid;
+        } else if (search && in->mouse_left_pressed && ctx->cursor_x >= sx && ctx->cursor_x < sx + sw &&
+                   ctx->cursor_y >= sy && ctx->cursor_y < sy + sh) {
+            ok_set_open(ctx, 1, T_SEARCH);
+        } else if (in->mouse_left_pressed) {
+            g_ok.recheck = 3u;   // a click on the field that already has the keyboard: open it again
+        }
+    }
+    if (g_ok.recheck && !g_ok.open) g_ok.recheck--;
+    g_ok.seen_win = fw;
+    g_ok.seen_fid = fid;
+    if (!g_ok.open) return;
+
+    if (lt) {
+        g_ok.shift ^= 1u;
+        ok_dirty(ctx);
+    }
+    // the ring moved to another key: both drawn again
+    uint32_t ring = sl_focus_current();
+    if (ring != g_ok.ring_seen) {
+        if ((ring >> 16) == SL_FOCUS_SRC_OSK || (g_ok.ring_seen >> 16) == SL_FOCUS_SRC_OSK) ok_dirty(ctx);
+        g_ok.ring_seen = ring;
+    }
+
+    ok_layout_t L;
+    ok_layout(ctx, &L);
+    ok_hint_pill(ctx, &L);
+    if (in->mouse_left_pressed && ok_in(&L, ctx->cursor_x, ctx->cursor_y)) {
+        int k = ok_hit(&L, ctx->cursor_x, ctx->cursor_y);
+        in->mouse_left_pressed = 0u;
+        g_ok.press_in = 1u;
+        if (k >= 0) ok_press(ctx, in, &L.key[k / 16][k % 16]);
+    }
+    if (g_ok.press_in) {
+        in->mouse_buttons &= (uint8_t)~1u;
+        if (in->mouse_left_released) {
+            in->mouse_left_released = 0u;
+            g_ok.press_in = 0u;
+        }
+    }
+}
+
+int sl_osk_cursor(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
+    if (!ctx || !g_ok.open || !ok_fonts(ctx)) return -1;
+    ok_layout_t L;
+    ok_layout(ctx, &L);
+    ok_hint_pill(ctx, &L);
+    int in = ok_in(&L, x, y);
+    int k = in ? ok_hit(&L, x, y) : -1;
+    if (k != g_ok.hover) {
+        g_ok.hover = k;
+        ok_dirty(ctx);
+    }
+    if (!in) return -1;
+    return k >= 0 ? SL_CUR_HAND : SL_CUR_ARROW;
+}
+
+int sl_osk_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
+    if (!ctx || !l || !g_ok.open) return 0;
+    ok_layout_t L;
+    ok_layout(ctx, &L);
+    for (uint32_t r = 0u; r < OK_ROWS; r++)
+        for (uint32_t c = 0u; c < L.nrow[r]; c++)
+            sl_focus_add(l, (int32_t)L.kx[r][c], (int32_t)L.ky[r], L.kw[r][c], L.kh, ok_sc(&L, OK_KEY_R), 5u,
+                         SL_FOCUS_ID(SL_FOCUS_SRC_OSK, r * 16u + c));
+    return 1;
+}
+
+// --- drawing -------------------------------------------------------------------
+
+// Text and glyphs centred on the line cy with the font's ascent and descent.
+static void ok_text(sl_target_t *t, const slsk_font_t *f, int32_t cx, int32_t cy, const char *s, uint8_t r, uint8_t g,
+                    uint8_t b) {
+    int32_t w = (int32_t)sl_text_width(f, s);
+    sl_text_draw(t, f, cx - w / 2, cy + (f->ascent - f->descent) / 2, s, r, g, b);
+}
+
+static void ok_mask(sl_ctx_t *ctx, sl_target_t *t, const slsk_entry_t *e, int32_t cx, int32_t cy, uint8_t r, uint8_t g,
+                    uint8_t b) {
+    if (!e) return;
+    sl_blit_mask(t, sl_skin_data(&ctx->skin, e), e->width, e->height, e->width, cx - (int32_t)e->width / 2,
+                 cy - (int32_t)e->height / 2, r, g, b, 255u);
+}
+
+#define OK_RGB(tok) sl_ui_runtime_color(tok)->r, sl_ui_runtime_color(tok)->g, sl_ui_runtime_color(tok)->b
+
+static void ok_draw_key(sl_ctx_t *ctx, sl_target_t *t, const ok_layout_t *L, uint32_t r, uint32_t c, uint32_t ring) {
+    const ok_key_t *k = &L->key[r][c];
+    uint32_t x = L->kx[r][c], y = L->ky[r], w = L->kw[r][c], h = L->kh, rad = ok_sc(L, OK_KEY_R);
+    int id = (int)(r * 16u + c);
+    int ringed = ring == SL_FOCUS_ID(SL_FOCUS_SRC_OSK, (uint32_t)id);
+    int dark = ringed || k->kind == K_ENTER || (k->kind == K_SHIFT && g_ok.shift);
+    sl_ui_surf_kind_t surf = ringed ? SL_UI_SURF_NIGHT_FLAT : dark ? SL_UI_SURF_NIGHT
+                              : g_ok.hover == id ? SL_UI_SURF_RAISED_HI : SL_UI_SURF_RAISED;
+    sl_ui_ctx_surface(ctx, surf, x, y, w, h, rad);
+    uint8_t cr, cg, cb;
+    if (ringed || (k->kind == K_SHIFT && g_ok.shift)) {
+        cr = sl_ui_runtime_color(SL_UI_COLOR_NEON)->r;
+        cg = sl_ui_runtime_color(SL_UI_COLOR_NEON)->g;
+        cb = sl_ui_runtime_color(SL_UI_COLOR_NEON)->b;
+    } else if (dark) {
+        cr = 0xE8u; cg = 0xF4u; cb = 0xFFu;
+    } else {
+        cr = sl_ui_runtime_color(SL_UI_COLOR_TEXT_PRIMARY)->r;
+        cg = sl_ui_runtime_color(SL_UI_COLOR_TEXT_PRIMARY)->g;
+        cb = sl_ui_runtime_color(SL_UI_COLOR_TEXT_PRIMARY)->b;
+    }
+    int32_t cx = (int32_t)(x + w / 2u), cy = (int32_t)(y + h / 2u);
+    char label[16];
+    switch (k->kind) {
+    case K_SHIFT: ok_mask(ctx, t, g_ok.shift ? g_ok.shift_on_g : g_ok.shift_g, cx, cy, cr, cg, cb); return;
+    case K_BACK: ok_mask(ctx, t, g_ok.back_g, cx, cy, cr, cg, cb); return;
+    case K_PAGE: ok_text(t, g_ok.small_f, cx, cy, g_ok.page ? "ABC" : "123", cr, cg, cb); return;
+    case K_SPACE: ok_text(t, g_ok.small_f, cx, cy, sl_tr("osk.space"), cr, cg, cb); return;
+    case K_ENTER: ok_text(t, g_ok.key_f, cx, cy, sl_tr("osk.enter"), cr, cg, cb); return;
+    default: break;
+    }
+    (void)ok_label(k, g_ok.shift, label, sizeof(label));
+    ok_text(t, g_ok.key_f, cx, cy, label, cr, cg, cb);
+}
+
+static void ok_draw_hints(sl_ctx_t *ctx, sl_target_t *t, const ok_layout_t *L) {
+    uint32_t ph = OK_HINT_BTN + 16u;
+    sl_ui_ctx_surface(ctx, SL_UI_SURF_RAISED, L->hint_x, L->hint_cy - ph / 2u, L->hint_w, ph, ph / 2u);
+    int32_t x = (int32_t)L->hint_x + 18, cy = (int32_t)L->hint_cy;
+    const sl_ui_color_t *neon = sl_ui_runtime_color(SL_UI_COLOR_NEON);
+    for (size_t i = 0u; i < OK_NHINTS; i++) {
+        uint32_t bw = ok_hint_btn_w(k_hints[i].btn);
+        sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT_FLAT, (uint32_t)x, (uint32_t)(cy - OK_HINT_BTN / 2), bw, OK_HINT_BTN,
+                          OK_HINT_BTN / 2u);
+        int32_t bcx = x + (int32_t)bw / 2;
+        if (k_hints[i].btn[0] == '=') {   // the Menu button: three short lines
+            for (int l = -1; l <= 1; l++)
+                sl_fill_rect(ctx, (uint32_t)(bcx - 6), (uint32_t)(cy + l * 4 - 1), 12u, 2u, neon->r, neon->g, neon->b);
+        } else {
+            ok_text(t, g_ok.btn_f, bcx, cy, k_hints[i].btn, neon->r, neon->g, neon->b);
+        }
+        x += (int32_t)bw + 10;
+        const char *what = sl_tr(k_hints[i].what);
+        int32_t tw = (int32_t)sl_text_width(g_ok.hint_f, what);
+        ok_text(t, g_ok.hint_f, x + tw / 2, cy, what, OK_RGB(SL_UI_COLOR_TEXT_SECONDARY));
+        x += tw + (int32_t)OK_HINT_GAP;
+    }
+}
+
+static void ok_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void *userdata) {
+    sl_ctx_t *ctx = (sl_ctx_t *)userdata;
+    sl_clip_set(ctx, x, y, w, h);
+    sl_target_t t = sl_target_from_ctx(ctx);
+    ok_layout_t L;
+    ok_layout(ctx, &L);
+    ok_hint_pill(ctx, &L);
+    sl_ui_ctx_surface(ctx, SL_UI_SURF_RAISED, L.px, L.py, L.pw, L.ph, ok_sc(&L, OK_PANEL_R));
+    uint32_t ring = sl_focus_current();
+    for (uint32_t r = 0u; r < OK_ROWS; r++)
+        for (uint32_t c = 0u; c < L.nrow[r]; c++) ok_draw_key(ctx, &t, &L, r, c, ring);
+    ok_draw_hints(ctx, &t, &L);
+    sl_clip_clear(ctx);
+}
+
+void sl_osk_render(sl_ctx_t *ctx) {
+    if (!ctx || !g_ok.open || !ok_fonts(ctx)) return;
+    ok_layout_t L;
+    ok_layout(ctx, &L);
+    uint32_t top = L.py > 32u ? L.py - 32u : 0u;
+    sl_dirty_for_each_intersection(0u, top, ctx->fb.width, ctx->fb.height - top, ok_draw_rect, ctx);
+}

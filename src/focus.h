@@ -42,6 +42,8 @@ enum {
     SL_FOCUS_SRC_DESK,
     SL_FOCUS_SRC_WIN,
     SL_FOCUS_SRC_GUIDE,
+    SL_FOCUS_SRC_OSK,
+    SL_FOCUS_SRC_MGR_SEARCH,
 };
 
 #define SL_FOCUS_MAX 160u
@@ -79,6 +81,8 @@ int sl_focus_input(sl_ctx_t *ctx, const uint8_t *dirs, uint32_t ndirs, int32_t *
 // The ring hidden (the pointer used, or the cross gone into the app).
 void sl_focus_off(sl_ctx_t *ctx);
 int sl_focus_shown(void);
+// The piece with the ring (its SL_FOCUS_ID), 0 when the ring is not shown.
+uint32_t sl_focus_current(void);
 // Something only Starlight's pieces may take is open (a menu, the app manager...).
 int sl_focus_modal(sl_ctx_t *ctx);
 // At a frame's start: what the ring covered put back (as the software

@@ -3,6 +3,7 @@
 
 #include "starlight_internal.h"
 #include "guide.h"
+#include "osk.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,12 +25,14 @@ static size_t g_saved_cap;
 
 static const char *const k_src_names[] = {
     "?", "dock", "fin", "app manager", "category", "menu", "bar", "system menu", "dialog", "desktop", "window",
-    "guide",
+    "guide", "keyboard", "app search",
 };
 
 static int sl_focus_collect(sl_ctx_t *ctx, sl_focus_list_t *l) {
     l->n = 0u;
     if (sl_guide_focus_items(ctx, l)) return 1;     // the Guide panel, alone
+    l->n = 0u;
+    if (sl_osk_focus_items(ctx, l)) return 1;       // the keyboard on the screen, alone
     l->n = 0u;
     if (sl_sysmenu_focus_items(ctx, l)) return 1;   // its dialog or its menu, alone
     l->n = 0u;
@@ -64,10 +67,13 @@ static int sl_focus_nearest(const sl_focus_list_t *l, int32_t x, int32_t y) {
 }
 
 // The next piece from `from` in direction dir (0 up, 1 down, 2 left, 3
-// right): its centre past `from`'s in that direction, the nearest along it.
-// Across, what counts is the gap between the two pieces' edges (0 when they
-// overlap: a wide row and the small tiles under it), twice as much; the
-// distance between the centres across only breaks ties.
+// right): its centre past `from`'s in that direction. First the pieces in
+// line with it (they overlap across: the same row going right, a wide row
+// and the small tiles under it going down); else those within 45 degrees of
+// the direction; else, going up or down, the nearest in that half (the
+// app manager's header from its first tile); left and right nothing (the
+// ring stays: right at a row's end does not drop to the next one). Among them the nearest along it, where across the
+// gap between the edges counts twice; the centres across break ties.
 static int64_t sl_focus_gap(int32_t a0, uint32_t aw, int32_t b0, uint32_t bw) {
     int64_t a1 = (int64_t)a0 + aw, b1 = (int64_t)b0 + bw;
     if (b0 >= a1) return b0 - a1;
@@ -77,8 +83,8 @@ static int64_t sl_focus_gap(int32_t a0, uint32_t aw, int32_t b0, uint32_t bw) {
 
 static int sl_focus_step(const sl_focus_list_t *l, const sl_focus_item_t *from, uint8_t dir) {
     int32_t fx = cx_of(from), fy = cy_of(from);
-    int best = -1;
-    int64_t bs = 0;
+    int best = -1, best_line = 0, best_far = -1;
+    int64_t bs = 0, bf = 0;
     for (uint32_t i = 0u; i < l->n; i++) {
         const sl_focus_item_t *c = &l->item[i];
         if (c->id == from->id) continue;
@@ -95,13 +101,23 @@ static int sl_focus_step(const sl_focus_list_t *l, const sl_focus_item_t *from, 
         }
         if (along <= 0) continue;
         if (side < 0) side = -side;
-        int64_t s = (along + 2 * gap) * 64 + side;
-        if (best < 0 || s < bs) {
+        int line = gap == 0;
+        int64_t sc = (along + 2 * gap) * 64 + side;
+        if (!line && side > along) {   // outside the cone: only up and down may go there, if nothing else
+            if (dir <= 1u && (best_far < 0 || sc < bf)) {
+                best_far = (int)i;
+                bf = sc;
+            }
+            continue;
+        }
+        if (best >= 0 && best_line && !line) continue;
+        if (best < 0 || (line && !best_line) || sc < bs) {
             best = (int)i;
-            bs = s;
+            best_line = line;
+            bs = sc;
         }
     }
-    return best;
+    return best >= 0 ? best : best_far;
 }
 
 static void sl_focus_ring_rect(const sl_focus_item_t *it, int32_t *x, int32_t *y, uint32_t *w, uint32_t *h) {
@@ -139,6 +155,10 @@ void sl_focus_frame_begin(sl_ctx_t *ctx) {
 void sl_focus_off(sl_ctx_t *ctx) {
     (void)ctx;
     g_shown = 0u;   // the next frame's start puts back what it covered
+}
+
+uint32_t sl_focus_current(void) {
+    return g_shown ? g_cur.id : 0u;
 }
 
 int sl_focus_shown(void) {
