@@ -6777,6 +6777,15 @@ void sl_app_host_tick(sl_ctx_t *ctx) {
     if (g_reload_theme_requested) {
         g_reload_theme_requested = 0u;
         sl_reload_theme(ctx);
+        // the running SLUI apps read the theme again (SLUI SDK 1.0.37): what
+        // they colour by themselves (slui_theme_query) was the old one
+        static const char theme_msg[] = "@SLUI HOST THEME\n";
+        for (size_t i = 0u; i < g_orbit_slot_count; i++) {
+            orbit_shell_t *shell = g_orbit[i];
+            if (shell && shell->initialized && shell->child_pid > 0 && shell->ui.host_hello_sent &&
+                shell->child_stdin_fd >= 0)
+                (void)peos_fwrite((uint64_t)shell->child_stdin_fd, theme_msg, sizeof(theme_msg) - 1u);
+        }
     }
     if (g_open_app_requested) {
         g_open_app_requested = 0u;
