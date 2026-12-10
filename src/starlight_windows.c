@@ -4225,13 +4225,28 @@ int sl_launcher_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
     sl_dock_layout(ctx, &L);
     if (g_launcher_expanded) {
         if (!sl_dock_expanded_fully()) return 1;   // still widening: nothing yet
-        for (size_t i = 0u; i < L.mgr_count; i++) {
-            if (!sl_mgr_tile_shown(&L, i)) continue;
-            uint32_t tx, ty;
-            sl_mgr_tile_rect(&L, i, &tx, &ty);
-            if (ty < L.grid_top || ty + SL_MGR_TILE > L.grid_bottom) continue;   // only whole tiles
-            sl_focus_add(l, (int32_t)tx, (int32_t)ty, SL_MGR_TILE, SL_MGR_TILE, 26u, 8u,
-                         SL_FOCUS_ID(SL_FOCUS_SRC_MGR, i));
+        // The ring on a tile out of the grid's view (the cross went past its
+        // edge): the grid scrolls to show it whole, with its name.
+        uint32_t ring = sl_focus_current();
+        if ((ring >> 16) == SL_FOCUS_SRC_MGR && (ring & 0xFFFFu) < L.mgr_count) {
+            int64_t y = sl_mgr_tile_y(&L, ring & 0xFFFFu);
+            int64_t want = (int64_t)g_mgr_scroll;
+            if (y < (int64_t)L.grid_top) want -= (int64_t)L.grid_top - y;
+            else if (y + (int64_t)SL_MGR_ROW_H > (int64_t)L.grid_bottom) want += y + (int64_t)SL_MGR_ROW_H - (int64_t)L.grid_bottom;
+            if (want < 0) want = 0;
+            if (want > (int64_t)L.max_scroll) want = (int64_t)L.max_scroll;
+            if ((uint32_t)want != g_mgr_scroll) {
+                g_mgr_scroll = (uint32_t)want;
+                sl_dock_layout(ctx, &L);
+                sl_dock_dirty_panel(ctx, &L);
+            }
+        }
+        // Every tile, also those out of view: the cross reaches them all.
+        for (size_t i = 0u; i < L.mgr_count && l->n < SL_FOCUS_MAX - 8u; i++) {
+            uint32_t col = (uint32_t)(i % L.cols);
+            int64_t ty = sl_mgr_tile_y(&L, i);
+            uint32_t tx = L.gx + col * L.cell_w + (L.cell_w > SL_MGR_TILE ? (L.cell_w - SL_MGR_TILE) / 2u : 0u);
+            sl_focus_add(l, (int32_t)tx, (int32_t)ty, SL_MGR_TILE, SL_MGR_TILE, 26u, 8u, SL_FOCUS_ID(SL_FOCUS_SRC_MGR, i));
         }
         sl_mgr_header_t H;
         sl_mgr_header(&L, &H);

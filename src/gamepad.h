@@ -61,6 +61,10 @@ void sl_gamepad_set_osk(int open);
 // The Game Hub shown (game_hub.c): no pointer from the sticks, the left one
 // moves the choice as the cross; LB and RB (-1, +1) taken once a frame; the
 // keyboard's arrows move the same choice (sl_gamepad_nav: 0 up .. 3 right).
+// Settings, Controller, "swap": the key on the right confirms on Starlight's
+// pieces, the one under goes back (settings.cfg pad_swap_ab).
+void sl_gamepad_set_swap(int swap);
+int sl_gamepad_swapped(void);
 void sl_gamepad_set_hub(int shown);
 // The first controller there: its slot and battery (-1: not known); 0: none.
 int sl_gamepad_first(uint32_t *slot, int *battery);

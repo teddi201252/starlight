@@ -779,6 +779,8 @@ static void sl_load_starlight_config(sl_ctx_t *ctx) {
     ctx->clipboard_feedback_visual_enabled = SL_CLIPBOARD_FEEDBACK_VISUAL_DEFAULT;
     ctx->start_sound = 1u;
     ctx->start_animation = 1u;
+    sl_gamepad_set_swap(0);   // pad_swap_ab=1 below changes it
+    ctx->hub_at_start = 0u;
     ctx->graphics_perf_enabled = 0u;
     ctx->show_perf = 0u;
     ctx->timezone = (uint16_t)peos_tz_find(PEOS_TZ_DEFAULT);
@@ -884,6 +886,12 @@ static void sl_load_starlight_config(sl_ctx_t *ctx) {
                 } else if (strcmp(key, "start_animation") == 0) {
                     uint32_t n = 0;
                     if (sl_parse_u32(val, &n)) ctx->start_animation = n ? 1u : 0u;
+                } else if (strcmp(key, "pad_swap_ab") == 0) {   // Settings, Controller (gamepad.h)
+                    uint32_t n = 0;
+                    if (sl_parse_u32(val, &n)) sl_gamepad_set_swap(n ? 1 : 0);
+                } else if (strcmp(key, "hub_at_start") == 0) {  // ... the Game Hub at the start
+                    uint32_t n = 0;
+                    if (sl_parse_u32(val, &n)) ctx->hub_at_start = n ? 1u : 0u;
                 } else if (strcmp(key, "clipboard_feedback_visual") == 0) {
                     uint32_t n = 0;
                     if (sl_parse_u32(val, &n)) {

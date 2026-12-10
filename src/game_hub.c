@@ -9,7 +9,9 @@
 #include "i18n.h"
 #include "keyboard_layout.h"
 #include "osk.h"
+#include "pad_hint.h"
 #include "render/pixels.h"
+#include "resources.h"
 #include "sysmenu.h"
 #include "ui_sdk.h"
 
@@ -61,9 +63,10 @@ static struct {
     uint32_t ring_screen[3];           // ... and on each screen: back there when B returns to it
     char recent[GH_RECENT][160];
     uint8_t opening;                   // an app asked to open from the Hub: its window goes to full screen
+    const void *tell_fs;               // a window put in full screen as it opened: told once its app is ready
     const slsk_font_t *f_title, *f_mono15, *f_17, *f_mono20, *f_caps, *f_19m, *f_15s, *f_16, *f_18, *f_18m, *f_64,
         *f_20, *f_btn, *f_mono16;
-    const slsk_entry_t *g_logo, *g_pad22, *g_wifi22, *g_vol22, *g_play, *g_grid, *g_chev, *g_search, *g_guide,
+    const slsk_entry_t *g_logo, *g_pad22, *g_wifi22, *g_vol22, *g_play, *g_grid, *g_chev, *g_search,
         *g_quick[GQ_COUNT], *g_dot;
 } g_gh;
 
@@ -108,7 +111,6 @@ static int gh_load(sl_ctx_t *ctx) {
     g_gh.g_grid = sl_skin_find(&ctx->skin, "hub-grid");
     g_gh.g_chev = sl_skin_find(&ctx->skin, "chev-right");
     g_gh.g_search = sl_skin_find(&ctx->skin, "search-18");
-    g_gh.g_guide = sl_skin_find(&ctx->skin, "hub-guide");
     g_gh.g_dot = sl_skin_find(&ctx->skin, "dot-12");
     static const char *q[GQ_COUNT] = { "hub-wifi", "hub-vol", "hub-pad", "hub-screen", "hub-desktop", "hub-power" };
     for (int i = 0; i < GQ_COUNT; i++) g_gh.g_quick[i] = sl_skin_find(&ctx->skin, q[i]);
@@ -163,8 +165,40 @@ static void gh_mask(sl_ctx_t *ctx, sl_target_t *t, const slsk_entry_t *e, int32_
 static size_t g_apps[GH_APPS];
 static size_t g_napps;
 
+// "Used lately" kept between starts (hub.cfg, beside windows.cfg): a
+// bundle a line, the latest first. Read once, written when it changes.
+#define GH_RECENT_FILE SL_RESOURCE_CONFIG_DIR "/hub.cfg"
+static uint8_t g_recent_loaded;
+
+static void gh_recent_load(void) {
+    if (g_recent_loaded) return;
+    g_recent_loaded = 1u;
+    FILE *f = fopen(GH_RECENT_FILE, "r");
+    if (!f) return;
+    char line[200];
+    size_t n = 0u;
+    while (n < GH_RECENT && fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        while (len && (line[len - 1u] == '\n' || line[len - 1u] == '\r')) line[--len] = '\0';
+        if (!len || line[0] == '#') continue;
+        snprintf(g_gh.recent[n++], sizeof(g_gh.recent[0]), "%s", line);
+    }
+    fclose(f);
+}
+
+static void gh_recent_save(void) {
+    FILE *f = fopen(GH_RECENT_FILE, "w");   // a read-only disk (the live ISO): for this session only
+    if (!f) return;
+    fprintf(f, "# Starlight's Game Hub: the apps used lately, the latest first\n");
+    for (size_t i = 0u; i < GH_RECENT; i++)
+        if (g_gh.recent[i][0]) fprintf(f, "%s\n", g_gh.recent[i]);
+    fclose(f);
+}
+
 static void gh_recent_push(const char *bundle) {
     if (!bundle || !bundle[0]) return;
+    gh_recent_load();
+    if (strcmp(g_gh.recent[0], bundle) == 0) return;   // already the latest: nothing to write
     size_t at = GH_RECENT - 1u;
     for (size_t i = 0u; i < GH_RECENT; i++) {
         if (strcmp(g_gh.recent[i], bundle) == 0) {
@@ -174,10 +208,12 @@ static void gh_recent_push(const char *bundle) {
     }
     for (size_t i = at; i > 0u; i--) memcpy(g_gh.recent[i], g_gh.recent[i - 1u], sizeof(g_gh.recent[0]));
     snprintf(g_gh.recent[0], sizeof(g_gh.recent[0]), "%s", bundle);
+    gh_recent_save();
 }
 
 // The covers: the apps used lately, then the dock's, then by name.
 static size_t gh_covers(size_t *out, size_t cap) {
+    gh_recent_load();
     size_t n = 0u;
     for (size_t r = 0u; r < GH_RECENT && n < cap; r++) {
         if (!g_gh.recent[r][0]) continue;
@@ -328,7 +364,7 @@ static void gh_layout(sl_ctx_t *ctx, gh_layout_t *L) {
     } else if (g_gh.screen == GH_ALL) {
         L->cat_y = 104u;
         L->lb_x = GH_M;
-        L->pill_x = L->lb_x + 44u + 18u;
+        L->pill_x = L->lb_x + sl_pad_hint_width(SL_PAD_HINT_L1) + 18u;
         uint32_t x = L->pill_x + 6u;
         uint32_t nc = sl_hub_categories();
         if (nc > 8u) nc = 8u;
@@ -347,7 +383,9 @@ static void gh_layout(sl_ctx_t *ctx, gh_layout_t *L) {
         uint32_t bottom = H > 80u ? H - 80u : H;
         L->rows_shown = bottom > GH_GRID_TOP + GH_BIG ? (bottom - GH_GRID_TOP - GH_BIG) / GH_GRID_PITCH + 1u : 1u;
         // the row with the ring in view
-        if (ring_hub && GH_SEC(ring) == GS_GRID) {
+        static uint32_t followed;   // only when the ring moves: the right stick scrolls freely
+        if (ring_hub && GH_SEC(ring) == GS_GRID && ring != followed) {
+            followed = ring;
             uint32_t row = GH_IDX(ring) / GH_GRID_COLS;
             if (row < g_gh.scroll) g_gh.scroll = row;
             if (row >= g_gh.scroll + L->rows_shown) g_gh.scroll = row + 1u - L->rows_shown;
@@ -441,8 +479,10 @@ void sl_hub_window_opened(sl_ctx_t *ctx, const char *bundle) {
     // from the Hub: to full screen (it is the window in front)
     sl_window_t *front = sl_window_get_focused();
     if (front && front->task && sl_windows_set_fullscreen(ctx, front->task, 1)) {
-        // No FULLSCREEN event here: sent as the app starts, it came before the
-        // lines the app reads first and Abisso lost its resources' folder.
+        // The FULLSCREEN event once the app is ready (sl_hub_input): sent as
+        // it starts, it came before the lines the app reads first and Abisso
+        // lost its resources' folder.
+        g_gh.tell_fs = front->task;
         printf("starlight: game hub: %s in full screen\n", front->title);
     }
     g_gh.opening = 0u;
@@ -549,6 +589,17 @@ static void gh_type(sl_ctx_t *ctx, const peos_input_event_t *ev) {
 
 int sl_hub_input(sl_ctx_t *ctx, sl_input_frame_t *in) {
     static gh_layout_t L;
+    if (g_gh.tell_fs && ctx) {   // the app opened from the Hub has shown itself: it is told
+        sl_window_t *fs = sl_windows_fullscreen(ctx);
+        const app_instance_t *task = fs ? fs->task : NULL;
+        if (!task || (const void *)task != g_gh.tell_fs) {
+            g_gh.tell_fs = NULL;   // gone, or no longer in full screen
+        } else if (task->userdata && sl_app_host_ready(task->userdata)) {
+            sl_app_host_send_fullscreen(task->userdata, 1);
+            printf("starlight: game hub: %s told it is in full screen\n", fs->title);
+            g_gh.tell_fs = NULL;
+        }
+    }
     int shown = sl_hub_shown(ctx);
     if (shown != g_gh.shown) {   // shown again (an app went down), or hidden by one
         g_gh.shown = (uint8_t)shown;
@@ -566,6 +617,12 @@ int sl_hub_input(sl_ctx_t *ctx, sl_input_frame_t *in) {
     if ((ring >> 16) == SL_FOCUS_SRC_HUB) g_gh.ring_last = g_gh.ring_screen[g_gh.screen] = ring;
     if (ring != g_gh.ring_seen) {
         g_gh.ring_seen = ring;
+        gh_dirty(ctx);
+    }
+    if (g_gh.screen == GH_ALL && in->mouse_wheel_y) {   // the right stick, or the wheel: a row
+        uint32_t rows = (L.ngrid + GH_GRID_COLS - 1u) / GH_GRID_COLS;
+        if (in->mouse_wheel_y > 0 && g_gh.scroll > 0u) g_gh.scroll--;
+        else if (in->mouse_wheel_y < 0 && g_gh.scroll + L.rows_shown < rows) g_gh.scroll++;
         gh_dirty(ctx);
     }
     int lbrb = sl_gamepad_take_lbrb();
@@ -626,30 +683,16 @@ int sl_hub_cursor(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
 
 // --- drawing --------------------------------------------------------------------
 
-static void gh_btn(sl_ctx_t *ctx, sl_target_t *t, int32_t x, int32_t cy, uint32_t w, const char *label) {
-    sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT_FLAT, (uint32_t)x, (uint32_t)(cy - (int32_t)GH_BTN / 2), w, GH_BTN, GH_BTN / 2u);
-    gh_rgb_t neon = gh_col(SL_UI_COLOR_NEON);
-    if (label[0] == '=') {   // the Menu button: three short lines
-        for (int l = -1; l <= 1; l++)
-            sl_fill_rect(ctx, (uint32_t)(x + (int32_t)w / 2 - 6), (uint32_t)(cy + l * 4 - 1), 12u, 2u, neon.r, neon.g, neon.b);
-    } else if (label[0] == 'G') {   // the Guide button's sign
-        gh_mask(ctx, t, g_gh.g_guide, x + ((int32_t)w - 16) / 2, cy, neon);
-    } else {
-        gh_text_c(t, g_gh.f_btn, x + (int32_t)w / 2, cy, label, neon);
-    }
-}
-
 // What the buttons do, at the bottom right.
-static void gh_hints(sl_ctx_t *ctx, sl_target_t *t, const char *const *btn, const char *const *what, size_t n) {
+static void gh_hints(sl_ctx_t *ctx, sl_target_t *t, const sl_pad_hint_t *btn, const char *const *what, size_t n) {
     int32_t cy = (int32_t)ctx->fb.height - (int32_t)GH_HINT_BOTTOM - (int32_t)GH_BTN / 2;
     int32_t w = 0;
     for (size_t i = 0u; i < n; i++)
-        w += (int32_t)GH_BTN + 10 + (int32_t)sl_text_width(g_gh.f_16, sl_tr(what[i])) + (i ? 30 : 0);
+        w += (int32_t)sl_pad_hint_width(btn[i]) + 10 + (int32_t)sl_text_width(g_gh.f_16, sl_tr(what[i])) + (i ? 30 : 0);
     int32_t x = (int32_t)ctx->fb.width - (int32_t)GH_M - w;
     gh_rgb_t ink = gh_col(SL_UI_COLOR_TEXT_PRIMARY);
     for (size_t i = 0u; i < n; i++) {
-        gh_btn(ctx, t, x, cy, GH_BTN, btn[i]);
-        x += (int32_t)GH_BTN + 10;
+        x += (int32_t)sl_pad_hint_draw(ctx, t, btn[i], x, cy) + 10;
         x += gh_text(t, g_gh.f_16, x, cy, sl_tr(what[i]), ink) + 30;
     }
 }
@@ -759,7 +802,7 @@ static void gh_draw_home(sl_ctx_t *ctx, sl_target_t *t, const gh_layout_t *L) {
         gh_mask(ctx, t, g_gh.g_quick[q], (int32_t)(L->quick_x[q] + 16u), qcy, ink);
         (void)gh_text(t, g_gh.f_16, (int32_t)(L->quick_x[q] + 16u + 24u + 14u), qcy, label, ink);
     }
-    static const char *const btn[] = { "A", "B", "=", "G" };
+    static const sl_pad_hint_t btn[] = { SL_PAD_HINT_CONFIRM, SL_PAD_HINT_BACK, SL_PAD_HINT_MENU, SL_PAD_HINT_GUIDE };
     static const char *const what[] = { "hub.open", "hub.back", "hub.options", "hub.panel" };
     gh_hints(ctx, t, btn, what, 4u);
 }
@@ -770,14 +813,14 @@ static void gh_draw_all(sl_ctx_t *ctx, sl_target_t *t, const gh_layout_t *L) {
     gh_crumbs(ctx, t, sl_tr("hub.all"));
     int32_t cy = (int32_t)(L->cat_y + 28u);
     // the categories, changed with LB and RB
-    gh_btn(ctx, t, (int32_t)L->lb_x, cy, 44u, "LB");
+    (void)sl_pad_hint_draw(ctx, t, SL_PAD_HINT_L1, (int32_t)L->lb_x, cy);
     sl_ui_ctx_surface(ctx, SL_UI_SURF_INSET, L->pill_x, L->cat_y, L->pill_w, 56u, 28u);
     for (uint32_t c = 0u; c < sl_hub_categories() && c < 8u; c++) {
         int on = c == g_gh.cat && !g_gh.query[0];
         if (on) sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT_FLAT, L->seg_x[c], L->cat_y + 6u, L->seg_w[c], 44u, 22u);
         (void)gh_text(t, g_gh.f_17, (int32_t)(L->seg_x[c] + 22u), cy, sl_hub_category_label(c), on ? neon : muted);
     }
-    gh_btn(ctx, t, (int32_t)L->rb_x, cy, 44u, "RB");
+    (void)sl_pad_hint_draw(ctx, t, SL_PAD_HINT_R1, (int32_t)L->rb_x, cy);
     // the search: the keyboard on the screen
     sl_ui_ctx_surface(ctx, SL_UI_SURF_INSET, L->search_x, L->cat_y + 2u, 320u, 52u, 26u);
     gh_mask(ctx, t, g_gh.g_search, (int32_t)(L->search_x + 20u), cy, muted);
@@ -787,7 +830,7 @@ static void gh_draw_all(sl_ctx_t *ctx, sl_target_t *t, const gh_layout_t *L) {
     } else {
         (void)gh_text(t, g_gh.f_17, (int32_t)(L->search_x + 50u), cy, sl_tr("hub.search"), muted);
     }
-    gh_btn(ctx, t, (int32_t)(L->search_x + 320u - 20u - GH_BTN), cy, GH_BTN, "Y");
+    (void)sl_pad_hint_draw(ctx, t, SL_PAD_HINT_NORTH, (int32_t)(L->search_x + 320u - 20u - GH_BTN), cy);
     // the grid
     uint32_t ring = sl_focus_current();
     for (uint32_t i = 0u; i < L->pieces.n; i++) {
@@ -801,7 +844,7 @@ static void gh_draw_all(sl_ctx_t *ctx, sl_target_t *t, const gh_layout_t *L) {
                   chosen ? ink : muted);
     }
     if (!L->ngrid) gh_text_c(t, g_gh.f_17, (int32_t)ctx->fb.width / 2, (int32_t)GH_GRID_TOP + 60, sl_tr("hub.none"), muted);
-    static const char *const btn[] = { "A", "B", "=", "Y" };
+    static const sl_pad_hint_t btn[] = { SL_PAD_HINT_CONFIRM, SL_PAD_HINT_BACK, SL_PAD_HINT_MENU, SL_PAD_HINT_NORTH };
     static const char *const what[] = { "hub.open", "hub.back", "hub.options", "hub.search" };
     gh_hints(ctx, t, btn, what, 4u);
 }
@@ -856,7 +899,7 @@ static void gh_draw_page(sl_ctx_t *ctx, sl_target_t *t, const gh_layout_t *L) {
         gh_caps(t, cx, (int32_t)(fy + 26u + 8u), sl_tr(labels[k]));
         (void)gh_text(t, k == 0u ? g_gh.f_mono16 : g_gh.f_17, cx, (int32_t)(fy + 26u + 16u + 8u + 11u), values[k], ink);
     }
-    static const char *const btn[] = { "A", "B" };
+    static const sl_pad_hint_t btn[] = { SL_PAD_HINT_CONFIRM, SL_PAD_HINT_BACK };
     const char *what[] = { open ? "hub.continue" : "hub.open", "hub.back" };
     gh_hints(ctx, t, btn, what, 2u);
 }

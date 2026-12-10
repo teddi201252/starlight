@@ -21,6 +21,7 @@ typedef struct {
     uint8_t cursor_saved_valid;
     uint8_t clip_enabled;
     uint8_t cursor_theme;     // 1: the Soft UI set of the skin, 0: the single image cursor_path
+    uint8_t hub_at_start;       // settings.cfg hub_at_start=1: the Game Hub once Starlight is up
     uint8_t cursor_hidden;    // the controller's cross in use: no pointer (gamepad.h)
     uint8_t pad_log_pos;      // the controller's stick just stopped: its position to the log
     uint8_t pad_dirs[16];     // the cross's presses for the ring this frame (focus.h)

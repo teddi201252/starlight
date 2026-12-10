@@ -42,6 +42,10 @@ static uint8_t g_pad_last;   // the last command came from a controller (not the
 // The Game Hub shown (game_hub.c; phase 5): no pointer, the left stick moves
 // the choice as the cross does; LB and RB change its category.
 static uint8_t g_hub;
+// Settings, Controller, "swap" (settings.cfg pad_swap_ab=1; docs/gamepad-
+// desktop-plan.md, question 2): on Starlight's own pieces the key on the
+// right confirms and the one under goes back. The apps get the keys as they are.
+static uint8_t g_swap;
 static int8_t g_hub_stick = -1;   // the direction the left stick is held in, -1
 static int8_t g_lbrb;
 #define SL_PAD_HUB_ON 20000
@@ -355,6 +359,12 @@ static void sl_pad_desk_state(uint32_t slot, const peos_gamepad_state_t *st) {
     if (g_moving) g_busy = 1u;
 
     uint32_t now_b = st->buttons, was = d->prev;
+    if (g_swap) {   // A and B change places
+        uint32_t ab = now_b & (PEOS_GAMEPAD_BTN_A | PEOS_GAMEPAD_BTN_B);
+        now_b &= ~(uint32_t)(PEOS_GAMEPAD_BTN_A | PEOS_GAMEPAD_BTN_B);
+        if (ab & PEOS_GAMEPAD_BTN_A) now_b |= PEOS_GAMEPAD_BTN_B;
+        if (ab & PEOS_GAMEPAD_BTN_B) now_b |= PEOS_GAMEPAD_BTN_A;
+    }
     uint32_t down = now_b & ~was, up = was & ~now_b;
     d->prev = now_b;
     if (down | up) g_busy = 1u;
@@ -610,6 +620,14 @@ void sl_gamepad_keyboard_used(void) {
 
 int sl_gamepad_last_used(void) {
     return g_pad_last;
+}
+
+void sl_gamepad_set_swap(int swap) {
+    g_swap = swap ? 1u : 0u;
+}
+
+int sl_gamepad_swapped(void) {
+    return g_swap;
 }
 
 void sl_gamepad_set_hub(int shown) {

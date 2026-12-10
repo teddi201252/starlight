@@ -4,6 +4,7 @@
 #include "desktop.h"
 #include "game_hub.h"
 #include "gamepad.h"
+#include "pad_hint.h"
 #include "i18n.h"
 #include "sysmenu.h"
 #include "render/pixels.h"
@@ -307,12 +308,11 @@ static void gd_upper(char *out, size_t cap, const char *s) {
     out[i] = '\0';
 }
 
-static void gd_hint(sl_ctx_t *ctx, sl_target_t *t, int32_t *x, int32_t y, const char *key, const char *what) {
-    sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT, (uint32_t)*x, (uint32_t)y, 28u, 28u, 14u);
-    int32_t kw = (int32_t)sl_text_width(g_gd.hint_f, key);
-    gd_text(t, g_gd.hint_f, *x + 14 - kw / 2, y + 14, key, SL_UI_COLOR_NEON);
-    gd_text(t, g_gd.hint_f, *x + 36, y + 14, what, SL_UI_COLOR_TEXT_SECONDARY);
-    *x += 36 + (int32_t)sl_text_width(g_gd.hint_f, what) + 22;
+// A key (pad_hint.h: the same symbols everywhere) and what it does.
+static void gd_hint(sl_ctx_t *ctx, sl_target_t *t, int32_t *x, int32_t y, sl_pad_hint_t key, const char *what) {
+    int32_t kw = (int32_t)sl_pad_hint_draw(ctx, t, key, *x, y + 14);
+    gd_text(t, g_gd.hint_f, *x + kw + 8, y + 14, what, SL_UI_COLOR_TEXT_SECONDARY);
+    *x += kw + 8 + (int32_t)sl_text_width(g_gd.hint_f, what) + 22;
 }
 
 static void gd_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void *userdata) {
@@ -399,8 +399,8 @@ static void gd_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void *u
 
     // what the buttons do
     int32_t hx = (int32_t)L.x0;
-    gd_hint(ctx, &t, &hx, (int32_t)L.hint_y, "A", sl_tr("guide.choose"));
-    gd_hint(ctx, &t, &hx, (int32_t)L.hint_y, "B", sl_tr(L.front ? "guide.back" : "common.close"));
+    gd_hint(ctx, &t, &hx, (int32_t)L.hint_y, SL_PAD_HINT_CONFIRM, sl_tr("guide.choose"));
+    gd_hint(ctx, &t, &hx, (int32_t)L.hint_y, SL_PAD_HINT_BACK, sl_tr(L.front ? "guide.back" : "common.close"));
     sl_clip_clear(ctx);
 }
 

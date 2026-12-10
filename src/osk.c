@@ -1,5 +1,6 @@
 // The keyboard on the screen: see osk.h.
 #include "osk.h"
+#include "pad_hint.h"
 
 #include "app_host.h"
 #include "game_hub.h"
@@ -163,18 +164,18 @@ static void ok_layout(const sl_ctx_t *ctx, ok_layout_t *L) {
 // --- the hints' row: what the buttons do ------------------------------------
 
 typedef struct {
-    const char *btn;      // its letter ("=" the Menu button's lines)
+    sl_pad_hint_t btn;    // the key (pad_hint.h: the same symbols everywhere)
     const char *what;     // String.lang key
 } ok_hint_t;
 
 static const ok_hint_t k_hints[] = {
-    { "A", "osk.type" }, { "B", "osk.delete" }, { "X", "osk.space_hint" },
-    { "LT", "osk.shift" }, { "=", "osk.enter_hint" }, { "Y", "osk.hide" },
+    { SL_PAD_HINT_CONFIRM, "osk.type" }, { SL_PAD_HINT_BACK, "osk.delete" }, { SL_PAD_HINT_WEST, "osk.space_hint" },
+    { SL_PAD_HINT_L2, "osk.shift" }, { SL_PAD_HINT_MENU, "osk.enter_hint" }, { SL_PAD_HINT_NORTH, "osk.hide" },
 };
 #define OK_NHINTS (sizeof(k_hints) / sizeof(k_hints[0]))
 
-static uint32_t ok_hint_btn_w(const char *btn) {
-    return strlen(btn) > 1u ? 40u : OK_HINT_BTN;
+static uint32_t ok_hint_btn_w(sl_pad_hint_t btn) {
+    return sl_pad_hint_width(btn);
 }
 
 static uint32_t ok_hints_width(void) {
@@ -427,19 +428,8 @@ static void ok_draw_hints(sl_ctx_t *ctx, sl_target_t *t, const ok_layout_t *L) {
     uint32_t ph = OK_HINT_BTN + 16u;
     sl_ui_ctx_surface(ctx, SL_UI_SURF_RAISED, L->hint_x, L->hint_cy - ph / 2u, L->hint_w, ph, ph / 2u);
     int32_t x = (int32_t)L->hint_x + 18, cy = (int32_t)L->hint_cy;
-    const sl_ui_color_t *neon = sl_ui_runtime_color(SL_UI_COLOR_NEON);
     for (size_t i = 0u; i < OK_NHINTS; i++) {
-        uint32_t bw = ok_hint_btn_w(k_hints[i].btn);
-        sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT_FLAT, (uint32_t)x, (uint32_t)(cy - OK_HINT_BTN / 2), bw, OK_HINT_BTN,
-                          OK_HINT_BTN / 2u);
-        int32_t bcx = x + (int32_t)bw / 2;
-        if (k_hints[i].btn[0] == '=') {   // the Menu button: three short lines
-            for (int l = -1; l <= 1; l++)
-                sl_fill_rect(ctx, (uint32_t)(bcx - 6), (uint32_t)(cy + l * 4 - 1), 12u, 2u, neon->r, neon->g, neon->b);
-        } else {
-            ok_text(t, g_ok.btn_f, bcx, cy, k_hints[i].btn, neon->r, neon->g, neon->b);
-        }
-        x += (int32_t)bw + 10;
+        x += (int32_t)sl_pad_hint_draw(ctx, t, k_hints[i].btn, x, cy) + 10;
         const char *what = sl_tr(k_hints[i].what);
         int32_t tw = (int32_t)sl_text_width(g_ok.hint_f, what);
         ok_text(t, g_ok.hint_f, x + tw / 2, cy, what, OK_RGB(SL_UI_COLOR_TEXT_SECONDARY));

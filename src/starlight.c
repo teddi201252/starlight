@@ -363,6 +363,13 @@ int main(int argc, char **argv) {
         sl_app_host_tick(&ctx);
         sl_gamepad_tick();   // after the apps' lines: a "GAMEPAD 1" in them is known
         if (sl_gamepad_take_guide()) sl_guide_toggle(&ctx);   // the Guide button: its panel
+        {   // Settings, Controller: "open the Game Hub at the start", once
+            static uint8_t hub_started;
+            if (ctx.hub_at_start && !hub_started) {
+                hub_started = 1u;
+                sl_hub_set(&ctx, 1);
+            }
+        }
         sl_clipboard_tick(&ctx);
         sl_gesture_tick(&ctx);
 
