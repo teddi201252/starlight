@@ -58,6 +58,14 @@ void sl_gamepad_keyboard_used(void);
 // Space and Enter, the ring goes on its keys; LT (capitals) and Y (hide)
 // taken once a frame.
 void sl_gamepad_set_osk(int open);
+// The Game Hub shown (game_hub.c): no pointer from the sticks, the left one
+// moves the choice as the cross; LB and RB (-1, +1) taken once a frame; the
+// keyboard's arrows move the same choice (sl_gamepad_nav: 0 up .. 3 right).
+void sl_gamepad_set_hub(int shown);
+// The first controller there: its slot and battery (-1: not known); 0: none.
+int sl_gamepad_first(uint32_t *slot, int *battery);
+int sl_gamepad_take_lbrb(void);
+void sl_gamepad_nav(uint8_t dir);
 void sl_gamepad_take_osk(uint8_t *shift, uint8_t *hide);
 // The Guide button (Starlight's, never an app's): 1 once per press.
 int sl_gamepad_take_guide(void);

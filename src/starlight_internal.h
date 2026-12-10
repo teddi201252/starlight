@@ -143,6 +143,23 @@ const char *sl_windows_guide_title(size_t win);
 void sl_windows_guide_front(sl_ctx_t *ctx, size_t win);
 void sl_windows_guide_desktop(sl_ctx_t *ctx);
 const char *sl_windows_front_title(void);
+// The Game Hub (game_hub.c): the apps by name (not hidden), each one's
+// title, bundle, category, dock place, open window; its tile (kind 0 the
+// row, 1 the grid, 2 a cover's icon); opened (to full screen), closed; the
+// app in full screen sent down to the dock.
+size_t sl_hub_apps(size_t *idx, size_t cap);
+const char *sl_hub_app_title(size_t i);
+const char *sl_hub_app_bundle(size_t i);
+int sl_hub_app_category(size_t i);
+int sl_hub_app_in_dock(size_t i);
+uint32_t sl_hub_categories(void);
+const char *sl_hub_category_label(uint32_t c);
+int sl_hub_app_open(size_t i);
+void sl_hub_app_facts(size_t i, char *version, size_t vcap, int *system);
+void sl_hub_draw_app(sl_ctx_t *ctx, const sl_target_t *t, size_t i, int kind, int32_t x, int32_t y);
+int sl_hub_open_app(sl_ctx_t *ctx, size_t i);
+void sl_hub_close_app(sl_ctx_t *ctx, size_t i);
+void sl_hub_app_down(sl_ctx_t *ctx);
 // The app manager's search field, open all the way (osk.c); 0: not open.
 int sl_launcher_search_rect(sl_ctx_t *ctx, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
 uint8_t sl_launcher_handle_wheel(sl_ctx_t *ctx, int32_t wheel);

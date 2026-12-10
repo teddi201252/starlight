@@ -2,6 +2,7 @@
 #include "starlight_internal.h"   // sl_wake_at
 #include "gamepad.h"              // the controllers on the desktop
 #include "focus.h"                // their ring on Starlight's pieces
+#include "game_hub.h"             // the Game Hub: Y searches
 #include "window.h"
 #include <stdio.h>
 
@@ -460,7 +461,8 @@ int sl_input_poll(sl_ctx_t *ctx, sl_input_frame_t *out) {
             uint8_t want_manager = 0u;
             sl_gamepad_desk_ring(has_window, modal, focus_changed, ctx->pad_dirs, &nd, &want_manager);
             ctx->pad_ndirs = (uint8_t)nd;
-            if (want_manager) sl_launcher_key_toggle(ctx);
+            if (want_manager && sl_hub_shown(ctx)) sl_hub_search(ctx);   // Y in the Game Hub: its search
+            else if (want_manager) sl_launcher_key_toggle(ctx);
         }
         uint32_t kn = (uint32_t)n;
         int32_t wy = mev.wheel_y;

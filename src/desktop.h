@@ -20,6 +20,8 @@ void sl_desk_wake(const sl_ctx_t *ctx);
 void sl_desk_free(sl_ctx_t *ctx);
 // The local time as "hh:mm" (the timezone of settings.cfg).
 void sl_desk_local_hhmm(const sl_ctx_t *ctx, char *out, size_t cap);
+// The network in words (the address, or "asking", "offline"): 1 with an address.
+int sl_desk_net_text(char *out, size_t cap);
 
 // The widgets answer the mouse on the desktop (outside windows and dock):
 // hover lights them, a click is their shortcut, the volume follows a drag

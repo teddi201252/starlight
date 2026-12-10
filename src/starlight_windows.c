@@ -9,6 +9,7 @@
 #include "window.h"
 #include "capture.h"
 #include "focus.h"
+#include "game_hub.h"
 #include "peos/capability_parse.h"
 #include "peos/path_scope_parse.h"
 #include "peos/lang.h"
@@ -127,7 +128,10 @@ typedef struct {
     uint8_t tile_custom;            // a baked icon of its own (tiles are all blank)
     const slsk_entry_t *tiles[SL_DOCK_TILE_SETS];
     const slsk_entry_t *icons[SL_DOCK_TILE_SETS];   // its baked icon at each set's size
-    uint8_t *own_icon[2];           // its own icon scaled to 44 and 66 px, or NULL
+    // its own icon scaled to 44 and 66 px (dock, app manager) and 56, 72 and
+    // 112 (the Game Hub's tiles and covers), or NULL
+#define SL_OWN_ICONS 5
+    uint8_t *own_icon[SL_OWN_ICONS];
     char initial[8];                // else its initial, on the blank tile
 } sl_launcher_item_t;
 
@@ -823,8 +827,7 @@ static void sl_launcher_items_reset(void) {
         if (g_launcher_items[i].icon_image.data) {
             sl_image_free(&g_launcher_items[i].icon_image);
         }
-        free(g_launcher_items[i].own_icon[0]);
-        free(g_launcher_items[i].own_icon[1]);
+        for (int k = 0; k < SL_OWN_ICONS; k++) free(g_launcher_items[i].own_icon[k]);
     }
     if (g_launcher_items && g_launcher_cap > 0u) {
         peos_memset(g_launcher_items, 0,
@@ -1106,8 +1109,8 @@ static void sl_dock_resolve(const sl_ctx_t *ctx, sl_launcher_item_t *item) {
         if (!item->icon_image.data) item->icon_loaded = 0u;
         sl_launcher_try_load_icon(item);
         if (item->icon_loaded && item->icon_image.data) {
-            item->own_icon[0] = sl_dock_scale_icon(&item->icon_image, 44u);
-            item->own_icon[1] = sl_dock_scale_icon(&item->icon_image, 66u);
+            static const uint32_t sizes[SL_OWN_ICONS] = { 44u, 66u, 56u, 72u, 112u };
+            for (int k = 0; k < SL_OWN_ICONS; k++) item->own_icon[k] = sl_dock_scale_icon(&item->icon_image, sizes[k]);
             sl_image_free(&item->icon_image);   // the scaled copies are all that is drawn
         }
     }
@@ -2696,6 +2699,10 @@ static int sl_windows_open_launcher_item_try(sl_ctx_t *ctx, size_t launcher_inde
     sl_anim_start_open(&g_windows[g_window_count - 1u], g_windows[g_window_count - 1u].task,
                        (int32_t)g_windows[g_window_count - 1u].y);
     printf("starlight: window %s: opened\n", g_windows[g_window_count - 1u].title);
+    {
+        const sl_launcher_item_t *it = sl_launcher_item_for_task(g_windows[g_window_count - 1u].task);
+        sl_hub_window_opened(ctx, it ? it->bundle_path : NULL);   // from the Game Hub: full screen
+    }
     sl_dirty_add_snapshot(ctx, &prev_focus);
     {
         sl_window_rect_snapshot_t opened = sl_window_snapshot(&g_windows[g_window_count - 1u]);
@@ -2753,8 +2760,7 @@ static void sl_launcher_release_items(sl_launcher_item_t *items, size_t count) {
     if (!items) return;
     for (size_t i = 0u; i < count; i++) {
         if (items[i].icon_image.data) sl_image_free(&items[i].icon_image);
-        free(items[i].own_icon[0]);
-        free(items[i].own_icon[1]);
+        for (int k = 0; k < SL_OWN_ICONS; k++) free(items[i].own_icon[k]);
     }
     free(items);
 }
@@ -2792,15 +2798,15 @@ static int sl_launcher_reconcile_catalog(sl_ctx_t *ctx,
         if (old_index != (size_t)-1) {
             *item = g_launcher_items[old_index];
             g_launcher_items[old_index].icon_image.data = NULL;
-            g_launcher_items[old_index].own_icon[0] = NULL;   // moved with the item
-            g_launcher_items[old_index].own_icon[1] = NULL;
+            for (int k = 0; k < SL_OWN_ICONS; k++) g_launcher_items[old_index].own_icon[k] = NULL;   // moved with the item
             item->tiles_ready = 0u;                            // the title may have changed
             // Its own icon stays as it is, scaled, unless its file changed
             // (it was lost at every new app: Orfeus and Abisso showed their initial).
             if (strcmp(item->icon_path, entry->app.icon) != 0) {
-                free(item->own_icon[0]);
-                free(item->own_icon[1]);
-                item->own_icon[0] = item->own_icon[1] = NULL;
+                for (int k = 0; k < SL_OWN_ICONS; k++) {
+                    free(item->own_icon[k]);
+                    item->own_icon[k] = NULL;
+                }
                 if (item->icon_image.data) sl_image_free(&item->icon_image);
                 peos_memset(&item->icon_image, 0, sizeof(item->icon_image));
                 item->icon_loaded = 0u;
@@ -3723,6 +3729,13 @@ int sl_windows_set_fullscreen(sl_ctx_t *ctx, const app_instance_t *task, int on)
         if (win->minimized || i != g_focused_window) return 0;   // only the window in front
         for (size_t k = 0u; k < g_window_count; k++)   // one at a time
             if (k != i && g_windows[k].fullscreen) sl_window_fullscreen_leave(ctx, &g_windows[k], 1);
+        // Opening still (from the Game Hub, as it appears): the slide stops,
+        // or it would move the window down from the top of the screen.
+        int32_t anim = sl_anim_find_slot(win->task);
+        if (anim >= 0 && !g_window_anims[(size_t)anim].closing) {
+            sl_anim_clear_slot((size_t)anim);
+            win->anim_opacity = 255u;
+        }
         if (!win->fullscreen) {
             win->fs_x = win->x;
             win->fs_y = win->y;
@@ -4308,6 +4321,147 @@ void sl_windows_guide_desktop(sl_ctx_t *ctx) {
         if (g_windows[i].minimized || sl_window_is_closing(&g_windows[i])) continue;
         (void)sl_windows_title_button_act(ctx, i, SL_WIN_BTN_MIN);
     }
+}
+
+// --- The Game Hub (game_hub.c; docs/gamepad-desktop-plan.md, phase 5)
+
+size_t sl_hub_apps(size_t *idx, size_t cap) {
+    size_t n = 0u;
+    for (size_t i = 0u; i < g_launcher_count && n < cap; i++) {
+        if (g_launcher_items[i].hidden) continue;
+        // by name, as the app manager
+        size_t k = n++;
+        while (k > 0u && strcasecmp(g_launcher_items[idx[k - 1u]].title, g_launcher_items[i].title) > 0) {
+            idx[k] = idx[k - 1u];
+            k--;
+        }
+        idx[k] = i;
+    }
+    return n;
+}
+
+const char *sl_hub_app_title(size_t i) {
+    return i < g_launcher_count ? g_launcher_items[i].title : "";
+}
+
+const char *sl_hub_app_bundle(size_t i) {
+    return i < g_launcher_count ? g_launcher_items[i].bundle_path : "";
+}
+
+int sl_hub_app_category(size_t i) {
+    return i < g_launcher_count ? (int)g_launcher_items[i].category : 0;
+}
+
+int sl_hub_app_in_dock(size_t i) {
+    return i < g_launcher_count ? (int)g_launcher_items[i].in_dock : 0;
+}
+
+uint32_t sl_hub_categories(void) {
+    return SL_CAT_COUNT;
+}
+
+const char *sl_hub_category_label(uint32_t c) {
+    return c < SL_CAT_COUNT ? g_mgr_cat_labels(c) : "";
+}
+
+// The app's window, if it is open (not closing): its index, else -1.
+static size_t sl_hub_window_of(size_t i) {
+    if (i >= g_launcher_count) return (size_t)-1;
+    app_instance_t *inst = g_launcher_items[i].instance;
+    if (!inst) inst = sl_app_host_instance_peek_at(g_launcher_items[i].slot);
+    if (!inst) return (size_t)-1;
+    size_t w = sl_window_index_for_task(inst);
+    if (w == (size_t)-1 || sl_window_is_closing(&g_windows[w])) return (size_t)-1;
+    return w;
+}
+
+int sl_hub_app_open(size_t i) {
+    return sl_hub_window_of(i) != (size_t)-1;
+}
+
+// Its version and where it comes from, for its page.
+void sl_hub_app_facts(size_t i, char *version, size_t vcap, int *system) {
+    version[0] = '\0';
+    *system = 0;
+    if (i >= g_launcher_count) return;
+    const sl_launcher_item_t *item = &g_launcher_items[i];
+    *system = strncmp(item->bundle_path, "/system/apps/", 13) == 0;
+    sl_app_bundle_t app;
+    peos_memset(&app, 0, sizeof(app));
+    char manifest[320];
+    if (item->bundle_path[0] && sl_join_path(manifest, sizeof(manifest), item->bundle_path, SL_APP_MANIFEST) &&
+        (sl_load_app_bundle(manifest, item->bundle_path, &app) || sl_load_app_bundle(item->bundle_path, NULL, &app)))
+        snprintf(version, vcap, "%s", app.version);
+}
+
+// Its tile: kind 0 the row of apps (104, icon 56), 1 all the apps (132,
+// icon 72), 2 a cover's icon alone (112, the cover drawn by the caller).
+void sl_hub_draw_app(sl_ctx_t *ctx, const sl_target_t *t, size_t i, int kind, int32_t x, int32_t y) {
+    if (!ctx || i >= g_launcher_count) return;
+    sl_launcher_item_t *item = &g_launcher_items[i];
+    sl_dock_resolve(ctx, item);
+    static const uint32_t tile_px[3] = { 104u, 132u, 112u };
+    static const uint32_t icon_px[3] = { 56u, 72u, 112u };
+    static const char *icon_set[3] = { "icon56", "icon72", "icon112" };
+    int night = sl_ui_runtime_night();
+    uint32_t size = tile_px[kind];
+    if (kind < 2) {
+        const slsk_entry_t *tile = sl_skin_find(&ctx->skin, kind == 0 ? (night ? "hub-n-blank" : "hub-blank")
+                                                                     : (night ? "hub-big-n-blank" : "hub-big-blank"));
+        if (tile) sl_draw_skin(ctx, tile, x, y, size, size);
+    }
+    const char *key = sl_dock_skin_key(item->bundle_path);
+    if (key) {
+        char name[SLSK_NAME_MAX];
+        snprintf(name, sizeof(name), "%s-%s", icon_set[kind], key);
+        const slsk_entry_t *ic = sl_skin_find(&ctx->skin, name);
+        if (ic) {
+            sl_draw_skin(ctx, ic, x + ((int32_t)size - ic->width) / 2, y + ((int32_t)size - ic->height) / 2, ic->width,
+                         ic->height);
+            return;
+        }
+    }
+    uint8_t *own = item->own_icon[2 + kind];
+    if (own) {
+        uint32_t is = icon_px[kind];
+        slsk_entry_t fake;
+        peos_memset(&fake, 0, sizeof(fake));
+        fake.kind = SLSK_KIND_PREMUL;
+        fake.width = (uint16_t)is;
+        fake.height = (uint16_t)is;
+        sl_blit_sprite(t, &fake, own, x + (int32_t)(size - is) / 2, y + (int32_t)(size - is) / 2, is, is);
+        return;
+    }
+    const slsk_font_t *f = g_dock.initial_big;
+    uint32_t tw = sl_text_width(f, item->initial);
+    int32_t base = y + (int32_t)size / 2 + (f->ascent - f->descent) / 2;
+    sl_text_draw(t, f, x + ((int32_t)size - (int32_t)tw) / 2, base, item->initial, 0xEA, 0xF4, 0xFF);
+}
+
+// Opened from the Game Hub: an app already open comes to the front, else it
+// starts (its window goes to full screen as it opens: sl_hub_window_opened).
+int sl_hub_open_app(sl_ctx_t *ctx, size_t i) {
+    if (!ctx || i >= g_launcher_count) return 0;
+    size_t w = sl_hub_window_of(i);
+    if (w != (size_t)-1) {
+        sl_windows_guide_front(ctx, w);
+        (void)sl_windows_set_fullscreen(ctx, g_windows[g_focused_window].task, 1);
+        return 1;
+    }
+    return sl_launcher_open_bundle(ctx, g_launcher_items[i].bundle_path);
+}
+
+void sl_hub_close_app(sl_ctx_t *ctx, size_t i) {
+    size_t w = sl_hub_window_of(i);
+    if (ctx && w != (size_t)-1) (void)sl_windows_title_button_act(ctx, w, SL_WIN_BTN_CLOSE);
+}
+
+// The app in front in full screen, sent down to the dock: the Game Hub shows.
+void sl_hub_app_down(sl_ctx_t *ctx) {
+    sl_window_t *fs = sl_windows_fullscreen(ctx);
+    if (!fs) return;
+    for (size_t i = 0u; i < g_window_count; i++)
+        if (&g_windows[i] == fs) (void)sl_windows_title_button_act(ctx, i, SL_WIN_BTN_MIN);
 }
 
 // A window in front, not minimized: its title (NULL: none).

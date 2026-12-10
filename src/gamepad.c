@@ -39,6 +39,13 @@ static uint8_t g_osk;
 static uint8_t g_osk_shift, g_osk_hide;
 static uint8_t g_lt_down[PEOS_GAMEPAD_MAX];
 static uint8_t g_pad_last;   // the last command came from a controller (not the mouse, not the keys)
+// The Game Hub shown (game_hub.c; phase 5): no pointer, the left stick moves
+// the choice as the cross does; LB and RB change its category.
+static uint8_t g_hub;
+static int8_t g_hub_stick = -1;   // the direction the left stick is held in, -1
+static int8_t g_lbrb;
+#define SL_PAD_HUB_ON 20000
+#define SL_PAD_HUB_OFF 12000
 
 // --- The desktop (docs/gamepad-desktop-plan.md, phase 1) --------------------
 // When no app in front listens, the controllers are a mouse and some keys:
@@ -117,7 +124,7 @@ void sl_gamepad_wake(void) {
     if (g_fd >= 0) sl_wake_fd(g_fd);
     // The desktop's part: keys not taken yet, or a stick that moves the pointer.
     if (g_keyq_n || g_log_pos || g_btnq_n || g_navq_n || g_toggle_ring || g_want_manager || g_guide_pressed ||
-        g_osk_shift || g_osk_hide)
+        g_osk_shift || g_osk_hide || g_lbrb)
         sl_wake_at(peos_time_ns());
     else if (g_nav_held >= 0 && g_ring && !g_target) sl_wake_at(g_nav_next_ns);
     else if (g_moving && !g_target) sl_wake_at(peos_time_ns() + 16000000ull);
@@ -313,7 +320,30 @@ static void sl_pad_desk_state(uint32_t slot, const peos_gamepad_state_t *st) {
     sl_pad_desk_integrate(now);   // the old speeds up to now, the new ones from here
     for (uint32_t ax = 0u; ax < 4u; ax++) d->sticks[ax] = st->sticks[ax];
     g_moving = sl_pad_any_moving();
-    uint8_t left = sl_pad_left_moving();
+    uint8_t left = g_hub ? 0u : sl_pad_left_moving();
+    if (g_hub) {   // the left stick: a press of the cross in its direction, repeated while held
+        int32_t lx = st->sticks[PEOS_GAMEPAD_AXIS_LX], ly = st->sticks[PEOS_GAMEPAD_AXIS_LY];
+        int32_t ax = lx < 0 ? -lx : lx, ay = ly < 0 ? -ly : ly;
+        int32_t mag = ax > ay ? ax : ay;
+        int8_t dir = g_hub_stick;
+        if (mag > SL_PAD_HUB_ON) dir = (int8_t)(ax > ay ? (lx > 0 ? 3 : 2) : (ly > 0 ? 1 : 0));
+        else if (mag < SL_PAD_HUB_OFF) dir = -1;
+        if (dir != g_hub_stick) {
+            if (g_nav_held == g_hub_stick) g_nav_held = -1;
+            g_hub_stick = dir;
+            if (dir >= 0) {
+                if (!g_keys_mode) {
+                    sl_pad_set_mode(1u);
+                    g_mode_known = 0u;
+                }
+                if (g_navq_n < sizeof(g_navq)) g_navq[g_navq_n++] = (uint8_t)dir;
+                g_nav_held = dir;
+                g_nav_next_ns = now + SL_PAD_NAV_DELAY_NS;
+                g_busy = 1u;
+                g_pad_last = 1u;
+            }
+        }
+    }
     if (left) {
         sl_pad_set_mode(0u);
         g_was_moving = 1u;
@@ -394,7 +424,8 @@ static void sl_pad_desk_state(uint32_t slot, const peos_gamepad_state_t *st) {
     }
     if (down & PEOS_GAMEPAD_BTN_B) sl_pad_key(PEOS_KEY_ESC, 1u);
     if (up & PEOS_GAMEPAD_BTN_B) sl_pad_key(PEOS_KEY_ESC, 0u);
-    if (down & (PEOS_GAMEPAD_BTN_LB | PEOS_GAMEPAD_BTN_RB)) g_toggle_ring = 1u;
+    if (g_hub && (down & (PEOS_GAMEPAD_BTN_LB | PEOS_GAMEPAD_BTN_RB))) g_lbrb = (down & PEOS_GAMEPAD_BTN_RB) ? 1 : -1;
+    else if (down & (PEOS_GAMEPAD_BTN_LB | PEOS_GAMEPAD_BTN_RB)) g_toggle_ring = 1u;
     if (down & PEOS_GAMEPAD_BTN_Y) g_want_manager = 1u;
     if (down & PEOS_GAMEPAD_BTN_A) printf("starlight: pad: A (%s)\n", d->a_click ? "click" : "Enter");
     uint8_t last = g_btnq_n ? g_btnq[g_btnq_n - 1u] : g_btn_frame;
@@ -521,6 +552,17 @@ int sl_gamepad_describe(char *out, size_t cap, const char *fmt_battery, const ch
     return 0;
 }
 
+int sl_gamepad_first(uint32_t *slot, int *battery) {
+    for (uint32_t i = 0u; i < PEOS_GAMEPAD_MAX; i++) {
+        if (!g_slots[i].present) continue;
+        const peos_gamepad_info_t *in = &g_slots[i].info;
+        *slot = i;
+        *battery = ((in->flags & PEOS_GAMEPAD_HAS_BATTERY) && in->battery <= 100u) ? (int)in->battery : -1;
+        return 1;
+    }
+    return 0;
+}
+
 int sl_gamepad_ring(void) {
     return g_keys_mode && g_ring;
 }
@@ -538,8 +580,10 @@ void sl_gamepad_desk_take(peos_input_event_t *keys, uint32_t cap, uint32_t *n, i
     g_acc_x -= px << 16;
     g_acc_y -= py << 16;
     g_acc_wy -= wy << 16;
-    *dx += (int32_t)px;
-    *dy += (int32_t)py;
+    if (!g_hub) {   // in the Game Hub the sticks move no pointer
+        *dx += (int32_t)px;
+        *dy += (int32_t)py;
+    }
     *wheel_y += (int32_t)wy;
     if (g_btnq_n) {
         g_btn_frame = g_btnq[0];
@@ -566,6 +610,32 @@ void sl_gamepad_keyboard_used(void) {
 
 int sl_gamepad_last_used(void) {
     return g_pad_last;
+}
+
+void sl_gamepad_set_hub(int shown) {
+    if ((uint8_t)(shown ? 1u : 0u) == g_hub) return;
+    g_hub = shown ? 1u : 0u;
+    g_hub_stick = -1;
+    g_lbrb = 0;
+    if (shown) {   // its tiles: the ring, no pointer
+        sl_pad_set_mode(1u);
+        g_mode_known = 0u;
+    }
+}
+
+int sl_gamepad_take_lbrb(void) {
+    int v = g_lbrb;
+    g_lbrb = 0;
+    return v;
+}
+
+void sl_gamepad_nav(uint8_t dir) {
+    if (!g_keys_mode) {
+        sl_pad_set_mode(1u);
+        g_mode_known = 0u;
+    }
+    if (g_navq_n < sizeof(g_navq)) g_navq[g_navq_n++] = dir;
+    sl_wake_at(peos_time_ns());
 }
 
 void sl_gamepad_set_osk(int open) {

@@ -4,6 +4,7 @@
 #include "starlight_internal.h"
 #include "guide.h"
 #include "osk.h"
+#include "game_hub.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +26,7 @@ static size_t g_saved_cap;
 
 static const char *const k_src_names[] = {
     "?", "dock", "fin", "app manager", "category", "menu", "bar", "system menu", "dialog", "desktop", "window",
-    "guide", "keyboard", "app search",
+    "guide", "keyboard", "app search", "hub",
 };
 
 static int sl_focus_collect(sl_ctx_t *ctx, sl_focus_list_t *l) {
@@ -35,6 +36,8 @@ static int sl_focus_collect(sl_ctx_t *ctx, sl_focus_list_t *l) {
     if (sl_osk_focus_items(ctx, l)) return 1;       // the keyboard on the screen, alone
     l->n = 0u;
     if (sl_sysmenu_focus_items(ctx, l)) return 1;   // its dialog or its menu, alone
+    l->n = 0u;
+    if (sl_hub_focus_items(ctx, l)) return 1;       // the Game Hub, alone
     l->n = 0u;
     if (sl_launcher_focus_items(ctx, l)) return 1;   // a menu or the app manager, alone
     if (sl_notify_focus_items(ctx, l)) return 1;     // the centre open
@@ -157,6 +160,12 @@ void sl_focus_off(sl_ctx_t *ctx) {
     g_shown = 0u;   // the next frame's start puts back what it covered
 }
 
+static uint32_t g_prefer;   // the piece the ring goes back to, when it is there
+
+void sl_focus_prefer(uint32_t id) {
+    g_prefer = id;
+}
+
 uint32_t sl_focus_current(void) {
     return g_shown ? g_cur.id : 0u;
 }
@@ -174,7 +183,13 @@ int sl_focus_input(sl_ctx_t *ctx, const uint8_t *dirs, uint32_t ndirs, int32_t *
         return 0;
     }
     int at = -1;
-    if (g_shown) {
+    if (g_prefer) {
+        for (uint32_t i = 0u; i < l.n && at < 0; i++)
+            if (l.item[i].id == g_prefer) at = (int)i;
+        g_prefer = 0u;
+    }
+    if (at >= 0) {
+    } else if (g_shown) {
         for (uint32_t i = 0u; i < l.n && at < 0; i++) {
             if (l.item[i].id == g_cur.id) at = (int)i;
         }

@@ -2,6 +2,7 @@
 #include "osk.h"
 
 #include "app_host.h"
+#include "game_hub.h"
 #include "gamepad.h"
 #include "i18n.h"
 #include "keyboard_layout.h"
@@ -28,7 +29,7 @@
 #define OK_COLS 12u
 
 enum { K_CHAR = 0, K_SHIFT, K_BACK, K_PAGE, K_SPACE, K_ENTER };
-enum { T_NONE = 0, T_APP, T_SEARCH };
+enum { T_NONE = 0, T_APP, T_SEARCH, T_HUB };
 
 typedef struct {
     uint16_t code;     // the key code (K_CHAR)
@@ -58,6 +59,7 @@ static struct {
     uint32_t ring_seen;                  // the key with the ring when it was last drawn
     const void *win, *seen_win;
     uint32_t fid, seen_fid;
+    uint8_t seen_hub;                    // the Game Hub's search was typing in
     const slsk_font_t *key_f, *small_f, *hint_f, *btn_f;
     const slsk_entry_t *shift_g, *shift_on_g, *back_g;
 } g_ok = { .hover = -1 };
@@ -210,7 +212,8 @@ static void ok_set_open(sl_ctx_t *ctx, int open, uint8_t target) {
     g_ok.recheck = 0u;
     sl_gamepad_set_osk(open);
     ok_dirty(ctx);
-    printf("starlight: osk: %s\n", open ? (target == T_SEARCH ? "open (app search)" : "open (app field)") : "closed");
+    printf("starlight: osk: %s\n", !open ? "closed" : target == T_SEARCH ? "open (app search)"
+                                     : target == T_HUB    ? "open (game hub search)" : "open (app field)");
 }
 
 int sl_osk_open(void) {
@@ -286,12 +289,16 @@ void sl_osk_input(sl_ctx_t *ctx, sl_input_frame_t *in) {
     int search = sl_launcher_search_rect(ctx, &sx, &sy, &sw, &sh);
     if (search) fid = 0u;   // the app manager over the app: its search has the keys
     int pad = sl_gamepad_last_used();
+    int hub = sl_hub_typing();
 
     if (g_ok.open) {
-        int lost = g_ok.target == T_APP ? (!fid || fw != g_ok.win || fid != g_ok.fid) : !search;
+        int lost = g_ok.target == T_APP ? (!fid || fw != g_ok.win || fid != g_ok.fid)
+                 : g_ok.target == T_HUB ? !hub : !search;
         if (lost || hide) ok_set_open(ctx, 0, T_NONE);
     } else if (pad) {
-        if (fid && (fw != g_ok.seen_win || fid != g_ok.seen_fid || g_ok.recheck)) {
+        if (hub && !g_ok.seen_hub) {
+            ok_set_open(ctx, 1, T_HUB);
+        } else if (fid && (fw != g_ok.seen_win || fid != g_ok.seen_fid || g_ok.recheck)) {
             ok_set_open(ctx, 1, T_APP);
             g_ok.win = fw;
             g_ok.fid = fid;
@@ -303,6 +310,7 @@ void sl_osk_input(sl_ctx_t *ctx, sl_input_frame_t *in) {
         }
     }
     if (g_ok.recheck && !g_ok.open) g_ok.recheck--;
+    g_ok.seen_hub = (uint8_t)hub;
     g_ok.seen_win = fw;
     g_ok.seen_fid = fid;
     if (!g_ok.open) return;

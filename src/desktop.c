@@ -1016,6 +1016,16 @@ static void sl_desk_now(const sl_ctx_t *ctx, struct tm *out) {
     *out = *gmtime(&local);   // already local: only the fields
 }
 
+int sl_desk_net_text(char *out, size_t cap) {
+    uint8_t addr[4] = { 0, 0, 0, 0 }, has_ip = 0u;
+    int32_t volume = -1;
+    uint32_t version = 0u;
+    (void)sl_desk_feed(addr, &has_ip, &volume, &version);
+    if (has_ip) snprintf(out, cap, "%u.%u.%u.%u", addr[0], addr[1], addr[2], addr[3]);
+    else snprintf(out, cap, "%s", sl_tr(g_feed.asking ? "desk.asking" : "desk.offline"));
+    return has_ip;
+}
+
 void sl_desk_local_hhmm(const sl_ctx_t *ctx, char *out, size_t cap) {
     struct tm now;
     sl_desk_now(ctx, &now);

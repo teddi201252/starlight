@@ -20,6 +20,7 @@
 #include "gesture.h"
 #include "guide.h"
 #include "osk.h"
+#include "game_hub.h"
 #include "peos/thread.h"
 
 #include <stdio.h>
@@ -1326,6 +1327,7 @@ void sl_cursor_update(sl_ctx_t *ctx) {
     if (k < 0) k = sl_guide_cursor(ctx, x, y);
     if (k < 0) k = sl_osk_cursor(ctx, x, y);
     if (k < 0) k = sl_sysmenu_cursor(ctx, x, y);
+    if (k < 0) k = sl_hub_cursor(ctx, x, y);
     if (k < 0) k = sl_music_cursor(ctx, x, y);
     if (k < 0) k = sl_notify_cursor(ctx, x, y);
     if (k < 0) k = sl_launcher_cursor(ctx, x, y);
@@ -1355,6 +1357,8 @@ int sl_handle_input(sl_ctx_t *ctx) {
     // The keyboard on the screen (osk.c): opened or closed; its keys clicked
     // become the keyboard's events here.
     sl_osk_input(ctx, &input);
+    // The Game Hub shown (game_hub.c): everything is its own.
+    if (sl_hub_input(ctx, &input)) return input.quit_requested ? 1 : 0;
     int gesture = sl_gesture_input(ctx, &input);
     if (gesture == 1) {
         input.mouse_moved = 0u;

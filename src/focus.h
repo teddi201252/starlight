@@ -44,6 +44,7 @@ enum {
     SL_FOCUS_SRC_GUIDE,
     SL_FOCUS_SRC_OSK,
     SL_FOCUS_SRC_MGR_SEARCH,
+    SL_FOCUS_SRC_HUB,
 };
 
 #define SL_FOCUS_MAX 160u
@@ -83,6 +84,9 @@ void sl_focus_off(sl_ctx_t *ctx);
 int sl_focus_shown(void);
 // The piece with the ring (its SL_FOCUS_ID), 0 when the ring is not shown.
 uint32_t sl_focus_current(void);
+// The next time the ring is placed, on this piece if it is there (the Game
+// Hub shown again: on the app it opened).
+void sl_focus_prefer(uint32_t id);
 // Something only Starlight's pieces may take is open (a menu, the app manager...).
 int sl_focus_modal(sl_ctx_t *ctx);
 // At a frame's start: what the ring covered put back (as the software

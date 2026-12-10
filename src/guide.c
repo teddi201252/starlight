@@ -2,6 +2,7 @@
 #include "guide.h"
 
 #include "desktop.h"
+#include "game_hub.h"
 #include "gamepad.h"
 #include "i18n.h"
 #include "sysmenu.h"
@@ -24,15 +25,16 @@
 #define GD_LABEL_H 16u
 
 // The pieces (their focus.h index under SL_FOCUS_SRC_GUIDE)
-enum { GD_CLOSE = 0, GD_DESKTOP = 1, GD_VOL = 2, GD_OFF = 3, GD_RESTART = 4, GD_APP0 = 8 };
+enum { GD_CLOSE = 0, GD_DESKTOP = 1, GD_VOL = 2, GD_OFF = 3, GD_RESTART = 4, GD_HUB = 5, GD_APP0 = 8 };
 
 typedef struct {
     uint32_t px, py, pw, ph;
     uint32_t x0, iw;                 // the inside
     uint32_t head_y;
     uint32_t nrows;
-    uint8_t row_id[2];
-    uint32_t row_y[2];
+    uint8_t row_id[3];
+    uint32_t row_y[3];
+    uint8_t hub_on, hub_shown;
     size_t apps[GD_APPS_MAX];
     uint32_t napps, apps_label_y, apps_y;
     uint32_t vol_label_y, vol_y;     // the bar's row (GD_ROW / 2 high)
@@ -45,7 +47,7 @@ static struct {
     uint8_t open;
     int hover;                       // the piece under the pointer, -1
     const slsk_font_t *row_f, *small_f, *title_f, *mono_f, *hint_f;
-    const slsk_entry_t *logo, *close_g, *min_g, *vol_g;
+    const slsk_entry_t *logo, *close_g, *min_g, *vol_g, *hub_g;
 } g_gd = { .hover = -1 };
 
 static int gd_fonts(sl_ctx_t *ctx) {
@@ -67,6 +69,7 @@ static int gd_fonts(sl_ctx_t *ctx) {
     g_gd.close_g = sl_skin_find(&ctx->skin, "win-close");
     g_gd.min_g = sl_skin_find(&ctx->skin, "win-min");
     g_gd.vol_g = sl_skin_find(&ctx->skin, "bar-volume");
+    g_gd.hub_g = sl_skin_find(&ctx->skin, "hub-pad");
     return 1;
 }
 
@@ -86,12 +89,21 @@ static void gd_layout(const sl_ctx_t *ctx, gd_layout_t *L) {
     uint32_t y = L->py + GD_PY;
     L->head_y = y;
     y += 30u + 18u;
+    // the Game Hub first: into it from the desktop, back to it over an app opened from it
+    L->hub_on = (uint8_t)sl_hub_on();
+    L->hub_shown = (uint8_t)sl_hub_shown((sl_ctx_t *)ctx);
+    if (L->hub_shown) L->front = NULL;   // the windows are under it
+    if (!L->hub_shown) {
+        L->row_id[L->nrows] = GD_HUB;
+        L->row_y[L->nrows++] = y;
+        y += GD_ROW + GD_ROW_GAP;
+    }
     if (L->front) {
         L->row_id[L->nrows] = GD_CLOSE;
         L->row_y[L->nrows++] = y;
         y += GD_ROW + GD_ROW_GAP;
     }
-    if (n) {
+    if (n || L->hub_on) {
         L->row_id[L->nrows] = GD_DESKTOP;
         L->row_y[L->nrows++] = y;
         y += GD_ROW + GD_ROW_GAP;
@@ -114,7 +126,7 @@ static void gd_layout(const sl_ctx_t *ctx, gd_layout_t *L) {
 
 // The pieces with their rectangles (also the ring's).
 static int gd_piece_rect(const gd_layout_t *L, int id, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
-    if (id == GD_CLOSE || id == GD_DESKTOP) {
+    if (id == GD_CLOSE || id == GD_DESKTOP || id == GD_HUB) {
         for (uint32_t i = 0u; i < L->nrows; i++) {
             if (L->row_id[i] != id) continue;
             *x = L->x0;
@@ -151,7 +163,7 @@ static int gd_piece_rect(const gd_layout_t *L, int id, uint32_t *x, uint32_t *y,
 }
 
 static int gd_piece_at(const gd_layout_t *L, uint32_t px, uint32_t py) {
-    static const int fixed[] = { GD_CLOSE, GD_DESKTOP, GD_VOL, GD_OFF, GD_RESTART };
+    static const int fixed[] = { GD_HUB, GD_CLOSE, GD_DESKTOP, GD_VOL, GD_OFF, GD_RESTART };
     for (size_t i = 0u; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
         uint32_t x, y, w, h;
         if (gd_piece_rect(L, fixed[i], &x, &y, &w, &h) && px >= x && px < x + w && py >= y && py < y + h) return fixed[i];
@@ -210,6 +222,10 @@ int sl_guide_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     if (id < 0) return 1;
     gd_set_open(ctx, 0);
     if (id == GD_CLOSE) sl_windows_key_close(ctx);
+    else if (id == GD_HUB) {
+        sl_hub_set(ctx, 1);
+        sl_hub_app_down(ctx);   // the app in full screen goes down: the Hub shows
+    } else if (id == GD_DESKTOP && L.hub_on) sl_hub_set(ctx, 0);
     else if (id == GD_DESKTOP) sl_windows_guide_desktop(ctx);
     else if (id == GD_OFF || id == GD_RESTART) sl_sysmenu_ask_power(ctx, id == GD_RESTART);
     else if (id >= GD_APP0) sl_windows_guide_front(ctx, L.apps[id - GD_APP0]);
@@ -238,8 +254,8 @@ int sl_guide_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
     if (!ctx || !l || !g_gd.open) return 0;
     gd_layout_t L;
     gd_layout(ctx, &L);
-    static const int order[] = { GD_CLOSE, GD_DESKTOP };
-    for (size_t i = 0u; i < 2u; i++) {
+    static const int order[] = { GD_HUB, GD_CLOSE, GD_DESKTOP };
+    for (size_t i = 0u; i < 3u; i++) {
         uint32_t x, y, w, h;
         if (gd_piece_rect(&L, order[i], &x, &y, &w, &h))
             sl_focus_add(l, (int32_t)x, (int32_t)y, w, h, GD_ROW / 2u, 2u, SL_FOCUS_ID(SL_FOCUS_SRC_GUIDE, (uint32_t)order[i]));
@@ -325,9 +341,11 @@ static void gd_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void *u
         if (g_gd.hover == id) sl_ui_ctx_surface(ctx, SL_UI_SURF_RAISED_HI, L.x0, ry, L.iw, GD_ROW, GD_ROW / 2u);
         char label[96];
         if (id == GD_CLOSE) snprintf(label, sizeof(label), sl_tr("guide.close"), L.front);
+        else if (id == GD_HUB) snprintf(label, sizeof(label), "%s", sl_tr(L.hub_on ? "guide.hub_back" : "guide.hub"));
         else snprintf(label, sizeof(label), "%s", sl_tr("guide.desktop"));
         int32_t rc = (int32_t)(ry + GD_ROW / 2u);
-        gd_mask(ctx, &t, id == GD_CLOSE ? g_gd.close_g : g_gd.min_g, (int32_t)L.x0 + 22, rc, SL_UI_COLOR_TEXT_PRIMARY);
+        if (id == GD_HUB) gd_mask(ctx, &t, g_gd.hub_g, (int32_t)L.x0 + 16, rc, SL_UI_COLOR_TEXT_PRIMARY);
+        else gd_mask(ctx, &t, id == GD_CLOSE ? g_gd.close_g : g_gd.min_g, (int32_t)L.x0 + 22, rc, SL_UI_COLOR_TEXT_PRIMARY);
         gd_text(&t, g_gd.row_f, (int32_t)L.x0 + 52, rc, label, SL_UI_COLOR_TEXT_PRIMARY);
     }
 

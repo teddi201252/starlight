@@ -255,6 +255,10 @@ void sl_sysmenu_show_about(sl_ctx_t *ctx) {
     if (ctx) sm_set_dialog(ctx, SM_ABOUT);
 }
 
+int sl_sysmenu_busy(void) {
+    return g_sm.open || g_sm.dialog != SM_NONE;
+}
+
 void sl_sysmenu_ask_power(sl_ctx_t *ctx, int reboot) {
     if (!ctx) return;
     sm_set_dialog(ctx, reboot ? SM_ASK_REBOOT : SM_ASK_OFF);
