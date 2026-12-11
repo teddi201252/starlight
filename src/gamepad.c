@@ -39,7 +39,7 @@ static uint8_t g_osk;
 static uint8_t g_osk_shift, g_osk_hide;
 static uint8_t g_lt_down[PEOS_GAMEPAD_MAX];
 static uint8_t g_pad_last;   // the last command came from a controller (not the mouse, not the keys)
-// The Game Hub shown (game_hub.c; phase 5): no pointer, the left stick moves
+// Artemis shown (artemis.c; phase 5): no pointer, the left stick moves
 // the choice as the cross does; LB and RB change its category.
 static uint8_t g_hub;
 // Settings, Controller, "swap" (settings.cfg pad_swap_ab=1; docs/gamepad-
@@ -590,7 +590,7 @@ void sl_gamepad_desk_take(peos_input_event_t *keys, uint32_t cap, uint32_t *n, i
     g_acc_x -= px << 16;
     g_acc_y -= py << 16;
     g_acc_wy -= wy << 16;
-    if (!g_hub) {   // in the Game Hub the sticks move no pointer
+    if (!g_hub) {   // in Artemis the sticks move no pointer
         *dx += (int32_t)px;
         *dy += (int32_t)py;
     }

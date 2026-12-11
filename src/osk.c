@@ -3,7 +3,7 @@
 #include "pad_hint.h"
 
 #include "app_host.h"
-#include "game_hub.h"
+#include "artemis.h"
 #include "gamepad.h"
 #include "i18n.h"
 #include "keyboard_layout.h"
@@ -60,7 +60,7 @@ static struct {
     uint32_t ring_seen;                  // the key with the ring when it was last drawn
     const void *win, *seen_win;
     uint32_t fid, seen_fid;
-    uint8_t seen_hub;                    // the Game Hub's search was typing in
+    uint8_t seen_hub;                    // Artemis's search was typing in
     const slsk_font_t *key_f, *small_f, *hint_f, *btn_f;
     const slsk_entry_t *shift_g, *shift_on_g, *back_g;
 } g_ok = { .hover = -1 };
@@ -214,7 +214,7 @@ static void ok_set_open(sl_ctx_t *ctx, int open, uint8_t target) {
     sl_gamepad_set_osk(open);
     ok_dirty(ctx);
     printf("starlight: osk: %s\n", !open ? "closed" : target == T_SEARCH ? "open (app search)"
-                                     : target == T_HUB    ? "open (game hub search)" : "open (app field)");
+                                     : target == T_HUB    ? "open (artemis search)" : "open (app field)");
 }
 
 int sl_osk_open(void) {

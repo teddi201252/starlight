@@ -20,7 +20,7 @@
 #include "gesture.h"
 #include "guide.h"
 #include "osk.h"
-#include "game_hub.h"
+#include "artemis.h"
 #include "peos/thread.h"
 
 #include <stdio.h>
@@ -889,7 +889,7 @@ static void sl_load_starlight_config(sl_ctx_t *ctx) {
                 } else if (strcmp(key, "pad_swap_ab") == 0) {   // Settings, Controller (gamepad.h)
                     uint32_t n = 0;
                     if (sl_parse_u32(val, &n)) sl_gamepad_set_swap(n ? 1 : 0);
-                } else if (strcmp(key, "hub_at_start") == 0) {  // ... the Game Hub at the start
+                } else if (strcmp(key, "hub_at_start") == 0) {  // ... Artemis at the start
                     uint32_t n = 0;
                     if (sl_parse_u32(val, &n)) ctx->hub_at_start = n ? 1u : 0u;
                 } else if (strcmp(key, "clipboard_feedback_visual") == 0) {
@@ -1365,7 +1365,7 @@ int sl_handle_input(sl_ctx_t *ctx) {
     // The keyboard on the screen (osk.c): opened or closed; its keys clicked
     // become the keyboard's events here.
     sl_osk_input(ctx, &input);
-    // The Game Hub shown (game_hub.c): everything is its own.
+    // Artemis shown (artemis.c): everything is its own.
     if (sl_hub_input(ctx, &input)) return input.quit_requested ? 1 : 0;
     int gesture = sl_gesture_input(ctx, &input);
     if (gesture == 1) {

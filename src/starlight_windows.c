@@ -9,7 +9,7 @@
 #include "window.h"
 #include "capture.h"
 #include "focus.h"
-#include "game_hub.h"
+#include "artemis.h"
 #include "peos/capability_parse.h"
 #include "peos/path_scope_parse.h"
 #include "peos/lang.h"
@@ -91,7 +91,7 @@ typedef struct {
     uint8_t no_gestures;
     char version[24];               // app.ini version= and author=: the app's card
     char author[96];
-    char cover[160];                // cover=: its cover in the Game Hub (3:4), like icon=
+    char cover[160];                // cover=: its cover in Artemis (3:4), like icon=
 } sl_app_bundle_t;
 
 // The app manager's filters (tavola App manager aperto): every app, or one
@@ -130,12 +130,12 @@ typedef struct {
     const slsk_entry_t *tiles[SL_DOCK_TILE_SETS];
     const slsk_entry_t *icons[SL_DOCK_TILE_SETS];   // its baked icon at each set's size
     // its own icon scaled to 44 and 66 px (dock, app manager) and 56, 72 and
-    // 112 (the Game Hub's tiles and covers), or NULL
+    // 112 (Artemis's tiles and covers), or NULL
 #define SL_OWN_ICONS 5
     uint8_t *own_icon[SL_OWN_ICONS];
     char initial[8];                // else its initial, on the blank tile
-    // Its cover (app.ini cover=, the Game Hub): the picture read once, and
-    // scaled with its corners rounded at the sizes the Hub draws it.
+    // Its cover (app.ini cover=, Artemis): the picture read once, and
+    // scaled with its corners rounded at the sizes Artemis draws it.
     char cover_path[160];
     sl_image_t cover_src;
     uint8_t cover_failed;
@@ -2733,7 +2733,7 @@ static int sl_windows_open_launcher_item_try(sl_ctx_t *ctx, size_t launcher_inde
     printf("starlight: window %s: opened\n", g_windows[g_window_count - 1u].title);
     {
         const sl_launcher_item_t *it = sl_launcher_item_for_task(g_windows[g_window_count - 1u].task);
-        sl_hub_window_opened(ctx, it ? it->bundle_path : NULL);   // from the Game Hub: full screen
+        sl_hub_window_opened(ctx, it ? it->bundle_path : NULL);   // from Artemis: full screen
     }
     sl_dirty_add_snapshot(ctx, &prev_focus);
     {
@@ -3766,7 +3766,7 @@ int sl_windows_set_fullscreen(sl_ctx_t *ctx, const app_instance_t *task, int on)
         if (win->minimized || i != g_focused_window) return 0;   // only the window in front
         for (size_t k = 0u; k < g_window_count; k++)   // one at a time
             if (k != i && g_windows[k].fullscreen) sl_window_fullscreen_leave(ctx, &g_windows[k], 1);
-        // Opening still (from the Game Hub, as it appears): the slide stops,
+        // Opening still (from Artemis, as it appears): the slide stops,
         // or it would move the window down from the top of the screen.
         int32_t anim = sl_anim_find_slot(win->task);
         if (anim >= 0 && !g_window_anims[(size_t)anim].closing) {
@@ -4375,7 +4375,7 @@ void sl_windows_guide_desktop(sl_ctx_t *ctx) {
     }
 }
 
-// --- The Game Hub (game_hub.c; docs/gamepad-desktop-plan.md, phase 5)
+// --- Artemis (artemis.c; docs/gamepad-desktop-plan.md, phase 5)
 
 size_t sl_hub_apps(size_t *idx, size_t cap) {
     size_t n = 0u;
@@ -4545,10 +4545,10 @@ int sl_hub_draw_cover(sl_ctx_t *ctx, const sl_target_t *t, size_t i, int32_t x, 
     if (slot < 0) {
         if (!item->cover_src.data && !sl_decode_image_file(item->cover_path, &item->cover_src)) {
             item->cover_failed = 1u;
-            printf("starlight: game hub: no cover at %s\n", item->cover_path);
+            printf("starlight: artemis: no cover at %s\n", item->cover_path);
             return 0;
         }
-        slot = 0;   // the oldest size gives way (the Hub draws two or three at once)
+        slot = 0;   // the oldest size gives way (Artemis draws two or three at once)
         free(item->cover[SL_COVER_SIZES - 1].px);
         for (int k = SL_COVER_SIZES - 1; k > 0; k--) item->cover[k] = item->cover[k - 1];
         item->cover[0].px = sl_cover_scale(&item->cover_src, w, h, r);
@@ -4566,7 +4566,7 @@ int sl_hub_draw_cover(sl_ctx_t *ctx, const sl_target_t *t, size_t i, int32_t x, 
     return 1;
 }
 
-// Opened from the Game Hub: an app already open comes to the front, else it
+// Opened from Artemis: an app already open comes to the front, else it
 // starts (its window goes to full screen as it opens: sl_hub_window_opened).
 int sl_hub_open_app(sl_ctx_t *ctx, size_t i) {
     if (!ctx || i >= g_launcher_count) return 0;
@@ -4584,7 +4584,7 @@ void sl_hub_close_app(sl_ctx_t *ctx, size_t i) {
     if (ctx && w != (size_t)-1) (void)sl_windows_title_button_act(ctx, w, SL_WIN_BTN_CLOSE);
 }
 
-// The app in front in full screen, sent down to the dock: the Game Hub shows.
+// The app in front in full screen, sent down to the dock: Artemis shows.
 void sl_hub_app_down(sl_ctx_t *ctx) {
     sl_window_t *fs = sl_windows_fullscreen(ctx);
     if (!fs) return;

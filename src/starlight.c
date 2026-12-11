@@ -16,7 +16,7 @@
 #include "focus.h"
 #include "guide.h"
 #include "osk.h"
-#include "game_hub.h"
+#include "artemis.h"
 #include "capture.h"
 #include "gesture.h"
 #include "starlight_input.h"
@@ -193,7 +193,7 @@ static const sl_layer_t k_layers[] = {
     { sl_launcher_render, sl_perf_add_dock },                // dock and app manager
     { sl_notify_render, NULL },
     { sl_music_render, NULL },                               // the mini player, the toast
-    { sl_hub_render, NULL },                                 // the Game Hub: over the desktop, under its apps
+    { sl_hub_render, NULL },                                 // Artemis: over the desktop, under its apps
     { sl_windows_render_fullscreen, sl_perf_add_windows },   // a window in full screen: over all of the above
     { sl_desk_pill_render, NULL },                           // the volume or light pill
     { sl_dock_label_render, sl_perf_add_dock },              // the hovered tile's name
@@ -363,7 +363,7 @@ int main(int argc, char **argv) {
         sl_app_host_tick(&ctx);
         sl_gamepad_tick();   // after the apps' lines: a "GAMEPAD 1" in them is known
         if (sl_gamepad_take_guide()) sl_guide_toggle(&ctx);   // the Guide button: its panel
-        {   // Settings, Controller: "open the Game Hub at the start", once
+        {   // Settings, Controller: "open Artemis at the start", once
             static uint8_t hub_started;
             if (ctx.hub_at_start && !hub_started) {
                 hub_started = 1u;

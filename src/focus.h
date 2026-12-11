@@ -85,8 +85,8 @@ void sl_focus_off(sl_ctx_t *ctx);
 int sl_focus_shown(void);
 // The piece with the ring (its SL_FOCUS_ID), 0 when the ring is not shown.
 uint32_t sl_focus_current(void);
-// The next time the ring is placed, on this piece if it is there (the Game
-// Hub shown again: on the app it opened).
+// The next time the ring is placed, on this piece if it is there (Artemis
+// shown again: on the app it opened).
 void sl_focus_prefer(uint32_t id);
 // Something only Starlight's pieces may take is open (a menu, the app manager...).
 int sl_focus_modal(sl_ctx_t *ctx);

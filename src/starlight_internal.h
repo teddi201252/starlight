@@ -143,7 +143,7 @@ const char *sl_windows_guide_title(size_t win);
 void sl_windows_guide_front(sl_ctx_t *ctx, size_t win);
 void sl_windows_guide_desktop(sl_ctx_t *ctx);
 const char *sl_windows_front_title(void);
-// The Game Hub (game_hub.c): the apps by name (not hidden), each one's
+// Artemis (artemis.c): the apps by name (not hidden), each one's
 // title, bundle, category, dock place, open window; its tile (kind 0 the
 // row, 1 the grid, 2 a cover's icon); opened (to full screen), closed; the
 // app in full screen sent down to the dock.

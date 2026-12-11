@@ -1,11 +1,11 @@
 #pragma once
-// The Game Hub (docs/gamepad-desktop-plan.md, phase 5; design/starlight-
+// Artemis (docs/gamepad-desktop-plan.md, phase 5; design/starlight-
 // gamepad/): another way of drawing Starlight's desktop, for the sofa. Full
 // screen, a few big things, all within reach of the cross, A and B: the apps
 // used lately with their covers, all the apps, quick settings, back to the
 // desktop. The apps are the usual ones, all the same: none is "a game". Any
 // app opened from it goes to full screen; closed, or sent down from the
-// Guide panel ("Back to the Game Hub"), the Hub shows again.
+// Guide panel ("Back to Artemis"), Artemis shows again.
 //
 // There is no pointer in it: the ring (focus.h) is the choice, the cross and
 // the left stick move it, A opens, B goes back, X or Menu shows an app's
@@ -22,10 +22,10 @@ void sl_hub_set(sl_ctx_t *ctx, int on);
 int sl_hub_on(void);
 // On and drawn: no app in full screen in front of it.
 int sl_hub_shown(sl_ctx_t *ctx);
-// Once a frame, after the input is read: 1 when the Hub took it all (it is
+// Once a frame, after the input is read: 1 when Artemis took it all (it is
 // shown), the rest of Starlight gets nothing.
 int sl_hub_input(sl_ctx_t *ctx, sl_input_frame_t *in);
-// A window just opened: from the Hub, it goes to full screen; every app
+// A window just opened: from Artemis, it goes to full screen; every app
 // opened counts as used lately.
 void sl_hub_window_opened(sl_ctx_t *ctx, const char *bundle);
 // The search of all the apps takes the keyboard on the screen (osk.c).

@@ -1,6 +1,6 @@
 #pragma once
-// The controller's keys where Starlight says which one to press (the Game
-// Hub, the Guide panel, the keyboard on the screen): always the same
+// The controller's keys where Starlight says which one to press (Artemis,
+// the Guide panel, the keyboard on the screen): always the same
 // symbols, for every controller (design/starlight-gamepad/, "I simboli dei
 // tasti"; AGENTS.md). One colour, the accent, on the dark key: the diamond
 // of the four keys on the right with the one to press full (by position),

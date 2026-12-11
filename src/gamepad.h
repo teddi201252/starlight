@@ -58,7 +58,7 @@ void sl_gamepad_keyboard_used(void);
 // Space and Enter, the ring goes on its keys; LT (capitals) and Y (hide)
 // taken once a frame.
 void sl_gamepad_set_osk(int open);
-// The Game Hub shown (game_hub.c): no pointer from the sticks, the left one
+// Artemis shown (artemis.c): no pointer from the sticks, the left one
 // moves the choice as the cross; LB and RB (-1, +1) taken once a frame; the
 // keyboard's arrows move the same choice (sl_gamepad_nav: 0 up .. 3 right).
 // Settings, Controller, "swap": the key on the right confirms on Starlight's

@@ -4,7 +4,7 @@
 #include "starlight_internal.h"
 #include "guide.h"
 #include "osk.h"
-#include "game_hub.h"
+#include "artemis.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,7 +37,7 @@ static int sl_focus_collect(sl_ctx_t *ctx, sl_focus_list_t *l) {
     l->n = 0u;
     if (sl_sysmenu_focus_items(ctx, l)) return 1;   // its dialog or its menu, alone
     l->n = 0u;
-    if (sl_hub_focus_items(ctx, l)) return 1;       // the Game Hub, alone
+    if (sl_hub_focus_items(ctx, l)) return 1;       // Artemis, alone
     l->n = 0u;
     if (sl_launcher_focus_items(ctx, l)) return 1;   // a menu or the app manager, alone
     if (sl_notify_focus_items(ctx, l)) return 1;     // the centre open

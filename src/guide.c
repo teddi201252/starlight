@@ -2,7 +2,7 @@
 #include "guide.h"
 
 #include "desktop.h"
-#include "game_hub.h"
+#include "artemis.h"
 #include "gamepad.h"
 #include "pad_hint.h"
 #include "i18n.h"
@@ -90,7 +90,7 @@ static void gd_layout(const sl_ctx_t *ctx, gd_layout_t *L) {
     uint32_t y = L->py + GD_PY;
     L->head_y = y;
     y += 30u + 18u;
-    // the Game Hub first: into it from the desktop, back to it over an app opened from it
+    // Artemis first: into it from the desktop, back to it over an app opened from it
     L->hub_on = (uint8_t)sl_hub_on();
     L->hub_shown = (uint8_t)sl_hub_shown((sl_ctx_t *)ctx);
     if (L->hub_shown) L->front = NULL;   // the windows are under it
@@ -225,7 +225,7 @@ int sl_guide_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     if (id == GD_CLOSE) sl_windows_key_close(ctx);
     else if (id == GD_HUB) {
         sl_hub_set(ctx, 1);
-        sl_hub_app_down(ctx);   // the app in full screen goes down: the Hub shows
+        sl_hub_app_down(ctx);   // the app in full screen goes down: Artemis shows
     } else if (id == GD_DESKTOP && L.hub_on) sl_hub_set(ctx, 0);
     else if (id == GD_DESKTOP) sl_windows_guide_desktop(ctx);
     else if (id == GD_OFF || id == GD_RESTART) sl_sysmenu_ask_power(ctx, id == GD_RESTART);

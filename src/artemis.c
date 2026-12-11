@@ -1,7 +1,7 @@
-// The Game Hub: see game_hub.h. The measures are the design's (1440 x 900,
+// Artemis: see artemis.h. The measures are the design's (1440 x 900,
 // design/starlight-gamepad/source/Main, TutteLeApp, PaginaApp); on a lower
 // screen the covers shrink so that every row still fits.
-#include "game_hub.h"
+#include "artemis.h"
 
 #include "app_host.h"
 #include "desktop.h"
@@ -60,10 +60,10 @@ static struct {
     uint32_t scroll;                   // all the apps: the first row shown
     uint32_t ring_seen;
     uint32_t hover;                    // the piece under the mouse (its id), 0
-    uint32_t ring_last;                // the ring's last piece in the Hub: back there when it shows again
+    uint32_t ring_last;                // the ring's last piece in Artemis: back there when it shows again
     uint32_t ring_screen[3];           // ... and on each screen: back there when B returns to it
     char recent[GH_RECENT][160];
-    uint8_t opening;                   // an app asked to open from the Hub: its window goes to full screen
+    uint8_t opening;                   // an app asked to open from Artemis: its window goes to full screen
     const void *tell_fs;               // a window put in full screen as it opened: told once its app is ready
     const slsk_font_t *f_title, *f_mono15, *f_17, *f_mono20, *f_caps, *f_19m, *f_15s, *f_16, *f_18, *f_18m, *f_64,
         *f_20, *f_btn, *f_mono16;
@@ -190,7 +190,7 @@ static void gh_recent_load(void) {
 static void gh_recent_save(void) {
     FILE *f = fopen(GH_RECENT_FILE, "w");   // a read-only disk (the live ISO): for this session only
     if (!f) return;
-    fprintf(f, "# Starlight's Game Hub: the apps used lately, the latest first\n");
+    fprintf(f, "# Starlight's Artemis: the apps used lately, the latest first\n");
     for (size_t i = 0u; i < GH_RECENT; i++)
         if (g_gh.recent[i][0]) fprintf(f, "%s\n", g_gh.recent[i]);
     fclose(f);
@@ -439,7 +439,7 @@ void sl_hub_search(sl_ctx_t *ctx) {
     if (!sl_hub_shown(ctx)) return;
     if (g_gh.screen != GH_ALL) gh_go(ctx, GH_ALL);
     g_gh.typing = 1u;
-    printf("starlight: game hub: search\n");
+    printf("starlight: artemis: search\n");
     gh_dirty(ctx);
 }
 
@@ -456,7 +456,7 @@ void sl_hub_set(sl_ctx_t *ctx, int on) {
     g_gh.ring_last = 0u;
     g_gh.query[0] = '\0';
     g_gh.scroll = 0u;
-    printf("starlight: game hub %s\n", on ? "on" : "off");
+    printf("starlight: artemis %s\n", on ? "on" : "off");
     gh_dirty(ctx);
 }
 
@@ -470,21 +470,21 @@ static void gh_go(sl_ctx_t *ctx, uint8_t screen) {
         g_gh.scroll = 0u;
     }
     static const char *names[] = { "home", "all apps", "page" };
-    printf("starlight: game hub: %s\n", names[screen]);
+    printf("starlight: artemis: %s\n", names[screen]);
     gh_dirty(ctx);
 }
 
 void sl_hub_window_opened(sl_ctx_t *ctx, const char *bundle) {
     gh_recent_push(bundle);
     if (!ctx || !g_gh.on) return;
-    // from the Hub: to full screen (it is the window in front)
+    // from Artemis: to full screen (it is the window in front)
     sl_window_t *front = sl_window_get_focused();
     if (front && front->task && sl_windows_set_fullscreen(ctx, front->task, 1)) {
         // The FULLSCREEN event once the app is ready (sl_hub_input): sent as
         // it starts, it came before the lines the app reads first and Abisso
         // lost its resources' folder.
         g_gh.tell_fs = front->task;
-        printf("starlight: game hub: %s in full screen\n", front->title);
+        printf("starlight: artemis: %s in full screen\n", front->title);
     }
     g_gh.opening = 0u;
 }
@@ -492,7 +492,7 @@ void sl_hub_window_opened(sl_ctx_t *ctx, const char *bundle) {
 // --- choosing -------------------------------------------------------------------
 
 static void gh_open_app(sl_ctx_t *ctx, size_t app) {
-    printf("starlight: game hub: open %s\n", sl_hub_app_title(app));
+    printf("starlight: artemis: open %s\n", sl_hub_app_title(app));
     int was_open = sl_hub_app_open(app);
     g_gh.opening = 1u;
     if (sl_hub_open_app(ctx, app) && was_open) gh_recent_push(sl_hub_app_bundle(app));
@@ -500,7 +500,7 @@ static void gh_open_app(sl_ctx_t *ctx, size_t app) {
 }
 
 static void gh_settings(sl_ctx_t *ctx, const char *tab) {
-    printf("starlight: game hub: settings %s\n", tab);
+    printf("starlight: artemis: settings %s\n", tab);
     g_gh.opening = 1u;
     (void)sl_windows_open_app_id_with(ctx, "impostazioni", tab);
 }
@@ -515,16 +515,16 @@ static void gh_activate(sl_ctx_t *ctx, const gh_layout_t *L, uint32_t id) {
         g_gh.cat = (uint8_t)k;
         g_gh.query[0] = '\0';
         g_gh.scroll = 0u;
-        printf("starlight: game hub: category %s\n", sl_hub_category_label(k));
+        printf("starlight: artemis: category %s\n", sl_hub_category_label(k));
         gh_dirty(ctx);
     } else if (sec == GS_SEARCH) {
         g_gh.typing = 1u;
-        printf("starlight: game hub: search\n");
+        printf("starlight: artemis: search\n");
         gh_dirty(ctx);
     } else if (sec == GS_ACT && k == 0u) {
         gh_open_app(ctx, g_gh.page_app);
     } else if (sec == GS_ACT && k == 1u) {
-        printf("starlight: game hub: close %s\n", sl_hub_app_title(g_gh.page_app));
+        printf("starlight: artemis: close %s\n", sl_hub_app_title(g_gh.page_app));
         sl_hub_close_app(ctx, g_gh.page_app);
         gh_dirty(ctx);
     } else if (sec == GS_QUICK) {
@@ -584,20 +584,20 @@ static void gh_type(sl_ctx_t *ctx, const peos_input_event_t *ev) {
         g_gh.query[len + n] = '\0';
     }
     g_gh.scroll = 0u;
-    printf("starlight: game hub: search \"%s\"\n", g_gh.query);
+    printf("starlight: artemis: search \"%s\"\n", g_gh.query);
     gh_dirty(ctx);
 }
 
 int sl_hub_input(sl_ctx_t *ctx, sl_input_frame_t *in) {
     static gh_layout_t L;
-    if (g_gh.tell_fs && ctx) {   // the app opened from the Hub has shown itself: it is told
+    if (g_gh.tell_fs && ctx) {   // the app opened from Artemis has shown itself: it is told
         sl_window_t *fs = sl_windows_fullscreen(ctx);
         const app_instance_t *task = fs ? fs->task : NULL;
         if (!task || (const void *)task != g_gh.tell_fs) {
             g_gh.tell_fs = NULL;   // gone, or no longer in full screen
         } else if (task->userdata && sl_app_host_ready(task->userdata)) {
             sl_app_host_send_fullscreen(task->userdata, 1);
-            printf("starlight: game hub: %s told it is in full screen\n", fs->title);
+            printf("starlight: artemis: %s told it is in full screen\n", fs->title);
             g_gh.tell_fs = NULL;
         }
     }
@@ -605,12 +605,12 @@ int sl_hub_input(sl_ctx_t *ctx, sl_input_frame_t *in) {
     if (shown != g_gh.shown) {   // shown again (an app went down), or hidden by one
         g_gh.shown = (uint8_t)shown;
         sl_gamepad_set_hub(shown);
-        if (g_gh.on) printf("starlight: game hub %s\n", shown ? "shown" : "hidden");
+        if (g_gh.on) printf("starlight: artemis %s\n", shown ? "shown" : "hidden");
         if (shown && g_gh.ring_last) sl_focus_prefer(g_gh.ring_last);
         if (shown) gh_dirty(ctx);
     }
     if (!shown || !gh_load(ctx)) return 0;
-    if (sl_sysmenu_busy()) return 0;   // its dialog (power off) over the Hub
+    if (sl_sysmenu_busy()) return 0;   // its dialog (power off) over Artemis
     gh_layout(ctx, &L);
 
     // the ring moved: what it is on drawn again (the chosen cover grows)
@@ -632,7 +632,7 @@ int sl_hub_input(sl_ctx_t *ctx, sl_input_frame_t *in) {
         g_gh.cat = (uint8_t)((g_gh.cat + nc + (uint32_t)(lbrb > 0 ? 1 : nc - 1u)) % nc);
         g_gh.query[0] = '\0';
         g_gh.scroll = 0u;
-        printf("starlight: game hub: category %s\n", sl_hub_category_label(g_gh.cat));
+        printf("starlight: artemis: category %s\n", sl_hub_category_label(g_gh.cat));
         gh_dirty(ctx);
     }
     for (uint8_t i = 0u; i < in->key_event_count; i++) {
@@ -724,7 +724,7 @@ static void gh_time(sl_ctx_t *ctx, sl_target_t *t) {
                   (int32_t)GH_HEAD_H / 2, hhmm, gh_col(SL_UI_COLOR_TEXT_PRIMARY));
 }
 
-// "Game Hub > here"
+// "Artemis > here"
 static void gh_crumbs(sl_ctx_t *ctx, sl_target_t *t, const char *here) {
     int32_t cy = (int32_t)GH_HEAD_H / 2, x = (int32_t)GH_M;
     x += gh_text(t, g_gh.f_18, x, cy, sl_tr("hub.title"), gh_col(SL_UI_COLOR_TEXT_SECONDARY)) + 14;
