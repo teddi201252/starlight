@@ -4264,7 +4264,10 @@ int sl_launcher_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
     sl_dock_layout_t L;
     sl_dock_layout(ctx, &L);
     if (g_launcher_expanded) {
-        if (!sl_dock_expanded_fully()) return 1;   // still widening: nothing yet
+        if (!sl_dock_expanded_fully()) {   // still widening: nothing yet, the ring waits where it is
+            sl_focus_hold();
+            return 1;
+        }
         // The ring on a tile out of the grid's view (the cross went past its
         // edge): the grid scrolls to show it whole, with its name.
         uint32_t ring = sl_focus_current();

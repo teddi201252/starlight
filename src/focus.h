@@ -88,6 +88,9 @@ uint32_t sl_focus_current(void);
 // The next time the ring is placed, on this piece if it is there (Artemis
 // shown again: on the app it opened).
 void sl_focus_prefer(uint32_t id);
+// A provider with nothing yet but about to (the app manager widening): the
+// ring stays where it is this frame instead of going.
+void sl_focus_hold(void);
 // Something only Starlight's pieces may take is open (a menu, the app manager...).
 int sl_focus_modal(sl_ctx_t *ctx);
 // At a frame's start: what the ring covered put back (as the software

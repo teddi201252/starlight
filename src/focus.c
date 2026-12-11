@@ -168,6 +168,12 @@ static sl_focus_item_t g_drawn_it;   // where it was last drawn
 static sl_focus_item_t g_from;       // where the slide started
 static uint64_t g_slide_t0;
 
+static uint8_t g_hold;
+
+void sl_focus_hold(void) {
+    g_hold = 1u;
+}
+
 void sl_focus_prefer(uint32_t id) {
     g_prefer = id;
 }
@@ -184,8 +190,10 @@ int sl_focus_input(sl_ctx_t *ctx, const uint8_t *dirs, uint32_t ndirs, int32_t *
     static sl_focus_list_t l;
     if (!ctx) return 0;
     if (g_slide_t0 && g_drawn) sl_dirty_add(ctx, (uint32_t)g_rx, (uint32_t)g_ry, g_rw, g_rh);   // sliding: a frame more
+    g_hold = 0u;
     (void)sl_focus_collect(ctx, &l);
     if (l.n == 0u) {
+        if (g_hold && g_shown) return 0;   // the app manager widening: the ring waits, then slides on
         sl_focus_off(ctx);
         return 0;
     }
