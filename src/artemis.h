@@ -30,6 +30,10 @@ int sl_hub_input(sl_ctx_t *ctx, sl_input_frame_t *in);
 void sl_hub_window_opened(sl_ctx_t *ctx, const char *bundle);
 // The search of all the apps takes the keyboard on the screen (osk.c).
 int sl_hub_typing(void);
+// Its search on the screen, while it is typed in.
+int sl_hub_search_rect(sl_ctx_t *ctx, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
+// Dictated words into the search (the keyboard on the screen).
+void sl_hub_search_insert(sl_ctx_t *ctx, const char *text);
 // Y: the search of all the apps.
 void sl_hub_search(sl_ctx_t *ctx);
 // Its pieces for the ring (modal while shown).

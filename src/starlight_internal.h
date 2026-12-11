@@ -122,6 +122,9 @@ sl_window_t* sl_window_get_focused(void);
 sl_window_t *sl_windows_find_task(const app_instance_t *task);
 // The menu of the app in front, as from its dock tile (the controller's Menu).
 void sl_windows_app_menu(sl_ctx_t *ctx);
+// Dictated words into a search (sl_search_append) and into the app manager's.
+size_t sl_search_append(char *query, size_t cap, const char *text);
+void sl_launcher_search_insert(sl_ctx_t *ctx, const char *text);
 // The window's app has gestures=off in its app.ini (gesture.c).
 int sl_windows_gestures_off(const sl_window_t *win);
 // The app of that bundle opened, or its window in front (gesture.c).

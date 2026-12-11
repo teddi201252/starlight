@@ -16,6 +16,7 @@
 #include "focus.h"
 #include "guide.h"
 #include "osk.h"
+#include "dictate.h"
 #include "artemis.h"
 #include "capture.h"
 #include "gesture.h"
@@ -198,6 +199,7 @@ static const sl_layer_t k_layers[] = {
     { sl_desk_pill_render, NULL },                           // the volume or light pill
     { sl_dock_label_render, sl_perf_add_dock },              // the hovered tile's name
     { sl_osk_render, NULL },                                 // the keyboard on the screen
+    { sl_dict_render, NULL },                                // the dictation's pill by its field (Caps+V)
     { sl_guide_render, NULL },                               // the Guide button's panel, its veil
     { sl_sysmenu_render, NULL },                             // sun menu, veil and dialogs
     { sl_clipboard_render_overlay, NULL },

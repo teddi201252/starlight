@@ -42,6 +42,7 @@ typedef struct {
     uint8_t swallow_s;
     uint8_t swallow_z, swallow_y;     // Caps+Z, Caps+Y: undo and redo (0.14.0)
     uint8_t swallow_d;                // Caps+D: cut
+    uint8_t swallow_v;                // Caps+V: the dictation (held listens)
     uint8_t swallow_win;              // Caps+Tab/W/M/Space: their releases (bit per key)
 } sl_actionmod_tracker_t;
 
@@ -147,6 +148,15 @@ static uint8_t sl_actionmod_filter_event(sl_input_frame_t *out,
         }
         return 1u;
     }
+    // V still held after Caps was let go (its press was Caps+V): its own;
+    // let go, the dictation writes
+    if (code == PEOS_KEY_V && g_actionmod.swallow_v && !g_actionmod.caps_down) {
+        if (!ev->pressed) {
+            g_actionmod.swallow_v = 0u;
+            out->dictate |= 2u;
+        }
+        return 1u;
+    }
     if (!g_actionmod.caps_down) return 0u;
     // A key while a gesture is drawn: the gesture is cancelled (Esc stops
     // there; another key goes on as a Caps chord, Caps+A copies).
@@ -176,6 +186,20 @@ static uint8_t sl_actionmod_filter_event(sl_input_frame_t *out,
             return 0u;
         } else {
             g_actionmod.swallow_s = 0u;
+        }
+        return 1u;
+    }
+    // Caps+V (the user's choice of 2026-12-11): held, the dictation listens
+    if (code == PEOS_KEY_V) {
+        if (ev->pressed) {
+            if (!g_actionmod.swallow_v) out->dictate |= 1u;   // not the key's repeats
+            g_actionmod.state = SL_ACTIONMOD_CHORD_USED;
+            g_actionmod.swallow_v = 1u;
+        } else if (!g_actionmod.swallow_v) {
+            return 0u;
+        } else {
+            g_actionmod.swallow_v = 0u;
+            out->dictate |= 2u;
         }
         return 1u;
     }

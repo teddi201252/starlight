@@ -21,6 +21,7 @@ typedef struct {
     int32_t mouse_wheel_y;
     uint32_t clipboard_cmds;
     uint32_t window_cmds;           // SL_WIN_CMD_*: Caps with a key, for the windows
+    uint8_t dictate;                // Caps+V: 1 pressed, 2 let go (both: 3; dictate.c)
     peos_input_event_t key_events[16];
 } sl_input_frame_t;
 

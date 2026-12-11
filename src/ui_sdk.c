@@ -561,6 +561,8 @@ static uint8_t sl_ui_text_delete_selection(sl_ui_ctx_t *ui, uint32_t id,
                                            char *text, uint32_t *len, uint32_t *caret);
 static uint8_t sl_ui_text_apply_paste(sl_ui_ctx_t *ui, uint32_t id,
                                       char *text, uint32_t *len, uint32_t text_cap, uint32_t *caret);
+static uint8_t sl_ui_text_apply_bytes(sl_ui_ctx_t *ui, uint32_t id, char *text, uint32_t *len, uint32_t text_cap,
+                                      uint32_t *caret, const char *clip_text, uint32_t clip_len);
 static uint8_t sl_ui_utf8_is_cont(char c);
 static uint32_t sl_ui_utf8_count_between(const char *text, uint32_t start, uint32_t end);
 static uint32_t sl_ui_utf8_prev_pos(const char *text, uint32_t pos);
@@ -2165,6 +2167,11 @@ uint8_t sl_ui_text_input_state(sl_ui_ctx_t *ui, uint32_t id,
             if (sl_ui_text_apply_paste(ui, id, text, &len, text_cap, &ui->text_caret_pos)) changed = g_ui_pasted = 1u;
             ui->clipboard_cmds &= ~SL_CLIP_CMD_PASTE;
         }
+        if (ui->insert_len) {   // the dictation's text, as a paste
+            if (sl_ui_text_apply_bytes(ui, id, text, &len, text_cap, &ui->text_caret_pos, ui->insert_text, ui->insert_len))
+                changed = g_ui_pasted = 1u;
+            ui->insert_len = 0u;
+        }
     }
     for (uint8_t i = 0u; i < event_count; i++) {
         uint16_t code = sl_ui_norm_keycode(events[i].code);
@@ -2555,11 +2562,17 @@ static uint8_t sl_ui_text_delete_selection(sl_ui_ctx_t *ui, uint32_t id,
 
 static uint8_t sl_ui_text_apply_paste(sl_ui_ctx_t *ui, uint32_t id,
                                       char *text, uint32_t *len, uint32_t text_cap, uint32_t *caret) {
-    const char *clip_text = NULL;
     uint32_t clip_len = 0u;
+    if (!ui || !text || !len || !caret || text_cap < 2u) return 0u;
+    const char *clip_text = sl_clipboard_current_text(&clip_len);
+    return sl_ui_text_apply_bytes(ui, id, text, len, text_cap, caret, clip_text, clip_len);
+}
+
+// Bytes in at the caret, over the selection: a paste, or the dictation's text.
+static uint8_t sl_ui_text_apply_bytes(sl_ui_ctx_t *ui, uint32_t id, char *text, uint32_t *len, uint32_t text_cap,
+                                      uint32_t *caret, const char *clip_text, uint32_t clip_len) {
     uint32_t old_len = 0u;
     if (!ui || !text || !len || !caret || text_cap < 2u) return 0u;
-    clip_text = sl_clipboard_current_text(&clip_len);
     if (!clip_text || clip_len == 0u) return 0u;
     if (sl_ui_selection_range(ui, id, NULL, NULL)) {
         (void)sl_ui_text_delete_selection(ui, id, text, len, caret);
@@ -2663,6 +2676,11 @@ uint8_t sl_ui_text_area_state(sl_ui_ctx_t *ui, uint32_t id,
         if (ui->clipboard_cmds & SL_CLIP_CMD_PASTE) {
             if (sl_ui_text_apply_paste(ui, id, text, &len, text_cap, &ui->text_caret_pos)) changed = g_ui_pasted = 1u;
             ui->clipboard_cmds &= ~SL_CLIP_CMD_PASTE;
+        }
+        if (ui->insert_len) {   // the dictation's text, as a paste
+            if (sl_ui_text_apply_bytes(ui, id, text, &len, text_cap, &ui->text_caret_pos, ui->insert_text, ui->insert_len))
+                changed = g_ui_pasted = 1u;
+            ui->insert_len = 0u;
         }
     }
     for (uint8_t i = 0u; i < event_count; i++) {

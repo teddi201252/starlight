@@ -58,6 +58,10 @@ typedef struct {
     uint32_t field_line_id;
     char field_line[160];
     uint32_t field_line_caret;           // bytes into field_line
+    // Text to put into the field with the keyboard at its caret, as a paste
+    // without the clipboard (the dictation's, phase 7): taken at its next pass.
+    char insert_text[1024];
+    uint32_t insert_len;
     uint32_t clipboard_cmds;
     uint8_t shift_down;
     uint8_t caps_lock_on;

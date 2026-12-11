@@ -38,6 +38,8 @@ static uint8_t g_panel;
 static uint8_t g_osk;
 static uint8_t g_osk_shift, g_osk_hide;
 static uint8_t g_lt_down[PEOS_GAMEPAD_MAX];
+static uint8_t g_rt_down[PEOS_GAMEPAD_MAX];
+static uint8_t g_osk_talk;        // R2 on the keyboard: 1 pressed (dictate), 2 let go (stop)
 static uint8_t g_pad_last;   // the last command came from a controller (not the mouse, not the keys)
 // Artemis shown (artemis.c; phase 5): no pointer, the left stick moves
 // the choice as the cross does; LB and RB change its category.
@@ -129,7 +131,7 @@ void sl_gamepad_wake(void) {
     if (g_fd >= 0) sl_wake_fd(g_fd);
     // The desktop's part: keys not taken yet, or a stick that moves the pointer.
     if (g_keyq_n || g_log_pos || g_btnq_n || g_navq_n || g_toggle_ring || g_want_manager || g_guide_pressed ||
-        g_osk_shift || g_osk_hide || g_lbrb || g_want_app_menu)
+        g_osk_shift || g_osk_hide || g_lbrb || g_want_app_menu || g_osk_talk)
         sl_wake_at(peos_time_ns());
     else if (g_nav_held >= 0 && g_ring && !g_target) sl_wake_at(g_nav_next_ns);
     else if (g_moving && !g_target) sl_wake_at(peos_time_ns() + 16000000ull);
@@ -377,6 +379,12 @@ static void sl_pad_desk_state(uint32_t slot, const peos_gamepad_state_t *st) {
             if (g_osk) g_osk_shift = 1u;
         }
         g_lt_down[slot] = lt;
+        uint8_t rt = st->triggers[PEOS_GAMEPAD_TRIGGER_R] > 32768u ? 1u : 0u;
+        if (rt != g_rt_down[slot]) {   // held: the keyboard dictates; let go: it stops
+            g_pad_last = 1u;
+            if (g_osk) g_osk_talk = rt ? 1u : 2u;
+        }
+        g_rt_down[slot] = rt;
     }
     if (g_osk) {   // the keyboard on the screen: these buttons are its keys
         static const struct { uint32_t bit; uint16_t key; } osk_keys[] = {
@@ -674,6 +682,12 @@ void sl_gamepad_set_osk(int open) {
         sl_pad_set_mode(1u);
         g_mode_known = 0u;
     }
+}
+
+int sl_gamepad_take_osk_talk(void) {
+    int t = g_osk_talk;
+    g_osk_talk = 0u;
+    return t;
 }
 
 void sl_gamepad_take_osk(uint8_t *shift, uint8_t *hide) {

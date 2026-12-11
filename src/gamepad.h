@@ -71,6 +71,8 @@ int sl_gamepad_first(uint32_t *slot, int *battery);
 int sl_gamepad_take_lbrb(void);
 // Menu pressed with the cross on the app in front: its dock menu opens.
 int sl_gamepad_take_app_menu(void);
+// R2 on the keyboard on the screen: 1 pressed (dictate), 2 let go (stop), 0.
+int sl_gamepad_take_osk_talk(void);
 void sl_gamepad_nav(uint8_t dir);
 void sl_gamepad_take_osk(uint8_t *shift, uint8_t *hide);
 // The Guide button (Starlight's, never an app's): 1 once per press.

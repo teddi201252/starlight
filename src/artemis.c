@@ -444,6 +444,17 @@ void sl_hub_search(sl_ctx_t *ctx) {
     gh_dirty(ctx);
 }
 
+int sl_hub_search_rect(sl_ctx_t *ctx, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
+    if (!ctx || !g_gh.on || !g_gh.typing) return 0;
+    static gh_layout_t L;
+    gh_layout(ctx, &L);
+    *x = L.search_x;
+    *y = L.cat_y + 2u;
+    *w = 320u;
+    *h = 52u;
+    return 1;
+}
+
 int sl_hub_typing(void) {
     return g_gh.on && g_gh.typing;
 }
@@ -569,6 +580,14 @@ static const sl_focus_item_t *gh_piece_at(const gh_layout_t *L, uint32_t x, uint
             return it;
     }
     return NULL;
+}
+
+void sl_hub_search_insert(sl_ctx_t *ctx, const char *text) {
+    if (!g_gh.on || !g_gh.typing || !text) return;
+    (void)sl_search_append(g_gh.query, sizeof(g_gh.query), text);
+    g_gh.scroll = 0u;
+    printf("starlight: artemis: search dictated, %u bytes\n", (unsigned)strlen(g_gh.query));
+    gh_dirty(ctx);
 }
 
 static void gh_type(sl_ctx_t *ctx, const peos_input_event_t *ev) {
@@ -885,7 +904,14 @@ static void gh_draw_all(sl_ctx_t *ctx, sl_target_t *t, const gh_layout_t *L) {
     sl_ui_ctx_surface(ctx, SL_UI_SURF_INSET, L->search_x, L->cat_y + 2u, 320u, 52u, 26u);
     gh_mask(ctx, t, g_gh.g_search, (int32_t)(L->search_x + 20u), cy, muted);
     if (g_gh.query[0] || g_gh.typing) {
-        int32_t w = gh_text(t, g_gh.f_17, (int32_t)(L->search_x + 50u), cy, g_gh.query, ink);
+        // longer than the field (a dictated sentence): its end, where the caret is
+        const char *q = g_gh.query;
+        uint32_t room = 320u - 50u - 20u - GH_BTN - 12u;   // up to the key's symbol, a little before it
+        while (*q && sl_text_width(g_gh.f_17, q) > room) {
+            q++;
+            while (*q && ((unsigned char)*q & 0xC0u) == 0x80u) q++;
+        }
+        int32_t w = gh_text(t, g_gh.f_17, (int32_t)(L->search_x + 50u), cy, q, ink);
         if (g_gh.typing) sl_fill_rect(ctx, L->search_x + 51u + (uint32_t)w, (uint32_t)(cy - 11), 2u, 22u, ink.r, ink.g, ink.b);
     } else {
         (void)gh_text(t, g_gh.f_17, (int32_t)(L->search_x + 50u), cy, sl_tr("hub.search"), muted);

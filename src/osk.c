@@ -1,8 +1,14 @@
 // The keyboard on the screen: see osk.h.
 #include "osk.h"
+#include "peos/peos.h"
+#include "peos/event_abi.h"
+#include "peos/capability.h"
+#include "peos/dictation.h"
 #include "pad_hint.h"
 
 #include "app_host.h"
+#include "dictate.h"
+#include "window.h"
 #include "artemis.h"
 #include "gamepad.h"
 #include "i18n.h"
@@ -34,7 +40,7 @@
 #define OK_LINE_PAD 26u
 #define OK_LINE_GAP 18u      // the app's name to the text
 
-enum { K_CHAR = 0, K_SHIFT, K_BACK, K_PAGE, K_SPACE, K_ENTER };
+enum { K_CHAR = 0, K_SHIFT, K_BACK, K_PAGE, K_SPACE, K_ENTER, K_MIC };
 enum { T_NONE = 0, T_APP, T_SEARCH, T_HUB };
 
 typedef struct {
@@ -72,6 +78,10 @@ static struct {
     char line[160];
     uint32_t caret;
     char app[64];
+    // dictation (phase 7): there when the service and its model are
+    // (peos/dictation.h); its state, the connection to the service
+    uint8_t dict_there;
+    const slsk_entry_t *mic_g, *mic20_g;
     const slsk_entry_t *shift_g, *shift_on_g, *back_g;
 } g_ok = { .hover = -1 };
 
@@ -95,6 +105,8 @@ static int ok_fonts(sl_ctx_t *ctx) {
     g_ok.btn_f = f[3];
     g_ok.caps_f = f[4];
     g_ok.shift_g = sl_skin_find(&ctx->skin, "kb-shift");
+    g_ok.mic_g = sl_skin_find(&ctx->skin, "kb-mic");
+    g_ok.mic20_g = sl_skin_find(&ctx->skin, "kb-mic-20");
     g_ok.shift_on_g = sl_skin_find(&ctx->skin, "kb-shift-on");
     g_ok.back_g = sl_skin_find(&ctx->skin, "kb-back");
     return 1;
@@ -122,6 +134,27 @@ static void ok_row_add(ok_layout_t *L, uint32_t r, uint16_t code, uint16_t w, ui
     L->key[r][L->nrow[r]++] = k;
 }
 
+// --- dictation (docs/gamepad-desktop-plan.md, phase 7; dictate.c) ------------
+// The key and R2 are there only when the service and its model are; the
+// dictation itself is dictate.c's (Caps+V starts one too). From here its
+// state shows in the field's row.
+
+static void ok_dirty(sl_ctx_t *ctx);
+
+static int ok_dict_on(void) {
+    return g_ok.target != T_NONE && g_ok.dict_there;   // an app's field, the app manager's or Artemis's search
+}
+
+static void ok_dict_start(sl_ctx_t *ctx, const sl_window_t *front) {
+    if (!ok_dict_on()) return;
+    int t = g_ok.target == T_HUB ? SL_DICT_T_HUB : g_ok.target == T_SEARCH ? SL_DICT_T_SEARCH : SL_DICT_T_APP;
+    (void)sl_dict_start(ctx, t, (sl_window_t *)front, 1);
+}
+
+void sl_osk_dictation_changed(sl_ctx_t *ctx) {
+    if (g_ok.open) ok_dirty(ctx);
+}
+
 static void ok_layout(const sl_ctx_t *ctx, ok_layout_t *L) {
     memset(L, 0, sizeof(*L));
     uint32_t room = ctx->fb.width > 96u ? ctx->fb.width - 96u : ctx->fb.width;
@@ -133,6 +166,7 @@ static void ok_layout(const sl_ctx_t *ctx, ok_layout_t *L) {
         for (uint16_t c = 0x2Cu; c <= 0x32u; c++) ok_row_add(L, 2u, c, 84u, K_CHAR, 0u);
         ok_row_add(L, 2u, 0u, 96u, K_BACK, 0u);
         ok_row_add(L, 3u, 0u, 110u, K_PAGE, 0u);
+        if (ok_dict_on()) ok_row_add(L, 3u, 0u, 84u, K_MIC, 0u);
         ok_row_add(L, 3u, 0x33u, 84u, K_CHAR, 0u);
         ok_row_add(L, 3u, 0u, 420u, K_SPACE, 0u);
         ok_row_add(L, 3u, 0x34u, 84u, K_CHAR, 0u);
@@ -145,6 +179,7 @@ static void ok_layout(const sl_ctx_t *ctx, ok_layout_t *L) {
         for (size_t i = 0u; i < sizeof(side) / sizeof(side[0]); i++) ok_row_add(L, 2u, side[i], 84u, K_CHAR, 0u);
         ok_row_add(L, 2u, 0u, 96u, K_BACK, 0u);
         ok_row_add(L, 3u, 0u, 110u, K_PAGE, 0u);
+        if (ok_dict_on()) ok_row_add(L, 3u, 0u, 84u, K_MIC, 0u);
         ok_row_add(L, 3u, 0x33u, 84u, K_CHAR, 1u);
         ok_row_add(L, 3u, 0u, 420u, K_SPACE, 0u);
         ok_row_add(L, 3u, 0x34u, 84u, K_CHAR, 1u);
@@ -191,9 +226,12 @@ typedef struct {
 
 static const ok_hint_t k_hints[] = {
     { SL_PAD_HINT_CONFIRM, "osk.type" }, { SL_PAD_HINT_BACK, "osk.delete" }, { SL_PAD_HINT_WEST, "osk.space_hint" },
-    { SL_PAD_HINT_L2, "osk.shift" }, { SL_PAD_HINT_MENU, "osk.enter_hint" }, { SL_PAD_HINT_NORTH, "osk.hide" },
+    { SL_PAD_HINT_L2, "osk.shift" }, { SL_PAD_HINT_R2, "osk.dictate" }, { SL_PAD_HINT_MENU, "osk.enter_hint" },
+    { SL_PAD_HINT_NORTH, "osk.hide" },
 };
 #define OK_NHINTS (sizeof(k_hints) / sizeof(k_hints[0]))
+// R2 (dictate) only where dictation is
+#define OK_HINT_SKIP(i) (k_hints[i].btn == SL_PAD_HINT_R2 && !ok_dict_on())
 
 static uint32_t ok_hint_btn_w(sl_pad_hint_t btn) {
     return sl_pad_hint_width(btn);
@@ -201,8 +239,8 @@ static uint32_t ok_hint_btn_w(sl_pad_hint_t btn) {
 
 static uint32_t ok_hints_width(void) {
     uint32_t w = 0u;
-    for (size_t i = 0u; i < OK_NHINTS; i++)
-        w += ok_hint_btn_w(k_hints[i].btn) + 10u + sl_text_width(g_ok.hint_f, sl_tr(k_hints[i].what)) + (i ? OK_HINT_GAP : 0u);
+    for (size_t i = 0u, n = 0u; i < OK_NHINTS; i++)
+        if (!OK_HINT_SKIP(i) && ++n) w += ok_hint_btn_w(k_hints[i].btn) + 10u + sl_text_width(g_ok.hint_f, sl_tr(k_hints[i].what)) + (n > 1u ? OK_HINT_GAP : 0u);
     return w;
 }
 
@@ -224,6 +262,7 @@ static void ok_dirty(sl_ctx_t *ctx) {
 
 static void ok_set_open(sl_ctx_t *ctx, int open, uint8_t target) {
     if ((uint8_t)(open ? 1u : 0u) == g_ok.open) return;
+    if (!open && sl_dict_state() != SL_DICT_OFF) sl_dict_cancel(ctx, "cancelled (the keyboard closed)");
     ok_dirty(ctx);   // its place: before it shows, or all it covered (the field's row too)
     g_ok.line[0] = '\0';
     g_ok.app[0] = '\0';
@@ -234,6 +273,7 @@ static void ok_set_open(sl_ctx_t *ctx, int open, uint8_t target) {
     g_ok.hover = -1;
     g_ok.press_in = 0u;
     g_ok.recheck = 0u;
+    if (open) g_ok.dict_there = (uint8_t)sl_dict_available();
     sl_gamepad_set_osk(open);
     ok_dirty(ctx);
     printf("starlight: osk: %s\n", !open ? "closed" : target == T_SEARCH ? "open (app search)"
@@ -270,6 +310,10 @@ static void ok_press(sl_ctx_t *ctx, sl_input_frame_t *in, const ok_key_t *k) {
     case K_BACK: ok_add(in, PEOS_KEY_BACKSPACE, 1u); ok_add(in, PEOS_KEY_BACKSPACE, 0u); printf("starlight: osk: key delete\n"); return;
     case K_SPACE: ok_add(in, PEOS_KEY_SPACE, 1u); ok_add(in, PEOS_KEY_SPACE, 0u); printf("starlight: osk: key space\n"); return;
     case K_ENTER: ok_add(in, PEOS_KEY_ENTER, 1u); ok_add(in, PEOS_KEY_ENTER, 0u); printf("starlight: osk: key enter\n"); return;
+    case K_MIC:   // pressed: it listens; pressed again: what was said goes in
+        if (sl_dict_state() == SL_DICT_OFF) ok_dict_start(ctx, sl_window_get_focused());
+        else sl_dict_stop(ctx);
+        return;
     default: break;
     }
     uint8_t shift = (uint8_t)(k->shift || g_ok.shift);
@@ -304,6 +348,7 @@ void sl_osk_input(sl_ctx_t *ctx, sl_input_frame_t *in) {
     if (!ctx || !in || !ok_fonts(ctx)) return;
     uint8_t lt = 0u, hide = 0u;
     sl_gamepad_take_osk(&lt, &hide);
+    int talk = sl_gamepad_take_osk_talk();   // R2: held dictates, let go stops
 
     // what has the keyboard now: a field of the app in front, the app manager's search
     sl_window_t *front = sl_window_get_focused();
@@ -358,6 +403,8 @@ void sl_osk_input(sl_ctx_t *ctx, sl_input_frame_t *in) {
             ok_dirty(ctx);
         }
     }
+    if (talk == 1) ok_dict_start(ctx, front);
+    else if (talk == 2) sl_dict_stop(ctx);
     // the ring moved to another key: both drawn again
     uint32_t ring = sl_focus_current();
     if (ring != g_ok.ring_seen) {
@@ -432,12 +479,13 @@ static void ok_draw_key(sl_ctx_t *ctx, sl_target_t *t, const ok_layout_t *L, uin
     uint32_t x = L->kx[r][c], y = L->ky[r], w = L->kw[r][c], h = L->kh, rad = ok_sc(L, OK_KEY_R);
     int id = (int)(r * 16u + c);
     int ringed = ring == SL_FOCUS_ID(SL_FOCUS_SRC_OSK, (uint32_t)id);
-    int dark = ringed || k->kind == K_ENTER || (k->kind == K_SHIFT && g_ok.shift);
+    int lit = k->kind == K_MIC && sl_dict_state() != SL_DICT_OFF;   // it listens or writes
+    int dark = ringed || lit || k->kind == K_ENTER || (k->kind == K_SHIFT && g_ok.shift);
     sl_ui_surf_kind_t surf = ringed ? SL_UI_SURF_NIGHT_FLAT : dark ? SL_UI_SURF_NIGHT
                               : g_ok.hover == id ? SL_UI_SURF_RAISED_HI : SL_UI_SURF_RAISED;
     sl_ui_ctx_surface(ctx, surf, x, y, w, h, rad);
     uint8_t cr, cg, cb;
-    if (ringed || (k->kind == K_SHIFT && g_ok.shift)) {
+    if (ringed || lit || (k->kind == K_SHIFT && g_ok.shift)) {
         cr = sl_ui_runtime_color(SL_UI_COLOR_NEON)->r;
         cg = sl_ui_runtime_color(SL_UI_COLOR_NEON)->g;
         cb = sl_ui_runtime_color(SL_UI_COLOR_NEON)->b;
@@ -453,6 +501,7 @@ static void ok_draw_key(sl_ctx_t *ctx, sl_target_t *t, const ok_layout_t *L, uin
     switch (k->kind) {
     case K_SHIFT: ok_mask(ctx, t, g_ok.shift ? g_ok.shift_on_g : g_ok.shift_g, cx, cy, cr, cg, cb); return;
     case K_BACK: ok_mask(ctx, t, g_ok.back_g, cx, cy, cr, cg, cb); return;
+    case K_MIC: ok_mask(ctx, t, g_ok.mic_g, cx, cy, cr, cg, cb); return;
     case K_PAGE: ok_text(t, g_ok.small_f, cx, cy, g_ok.page ? "ABC" : "123", cr, cg, cb); return;
     case K_SPACE: ok_text(t, g_ok.small_f, cx, cy, sl_tr("osk.space"), cr, cg, cb); return;
     case K_ENTER: ok_text(t, g_ok.key_f, cx, cy, sl_tr("osk.enter"), cr, cg, cb); return;
@@ -467,6 +516,7 @@ static void ok_draw_hints(sl_ctx_t *ctx, sl_target_t *t, const ok_layout_t *L) {
     sl_ui_ctx_surface(ctx, SL_UI_SURF_RAISED, L->hint_x, L->hint_cy - ph / 2u, L->hint_w, ph, ph / 2u);
     int32_t x = (int32_t)L->hint_x + 18, cy = (int32_t)L->hint_cy;
     for (size_t i = 0u; i < OK_NHINTS; i++) {
+        if (OK_HINT_SKIP(i)) continue;
         x += (int32_t)sl_pad_hint_draw(ctx, t, k_hints[i].btn, x, cy) + 10;
         const char *what = sl_tr(k_hints[i].what);
         int32_t tw = (int32_t)sl_text_width(g_ok.hint_f, what);
@@ -540,6 +590,17 @@ static void ok_draw_line(sl_ctx_t *ctx, sl_target_t *t, const ok_layout_t *L) {
     int32_t kx = x + (int32_t)sl_text_width(f, head) + 2;
     uint32_t kh = ok_sc(L, 28u);
     sl_fill_rect(ctx, (uint32_t)kx, (uint32_t)(cy - (int32_t)kh / 2), 2u, kh, ink.r, ink.g, ink.b);
+    if (sl_dict_state() == SL_DICT_OFF) return;
+    // dictation: "Listening..." with the microphone (speak now), "Writing..." with the accent's dot
+    const char *st = sl_tr(sl_dict_state() == SL_DICT_WRITING ? "osk.writing" : "osk.listening");
+    int32_t sw = (int32_t)sl_text_width(g_ok.small_f, st);
+    int32_t sx = right - sw;
+    sl_text_draw(t, g_ok.small_f, sx, cy + (g_ok.small_f->ascent - g_ok.small_f->descent) / 2, st, sub.r, sub.g, sub.b);
+    if (sl_dict_state() != SL_DICT_WRITING) {
+        ok_mask(ctx, t, g_ok.mic20_g, sx - 10 - 10, cy, sub.r, sub.g, sub.b);
+    } else {
+        sl_ui_ctx_surface(ctx, SL_UI_SURF_NEON_HI, (uint32_t)(sx - 10 - 10), (uint32_t)(cy - 5), 10u, 10u, 5u);
+    }
 }
 
 static void ok_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void *userdata) {

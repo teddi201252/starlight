@@ -4700,6 +4700,34 @@ void sl_launcher_handle_release(sl_ctx_t *ctx) {
     g_dock_pressed = (size_t)-1;
 }
 
+// Dictated words into a search: after a space when it has some already, the
+// sentence's last full stop or punctuation left out ("Calculator." finds
+// Calculator), whole characters only. The new length.
+size_t sl_search_append(char *query, size_t cap, const char *text) {
+    size_t len = strlen(query);
+    while (*text == ' ') text++;
+    size_t n = strlen(text);
+    while (n && (text[n - 1u] == '.' || text[n - 1u] == '!' || text[n - 1u] == '?' || text[n - 1u] == ' ')) n--;
+    if (!n) return len;
+    if (len && query[len - 1u] != ' ' && len + 1u < cap) query[len++] = ' ';
+    if (len + n >= cap) n = cap - 1u - len;
+    while (n && ((unsigned char)text[n] & 0xC0u) == 0x80u) n--;   // never half a character
+    memcpy(query + len, text, n);
+    query[len + n] = '\0';
+    return len + n;
+}
+
+void sl_launcher_search_insert(sl_ctx_t *ctx, const char *text) {
+    if (!ctx || !text) return;
+    (void)sl_search_append(g_mgr_query, sizeof(g_mgr_query), text);
+    g_mgr_scroll = 0u;   // a new search starts at the top
+    sl_dock_set_hover_at(ctx, (size_t)-1, 0u);
+    sl_dock_layout_t L;
+    sl_dock_layout(ctx, &L);
+    sl_dock_dirty_panel(ctx, &L);
+    printf("starlight: app manager: search dictated, %u bytes\n", (unsigned)strlen(g_mgr_query));
+}
+
 void sl_windows_app_menu(sl_ctx_t *ctx) {
     sl_window_t *front = sl_window_get_focused();
     if (!ctx || !front || front->minimized || !front->task) return;

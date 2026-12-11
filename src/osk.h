@@ -25,3 +25,5 @@ int sl_osk_cursor(sl_ctx_t *ctx, uint32_t x, uint32_t y);
 int sl_osk_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l);
 // A layer: the keyboard and what the buttons do.
 void sl_osk_render(sl_ctx_t *ctx);
+// The dictation's state changed (dictate.c): the field's row again.
+void sl_osk_dictation_changed(sl_ctx_t *ctx);

@@ -67,6 +67,11 @@ int sl_app_host_has_caret(const void *userdata);
 /* The SLUI text field or area that has the keyboard (its id), 0: none
  * (the keyboard on the screen, osk.c). */
 uint32_t sl_app_host_text_focus(const void *userdata);
+// The focused text field on the screen (the part that shows): 1, or 0.
+int sl_app_host_text_rect(const sl_window_t *win, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
+/* Text into the field with the keyboard of win's app, at its caret, as a
+ * paste without the clipboard (the dictation's): 0 when it has none. */
+int sl_app_host_insert_text(sl_window_t *win, const char *text);
 /* That field's line with the caret (asterisks for a password), and its label:
  * the app's text drawn just above it, at its left edge ("" when none).
  * 0 when not known. */

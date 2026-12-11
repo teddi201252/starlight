@@ -5489,6 +5489,18 @@ uint32_t sl_app_host_text_focus(const void *userdata) {
     return shell->ui.ui.focused_id;   // only the text fields and areas take it
 }
 
+int sl_app_host_text_rect(const sl_window_t *win, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
+    if (!win || !win->task || !win->task->userdata) return 0;
+    const orbit_shell_t *shell = (const orbit_shell_t *)win->task->userdata;
+    if (!shell->initialized || !shell->ui.enabled || !shell->ui.ui.focused_id) return 0;
+    for (size_t i = 0u; i < shell->ui.cmd_count; i++) {
+        const orbit_ui_cmd_t *c = &shell->ui.cmds[i];
+        if (c->id == shell->ui.ui.focused_id && (c->type == ORBIT_UI_CMD_TEXT_INPUT || c->type == ORBIT_UI_CMD_TEXT_AREA))
+            return orbit_ui_cmd_rect(win, c, x, y, w, h) ? 1 : 0;
+    }
+    return 0;
+}
+
 int sl_app_host_text_line(const void *userdata, char *out, uint32_t cap, uint32_t *caret, char *label,
                           uint32_t label_cap) {
     const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
@@ -5523,6 +5535,20 @@ int sl_app_host_text_line(const void *userdata, char *out, uint32_t cap, uint32_
         }
     }
     return 1;
+}
+
+int sl_app_host_insert_text(sl_window_t *win, const char *text) {
+    orbit_shell_t *shell = win && win->task ? (orbit_shell_t *)win->task->userdata : NULL;
+    if (!shell || !shell->initialized || !shell->ui.enabled || !shell->ui.ui.focused_id || !text) return 0;
+    size_t n = strlen(text);
+    if (n >= sizeof(shell->ui.ui.insert_text)) n = sizeof(shell->ui.ui.insert_text) - 1u;
+    while (n && ((unsigned char)text[n] & 0xC0u) == 0x80u) n--;   // a whole character last
+    memcpy(shell->ui.ui.insert_text, text, n);
+    shell->ui.ui.insert_text[n] = '\0';
+    shell->ui.ui.insert_len = (uint32_t)n;
+    win->force_redraw = 1u;   // the next pass of its controls takes it
+    win->next_render_ns = 0ull;
+    return n > 0u;
 }
 
 int sl_app_host_has_caret(const void *userdata) {

@@ -20,6 +20,7 @@
 #include "gesture.h"
 #include "guide.h"
 #include "osk.h"
+#include "dictate.h"
 #include "artemis.h"
 #include "peos/thread.h"
 
@@ -1365,6 +1366,10 @@ int sl_handle_input(sl_ctx_t *ctx) {
     // The keyboard on the screen (osk.c): opened or closed; its keys clicked
     // become the keyboard's events here.
     sl_osk_input(ctx, &input);
+    // Caps+V (dictate.c): held listens into the field with the keys, let go writes
+    if (input.dictate & 1u) sl_dict_key(ctx, 1);
+    if (input.dictate & 2u) sl_dict_key(ctx, 0);
+    sl_dict_tick(ctx);
     // Artemis shown (artemis.c): everything is its own.
     if (sl_hub_input(ctx, &input)) return input.quit_requested ? 1 : 0;
     int gesture = sl_gesture_input(ctx, &input);
