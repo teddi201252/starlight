@@ -106,7 +106,7 @@ static void finish(sl_ctx_t *ctx, uint64_t now)
     g_in.active = 0;
     intro_pics_free(&g_in.pics);
     sl_dirty_mark_full();
-    if (ctx->hw_cursor) (void)peos_cursor_set_visible(1);
+    if (ctx->hw_cursor) (void)peos_cursor_set_visible(ctx->cursor_hidden ? 0 : 1);   // hidden by the controller's cross: stays so
     printf("starlight: start animation done: %u frames in %u ms (waited %u ms for the desktop), "
            "a frame %u us on average, the slowest %u us\n",
            g_in.frames, (unsigned)((now - g_in.t0) / 1000000u), (unsigned)(g_in.waited_ns / 1000000u),

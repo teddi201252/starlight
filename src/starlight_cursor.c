@@ -75,7 +75,7 @@ static int sl_hw_cursor_apply(sl_ctx_t *ctx, const uint8_t *rgba,
     if (hot_x >= w || hot_y >= h) return 0;
     if ((int64_t)peos_cursor_set_image_rgba(rgba, w, h, hot_x, hot_y) < 0) return 0;
     (void)peos_cursor_move_abs(ctx->cursor_x, ctx->cursor_y);
-    if ((int64_t)peos_cursor_set_visible(1) < 0) return 0;
+    if ((int64_t)peos_cursor_set_visible(ctx->cursor_hidden ? 0 : 1) < 0) return 0;   // the cross hides it
     ctx->hw_cursor = 1u;
     return 1;
 }
@@ -245,7 +245,7 @@ static int sl_cursor_apply_hw(sl_ctx_t *ctx) {
     uint32_t x, y, cx, cy;
     sl_cursor_hw_place(ctx, &x, &y, &cx, &cy);
     (void)peos_cursor_move_abs(x, y);
-    if ((int64_t)peos_cursor_set_visible(1) < 0) return 0;
+    if ((int64_t)peos_cursor_set_visible(ctx->cursor_hidden ? 0 : 1) < 0) return 0;   // the cross hides it
     ctx->hw_cursor = 1u;
     return 1;
 }

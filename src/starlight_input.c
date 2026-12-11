@@ -463,6 +463,7 @@ int sl_input_poll(sl_ctx_t *ctx, sl_input_frame_t *out) {
             ctx->pad_ndirs = (uint8_t)nd;
             if (want_manager && sl_hub_shown(ctx)) sl_hub_search(ctx);   // Y in Artemis: its search
             else if (want_manager) sl_launcher_key_toggle(ctx);
+            if (sl_gamepad_take_app_menu()) sl_windows_app_menu(ctx);
         }
         uint32_t kn = (uint32_t)n;
         int32_t wy = mev.wheel_y;

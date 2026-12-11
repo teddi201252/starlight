@@ -15,6 +15,7 @@
 #include "sysmenu.h"
 #include "ui_sdk.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -590,6 +591,10 @@ static void gh_type(sl_ctx_t *ctx, const peos_input_event_t *ev) {
 
 int sl_hub_input(sl_ctx_t *ctx, sl_input_frame_t *in) {
     static gh_layout_t L;
+    if (ctx && ctx->cursor_hidden && g_gh.hover) {   // the pointer hidden (the cross): nothing under it
+        g_gh.hover = 0u;
+        gh_dirty(ctx);
+    }
     if (g_gh.tell_fs && ctx) {   // the app opened from Artemis has shown itself: it is told
         sl_window_t *fs = sl_windows_fullscreen(ctx);
         const app_instance_t *task = fs ? fs->task : NULL;
@@ -680,7 +685,7 @@ int sl_hub_cursor(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     static gh_layout_t L;
     gh_layout(ctx, &L);
     const sl_focus_item_t *it = gh_piece_at(&L, x, y);
-    uint32_t id = it ? it->id : 0u;
+    uint32_t id = it && !ctx->cursor_hidden ? it->id : 0u;   // no pointer shown: nothing under it
     if (id != g_gh.hover) {   // the piece under the mouse lit (design: "Sotto il mouse")
         g_gh.hover = id;
         gh_dirty(ctx);
@@ -697,6 +702,34 @@ static void gh_tile_hover(sl_ctx_t *ctx, sl_target_t *t, uint32_t id, int32_t x,
     if (!e) return;
     gh_rgb_t n = gh_col(SL_UI_COLOR_NEON);
     sl_blit_mask(t, sl_skin_data(&ctx->skin, e), e->width, e->height, e->width, x, y, n.r, n.g, n.b, 115u);   // 45%
+}
+
+// A cover under the mouse: the same thin ring, at the cover's size (any
+// size: its 1 px rounded outline made once and kept while the size stays).
+static void gh_cover_hover(sl_target_t *t, uint32_t id, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t r) {
+    if (g_gh.hover != id || !id || w < 4u || h < 4u) return;
+    static uint8_t *mask;
+    static uint32_t mw, mh, mr;
+    if (!mask || mw != w || mh != h || mr != r) {
+        free(mask);
+        mask = (uint8_t *)malloc((size_t)w * h);
+        if (!mask) return;
+        mw = w, mh = h, mr = r;
+        float hx = (float)w / 2.0f - 0.5f, hy = (float)h / 2.0f - 0.5f, rad = (float)r - 0.5f;
+        for (uint32_t j = 0u; j < h; j++) {
+            for (uint32_t i = 0u; i < w; i++) {
+                float qx = fabsf((float)i + 0.5f - (float)w / 2.0f) - (hx - rad);
+                float qy = fabsf((float)j + 0.5f - (float)h / 2.0f) - (hy - rad);
+                float ox = qx > 0.0f ? qx : 0.0f, oy = qy > 0.0f ? qy : 0.0f;
+                float in = qx > qy ? qx : qy;
+                float d = sqrtf(ox * ox + oy * oy) + (in < 0.0f ? in : 0.0f) - rad;   // 0 on the line
+                float a = 1.0f - fabsf(d);
+                mask[(size_t)j * w + i] = (uint8_t)(a <= 0.0f ? 0.0f : a * 255.0f + 0.5f);
+            }
+        }
+    }
+    gh_rgb_t n = gh_col(SL_UI_COLOR_NEON);
+    sl_blit_mask(t, mask, w, h, w, x, y, n.r, n.g, n.b, 115u);   // 45%, as on the tiles
 }
 
 static sl_ui_surf_kind_t gh_raised(uint32_t id) {
@@ -794,6 +827,8 @@ static void gh_draw_home(sl_ctx_t *ctx, sl_target_t *t, const gh_layout_t *L) {
         int big = (int)i == L->chosen;
         gh_cover(ctx, t, L->covers[i], L->cover_x[i], L->cover_y[i], L->cover_w[i], L->cover_h[i], big ? 30u : 28u,
                  sl_hub_app_open(L->covers[i]));
+        gh_cover_hover(t, GH_ID(GS_COVER, i), (int32_t)L->cover_x[i], (int32_t)L->cover_y[i], L->cover_w[i],
+                       L->cover_h[i], big ? 30u : 28u);
         const slsk_font_t *f = big ? g_gh.f_19m : g_gh.f_17;
         (void)gh_text(t, f, (int32_t)L->cover_x[i], (int32_t)(L->cover_y[i] + L->cover_h[i] + 16u + 12u),
                       sl_hub_app_title(L->covers[i]), ink);

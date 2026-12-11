@@ -105,6 +105,7 @@ static int8_t g_nav_held = -1;    // a direction held: it repeats
 static uint64_t g_nav_next_ns;
 static uint8_t g_toggle_ring;     // LB or RB pressed: swap at the next frame
 static uint8_t g_want_manager;    // Y pressed: the app manager opens or closes
+static uint8_t g_want_app_menu;   // Menu on the app in front: its menu from the dock
 static uint8_t g_mode_known;      // the keys mode just began: ring or app to be decided
 #define SL_PAD_NAV_DELAY_NS 350000000ull
 #define SL_PAD_NAV_EVERY_NS 110000000ull
@@ -128,7 +129,7 @@ void sl_gamepad_wake(void) {
     if (g_fd >= 0) sl_wake_fd(g_fd);
     // The desktop's part: keys not taken yet, or a stick that moves the pointer.
     if (g_keyq_n || g_log_pos || g_btnq_n || g_navq_n || g_toggle_ring || g_want_manager || g_guide_pressed ||
-        g_osk_shift || g_osk_hide || g_lbrb)
+        g_osk_shift || g_osk_hide || g_lbrb || g_want_app_menu)
         sl_wake_at(peos_time_ns());
     else if (g_nav_held >= 0 && g_ring && !g_target) sl_wake_at(g_nav_next_ns);
     else if (g_moving && !g_target) sl_wake_at(peos_time_ns() + 16000000ull);
@@ -426,6 +427,9 @@ static void sl_pad_desk_state(uint32_t slot, const peos_gamepad_state_t *st) {
     if (down & (PEOS_GAMEPAD_BTN_X | PEOS_GAMEPAD_BTN_MENU)) {
         d->x_click = (!g_keys_mode || g_ring) ? 1u : 0u;
         if (d->x_click) g_desk_buttons |= 2u;
+        // the cross on the app: Menu opens the app's menu (the one of its
+        // dock tile, the same for every app: plan, question 13)
+        else if ((down & PEOS_GAMEPAD_BTN_MENU) && !g_hub) g_want_app_menu = 1u;
     }
     if ((up & (PEOS_GAMEPAD_BTN_X | PEOS_GAMEPAD_BTN_MENU)) &&
         !(now_b & (PEOS_GAMEPAD_BTN_X | PEOS_GAMEPAD_BTN_MENU)) && d->x_click) {
@@ -524,6 +528,12 @@ void sl_gamepad_desk_ring(int has_window, int modal, int focus_changed, uint8_t 
     for (uint32_t i = 0u; i < g_navq_n; i++) dirs[i] = g_navq[i];
     *ndirs = g_navq_n;
     g_navq_n = 0u;
+}
+
+int sl_gamepad_take_app_menu(void) {
+    int m = g_want_app_menu;
+    g_want_app_menu = 0u;
+    return m;
 }
 
 int sl_gamepad_take_guide(void) {

@@ -10,6 +10,8 @@
 #include "render/pixels.h"
 #include "ui_sdk.h"
 
+#include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -28,6 +30,9 @@
 #define OK_HINT_GAP 28u
 #define OK_ROWS 4u
 #define OK_COLS 12u
+#define OK_LINE_H 56u        // the row with the field's text (an app's field)
+#define OK_LINE_PAD 26u
+#define OK_LINE_GAP 18u      // the app's name to the text
 
 enum { K_CHAR = 0, K_SHIFT, K_BACK, K_PAGE, K_SPACE, K_ENTER };
 enum { T_NONE = 0, T_APP, T_SEARCH, T_HUB };
@@ -47,6 +52,7 @@ typedef struct {
     uint32_t nrow[OK_ROWS];
     ok_key_t key[OK_ROWS][OK_COLS];
     uint32_t kx[OK_ROWS][OK_COLS], kw[OK_ROWS][OK_COLS], ky[OK_ROWS], kh;
+    uint32_t lx, ly, lw, lh;             // the field's line (lh 0: none)
 } ok_layout_t;
 
 static struct {
@@ -61,7 +67,11 @@ static struct {
     const void *win, *seen_win;
     uint32_t fid, seen_fid;
     uint8_t seen_hub;                    // Artemis's search was typing in
-    const slsk_font_t *key_f, *small_f, *hint_f, *btn_f;
+    const slsk_font_t *key_f, *small_f, *hint_f, *btn_f, *caps_f;
+    // an app's field: its line as the keyboard shows it, and its label (else the app's name)
+    char line[160];
+    uint32_t caret;
+    char app[64];
     const slsk_entry_t *shift_g, *shift_on_g, *back_g;
 } g_ok = { .hover = -1 };
 
@@ -72,9 +82,9 @@ static uint32_t ok_sc(const ok_layout_t *L, uint32_t v) {
 static int ok_fonts(sl_ctx_t *ctx) {
     if (g_ok.key_f) return 1;
     if (!ctx->skin_loaded) return 0;
-    const char *names[4] = { "ui-24", "ui-17", "ui-16", "ui-13-semi" };
-    const slsk_font_t *f[4];
-    for (int i = 0; i < 4; i++) {
+    const char *names[5] = { "ui-24", "ui-17", "ui-16", "ui-13-semi", "ui-13" };
+    const slsk_font_t *f[5];
+    for (int i = 0; i < 5; i++) {
         const slsk_entry_t *e = sl_skin_find(&ctx->skin, names[i]);
         if (!e) return 0;
         f[i] = sl_skin_font(&ctx->skin, e);
@@ -83,6 +93,7 @@ static int ok_fonts(sl_ctx_t *ctx) {
     g_ok.small_f = f[1];
     g_ok.hint_f = f[2];
     g_ok.btn_f = f[3];
+    g_ok.caps_f = f[4];
     g_ok.shift_g = sl_skin_find(&ctx->skin, "kb-shift");
     g_ok.shift_on_g = sl_skin_find(&ctx->skin, "kb-shift-on");
     g_ok.back_g = sl_skin_find(&ctx->skin, "kb-back");
@@ -143,6 +154,10 @@ static void ok_layout(const sl_ctx_t *ctx, ok_layout_t *L) {
     uint32_t gap = ok_sc(L, OK_KEY_GAP), rgap = ok_sc(L, OK_ROW_GAP);
     L->pw = ok_sc(L, OK_PANEL_W);
     L->ph = 2u * ok_sc(L, OK_PAD_Y) + OK_ROWS * L->kh + (OK_ROWS - 1u) * rgap;
+    // an app's field: at the top, its text (the field itself may be under
+    // the keyboard; design "La tastiera sopra un campo di un'app")
+    uint32_t line = g_ok.target == T_APP ? ok_sc(L, OK_LINE_H) + rgap : 0u;
+    L->ph += line;
     L->px = (ctx->fb.width - L->pw) / 2u;
     uint32_t bottom = ok_sc(L, OK_BOTTOM);
     L->py = ctx->fb.height > L->ph + bottom ? ctx->fb.height - bottom - L->ph : 0u;
@@ -150,7 +165,13 @@ static void ok_layout(const sl_ctx_t *ctx, ok_layout_t *L) {
         uint32_t rw = 0u;
         for (uint32_t c = 0u; c < L->nrow[r]; c++) rw += ok_sc(L, L->key[r][c].w) + (c ? gap : 0u);
         uint32_t x = L->px + (L->pw > rw ? (L->pw - rw) / 2u : 0u);
-        L->ky[r] = L->py + ok_sc(L, OK_PAD_Y) + r * (L->kh + rgap);
+        L->ky[r] = L->py + ok_sc(L, OK_PAD_Y) + line + r * (L->kh + rgap);
+        if (r == 0u && line) {   // as wide as the first row of keys
+            L->lx = x;
+            L->lw = rw;
+            L->ly = L->py + ok_sc(L, OK_PAD_Y);
+            L->lh = ok_sc(L, OK_LINE_H);
+        }
         for (uint32_t c = 0u; c < L->nrow[r]; c++) {
             L->kx[r][c] = x;
             L->kw[r][c] = ok_sc(L, L->key[r][c].w);
@@ -203,7 +224,9 @@ static void ok_dirty(sl_ctx_t *ctx) {
 
 static void ok_set_open(sl_ctx_t *ctx, int open, uint8_t target) {
     if ((uint8_t)(open ? 1u : 0u) == g_ok.open) return;
-    if (open) ok_dirty(ctx);   // its place before it shows
+    ok_dirty(ctx);   // its place: before it shows, or all it covered (the field's row too)
+    g_ok.line[0] = '\0';
+    g_ok.app[0] = '\0';
     g_ok.open = open ? 1u : 0u;
     g_ok.target = open ? target : (uint8_t)T_NONE;
     g_ok.page = 0u;
@@ -319,6 +342,21 @@ void sl_osk_input(sl_ctx_t *ctx, sl_input_frame_t *in) {
     if (lt) {
         g_ok.shift ^= 1u;
         ok_dirty(ctx);
+    }
+    if (g_ok.target == T_APP && front && front->task && front->task->userdata) {   // the field's text changed: its row again
+        char line[160], label[64];
+        uint32_t caret = 0u;
+        if (!sl_app_host_text_line(front->task->userdata, line, sizeof(line), &caret, label, sizeof(label)))
+            line[0] = label[0] = '\0';
+        if (!label[0]) snprintf(label, sizeof(label), "%s", front->title);   // no label over it: the app's name
+        if (strcmp(line, g_ok.line) != 0 || caret != g_ok.caret || strcmp(label, g_ok.app) != 0) {
+            snprintf(g_ok.line, sizeof(g_ok.line), "%s", line);
+            snprintf(g_ok.app, sizeof(g_ok.app), "%s", label);
+            printf("starlight: osk: field label %s\n", label);
+            g_ok.caret = caret;
+            printf("starlight: osk: field line, %u bytes\n", (unsigned)strlen(line));   // never the text itself
+            ok_dirty(ctx);
+        }
     }
     // the ring moved to another key: both drawn again
     uint32_t ring = sl_focus_current();
@@ -437,6 +475,73 @@ static void ok_draw_hints(sl_ctx_t *ctx, sl_target_t *t, const ok_layout_t *L) {
     }
 }
 
+// The accent's 2 px line around the field's row (as a field with the keys).
+static void ok_draw_outline(sl_target_t *t, int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t r) {
+    static uint8_t *mask;
+    static uint32_t mw, mh;
+    uint32_t W = w + 4u, H = h + 4u;
+    if (!mask || mw != W || mh != H) {
+        free(mask);
+        mask = (uint8_t *)malloc((size_t)W * H);
+        if (!mask) return;
+        mw = W, mh = H;
+        float hx = (float)w / 2.0f, hy = (float)h / 2.0f, rad = (float)r;
+        for (uint32_t j = 0u; j < H; j++) {
+            for (uint32_t i = 0u; i < W; i++) {
+                float qx = fabsf((float)i + 0.5f - (float)W / 2.0f) - (hx - rad);
+                float qy = fabsf((float)j + 0.5f - (float)H / 2.0f) - (hy - rad);
+                float ox = qx > 0.0f ? qx : 0.0f, oy = qy > 0.0f ? qy : 0.0f;
+                float in = qx > qy ? qx : qy;
+                float d = sqrtf(ox * ox + oy * oy) + (in < 0.0f ? in : 0.0f) - rad;   // 0 on the field's edge
+                float a = d + 0.5f < 2.5f - d ? d + 0.5f : 2.5f - d;
+                mask[(size_t)j * W + i] = (uint8_t)(a <= 0.0f ? 0.0f : a >= 1.0f ? 255.0f : a * 255.0f + 0.5f);
+            }
+        }
+    }
+    sl_ui_color_t n = *sl_ui_runtime_color(SL_UI_COLOR_NEON);
+    sl_blit_mask(t, mask, W, H, W, x - 2, y - 2, n.r, n.g, n.b, 255u);
+}
+
+// The field's row: its label in capitals (else the app's name), its text and the caret.
+static void ok_draw_line(sl_ctx_t *ctx, sl_target_t *t, const ok_layout_t *L) {
+    if (!L->lh) return;
+    sl_ui_ctx_surface(ctx, SL_UI_SURF_INSET, L->lx, L->ly, L->lw, L->lh, L->lh / 2u);
+    ok_draw_outline(t, (int32_t)L->lx, (int32_t)L->ly, L->lw, L->lh, L->lh / 2u);
+    int32_t cy = (int32_t)(L->ly + L->lh / 2u);
+    int32_t x = (int32_t)(L->lx + ok_sc(L, OK_LINE_PAD));
+    sl_ui_color_t sub = *sl_ui_runtime_color(SL_UI_COLOR_TEXT_SECONDARY), ink = *sl_ui_runtime_color(SL_UI_COLOR_TEXT_PRIMARY);
+    const slsk_font_t *cf = g_ok.caps_f, *f = g_ok.key_f;
+    char ch[8];
+    for (size_t i = 0u; g_ok.app[i];) {   // capitals, a tenth of their size apart (as the design's caps)
+        size_t n = 1u, k = 0u;
+        unsigned char b = (unsigned char)g_ok.app[i];
+        n = b >= 0xF0u ? 4u : b >= 0xE0u ? 3u : b >= 0xC0u ? 2u : 1u;
+        for (; k < n && g_ok.app[i + k]; k++) ch[k] = g_ok.app[i + k];
+        ch[k] = '\0';
+        if (k == 1u && ch[0] >= 'a' && ch[0] <= 'z') ch[0] = (char)(ch[0] - 32);
+        sl_text_draw(t, cf, x, cy + (cf->ascent - cf->descent) / 2, ch, sub.r, sub.g, sub.b);
+        x += (int32_t)sl_text_width(cf, ch) + 1;
+        i += k;
+    }
+    x += (int32_t)ok_sc(L, OK_LINE_GAP) - 1;
+    // long: what is before the caret goes, as much as it must
+    int32_t right = (int32_t)(L->lx + L->lw - ok_sc(L, OK_LINE_PAD));
+    const char *s = g_ok.line;
+    uint32_t caret = g_ok.caret;
+    while (*s && x + (int32_t)sl_text_width(f, s) > right && caret > 0u) {
+        size_t n = 1u;
+        while (s[n] && ((unsigned char)s[n] & 0xC0u) == 0x80u) n++;
+        s += n;
+        caret = caret > n ? caret - (uint32_t)n : 0u;
+    }
+    sl_text_draw(t, f, x, cy + (f->ascent - f->descent) / 2, s, ink.r, ink.g, ink.b);
+    char head[160];
+    snprintf(head, sizeof(head), "%.*s", (int)caret, s);
+    int32_t kx = x + (int32_t)sl_text_width(f, head) + 2;
+    uint32_t kh = ok_sc(L, 28u);
+    sl_fill_rect(ctx, (uint32_t)kx, (uint32_t)(cy - (int32_t)kh / 2), 2u, kh, ink.r, ink.g, ink.b);
+}
+
 static void ok_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void *userdata) {
     sl_ctx_t *ctx = (sl_ctx_t *)userdata;
     sl_clip_set(ctx, x, y, w, h);
@@ -445,6 +550,7 @@ static void ok_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void *u
     ok_layout(ctx, &L);
     ok_hint_pill(ctx, &L);
     sl_ui_ctx_surface(ctx, SL_UI_SURF_RAISED, L.px, L.py, L.pw, L.ph, ok_sc(&L, OK_PANEL_R));
+    ok_draw_line(ctx, &t, &L);
     uint32_t ring = sl_focus_current();
     for (uint32_t r = 0u; r < OK_ROWS; r++)
         for (uint32_t c = 0u; c < L.nrow[r]; c++) ok_draw_key(ctx, &t, &L, r, c, ring);

@@ -28,7 +28,7 @@ uint8_t sl_energy_screen_off(void) { return g_en.off; }
 static void sl_energy_screen_on(sl_ctx_t *ctx) {
     g_en.off = 0u;
     if (g_en.off_light >= 0) (void)peos_backlight_set((uint32_t)g_en.off_light);
-    if (ctx->hw_cursor) (void)peos_cursor_set_visible(1);
+    if (ctx->hw_cursor) (void)peos_cursor_set_visible(ctx->cursor_hidden ? 0 : 1);   // hidden by the controller's cross: stays so
     sl_dirty_mark_full();
     printf("starlight: screen on\n");
 }

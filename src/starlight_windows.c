@@ -1,3 +1,4 @@
+#include "render/svg_icon.h"
 #include "ui_sdk.h"
 #include "notify.h"
 #include "music.h"
@@ -133,6 +134,7 @@ typedef struct {
     // 112 (Artemis's tiles and covers), or NULL
 #define SL_OWN_ICONS 5
     uint8_t *own_icon[SL_OWN_ICONS];
+    uint8_t svg_tried;              // Artemis's sizes drawn from the SVG (bit per size): tried once
     char initial[8];                // else its initial, on the blank tile
     // Its cover (app.ini cover=, Artemis): the picture read once, and
     // scaled with its corners rounded at the sizes Artemis draws it.
@@ -2832,6 +2834,7 @@ static int sl_launcher_reconcile_catalog(sl_ctx_t *ctx,
             *item = g_launcher_items[old_index];
             g_launcher_items[old_index].icon_image.data = NULL;
             for (int k = 0; k < SL_OWN_ICONS; k++) g_launcher_items[old_index].own_icon[k] = NULL;   // moved with the item
+            g_launcher_items[old_index].svg_tried = 0u;
             peos_memset(&g_launcher_items[old_index].cover_src, 0, sizeof(g_launcher_items[old_index].cover_src));
             peos_memset(g_launcher_items[old_index].cover, 0, sizeof(g_launcher_items[old_index].cover));
             if (strcmp(item->cover_path, entry->app.cover) != 0) sl_launcher_cover_free(item);   // a new picture
@@ -4474,6 +4477,15 @@ void sl_hub_draw_app(sl_ctx_t *ctx, const sl_target_t *t, size_t i, int kind, in
         }
     }
     uint8_t *own = item->own_icon[2 + kind];
+    // a system app's icon at Artemis's sizes (56, 112): drawn from its SVG
+    // the first time, as tools/slskin would, not kept in the skin
+    if (!own && key && kind != 1 && !(item->svg_tried & (1u << kind))) {
+        item->svg_tried |= (uint8_t)(1u << kind);
+        char path[96];
+        snprintf(path, sizeof(path), "%s/%s.svg", SL_RESOURCE_ICON_DIR, key);
+        own = item->own_icon[2 + kind] = sl_svg_icon(path, icon_px[kind]);
+        if (!own) printf("starlight: artemis: no icon at %s\n", path);
+    }
     if (own) {
         uint32_t is = icon_px[kind];
         slsk_entry_t fake;
@@ -4683,6 +4695,25 @@ void sl_launcher_handle_release(sl_ctx_t *ctx) {
     if (g_dock_pressed == (size_t)-1) return;
     sl_dock_dirty_item(ctx, g_dock_pressed);
     g_dock_pressed = (size_t)-1;
+}
+
+void sl_windows_app_menu(sl_ctx_t *ctx) {
+    sl_window_t *front = sl_window_get_focused();
+    if (!ctx || !front || front->minimized || !front->task) return;
+    sl_launcher_item_t *item = sl_launcher_item_for_task(front->task);
+    if (!item) return;
+    size_t index = (size_t)(item - g_launcher_items);
+    // by its tile in the dock, as a right click there; else at the window's corner
+    sl_dock_layout_t L;
+    sl_dock_layout(ctx, &L);
+    uint32_t ax = front->x + 24u, ay = front->y + 24u;
+    for (size_t k = 0u; k < L.count; k++) {
+        if (L.item[k] != index) continue;
+        ax = L.px + L.pw / 2u;
+        ay = L.tile_y[k] + SL_DOCK_TILE / 2u;
+    }
+    sl_launcher_context_open(ctx, index, ax, ay);
+    printf("starlight: pad: menu of %s\n", item->title);
 }
 
 int sl_launcher_handle_right_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {

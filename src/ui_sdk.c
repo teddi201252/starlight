@@ -573,6 +573,38 @@ static uint8_t sl_ui_field_is_secret(const sl_ui_ctx_t *ui, uint32_t id) {
     return ui && ui->field_secret && ui->field_secret(ui->field_menu_app_user, id);
 }
 
+// The focused field's line with the caret, as the keyboard on the screen
+// shows it (ui_sdk.h field_line): the caret's line of a text area, the end
+// near the caret when it is long, asterisks for a password.
+static void sl_ui_field_line_note(sl_ui_ctx_t *ui, uint32_t id, const char *text) {
+    uint32_t caret = ui->text_caret_pos, len = (uint32_t)strlen(text);
+    if (caret > len) caret = len;
+    uint32_t a = caret, b = caret;
+    while (a > 0u && text[a - 1u] != '\n') a--;
+    while (b < len && text[b] != '\n') b++;
+    uint8_t secret = sl_ui_field_is_secret(ui, id);
+    uint32_t cap = (uint32_t)sizeof(ui->field_line) - 1u;
+    // long: keep what ends at the caret (UTF-8 whole)
+    while (caret - a > cap - 8u) {
+        a++;
+        while (a < caret && ((unsigned char)text[a] & 0xC0u) == 0x80u) a++;
+    }
+    uint32_t n = 0u, at = 0u;
+    for (uint32_t p = a; p < b && n < cap;) {
+        if (p == caret) at = n;
+        uint32_t q = p + 1u;
+        while (q < b && ((unsigned char)text[q] & 0xC0u) == 0x80u) q++;
+        if (secret) ui->field_line[n++] = '*';
+        else if (n + (q - p) <= cap) { memcpy(ui->field_line + n, text + p, q - p); n += q - p; }
+        else break;
+        p = q;
+    }
+    if (caret >= b) at = n;
+    ui->field_line[n] = '\0';
+    ui->field_line_caret = at;
+    ui->field_line_id = id;
+}
+
 static uint8_t sl_ui_clipboard_copy_selection(const sl_ui_ctx_t *ui, uint32_t id, const char *text) {
     uint32_t sel_start = 0u, sel_end = 0u;
     if (!ui || !text) return 0u;
@@ -2268,6 +2300,7 @@ uint8_t sl_ui_text_input_state(sl_ui_ctx_t *ui, uint32_t id,
     }
 
     if (enabled && ui->focused_id == id) sl_ui_undo_record(ui, id, text, ui->text_caret_pos);
+    if (enabled && ui->focused_id == id) sl_ui_field_line_note(ui, id, text);
     if (enabled && ui->focused_id == id) ui->field_focus_seen = id;   // the next click into it places the caret
     else if (ui->field_focus_seen == id) ui->field_focus_seen = 0u;
 
@@ -2793,6 +2826,7 @@ uint8_t sl_ui_text_area_state(sl_ui_ctx_t *ui, uint32_t id,
     }
 
     if (enabled && ui->focused_id == id) sl_ui_undo_record(ui, id, text, ui->text_caret_pos);
+    if (enabled && ui->focused_id == id) sl_ui_field_line_note(ui, id, text);
 
     sl_ui_control_state_t state = SL_UI_STATE_NORMAL;
     if (!enabled) state = SL_UI_STATE_DISABLED;

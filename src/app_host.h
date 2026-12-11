@@ -67,6 +67,11 @@ int sl_app_host_has_caret(const void *userdata);
 /* The SLUI text field or area that has the keyboard (its id), 0: none
  * (the keyboard on the screen, osk.c). */
 uint32_t sl_app_host_text_focus(const void *userdata);
+/* That field's line with the caret (asterisks for a password), and its label:
+ * the app's text drawn just above it, at its left edge ("" when none).
+ * 0 when not known. */
+int sl_app_host_text_line(const void *userdata, char *out, uint32_t cap, uint32_t *caret, char *label,
+                          uint32_t label_cap);
 // The app holds the pointer (a game hid it over its pixels, a press is
 // followed): no mouse gestures (gesture.c).
 int sl_app_host_holds_pointer(const void *userdata);

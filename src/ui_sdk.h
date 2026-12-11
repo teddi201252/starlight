@@ -53,6 +53,11 @@ typedef struct {
     uint8_t wheel_consumed;
     uint32_t active_id;
     uint32_t focused_id;
+    // The field with the keyboard as last drawn: its line with the caret
+    // (asterisks for a password), for the keyboard on the screen's row.
+    uint32_t field_line_id;
+    char field_line[160];
+    uint32_t field_line_caret;           // bytes into field_line
     uint32_t clipboard_cmds;
     uint8_t shift_down;
     uint8_t caps_lock_on;

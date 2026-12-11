@@ -5489,6 +5489,42 @@ uint32_t sl_app_host_text_focus(const void *userdata) {
     return shell->ui.ui.focused_id;   // only the text fields and areas take it
 }
 
+int sl_app_host_text_line(const void *userdata, char *out, uint32_t cap, uint32_t *caret, char *label,
+                          uint32_t label_cap) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    if (!shell || !shell->initialized || !shell->ui.enabled || !out || cap == 0u) return 0;
+    const sl_ui_ctx_t *ui = &shell->ui.ui;
+    if (!ui->focused_id || ui->field_line_id != ui->focused_id) return 0;
+    snprintf(out, cap, "%s", ui->field_line);
+    *caret = ui->field_line_caret < cap ? ui->field_line_caret : cap - 1u;
+    if (label && label_cap) {
+        // Its label as one reads it: the text the app draws just above the
+        // field, starting where the field starts (a caps line over it).
+        label[0] = '\0';
+        const orbit_ui_cmd_t *field = NULL;
+        for (size_t i = 0u; i < shell->ui.cmd_count && !field; i++) {
+            const orbit_ui_cmd_t *c = &shell->ui.cmds[i];
+            if (c->id == ui->focused_id && (c->type == ORBIT_UI_CMD_TEXT_INPUT || c->type == ORBIT_UI_CMD_TEXT_AREA))
+                field = c;
+        }
+        uint32_t best = 0xFFFFFFFFu;
+        for (size_t i = 0u; field && i < shell->ui.cmd_count; i++) {
+            const orbit_ui_cmd_t *c = &shell->ui.cmds[i];
+            if ((c->type != ORBIT_UI_CMD_LABEL && c->type != ORBIT_UI_CMD_LABEL_THEME) || !c->text || !c->text[0] ||
+                c->align != 0u || c->y >= field->y || field->y - c->y > 48u)
+                continue;
+            uint32_t dx = c->x > field->x ? c->x - field->x : field->x - c->x;
+            if (dx > 8u) continue;
+            uint32_t d = field->y - c->y;
+            if (d < best) {
+                best = d;
+                snprintf(label, label_cap, "%s", c->text);
+            }
+        }
+    }
+    return 1;
+}
+
 int sl_app_host_has_caret(const void *userdata) {
     const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
     if (!shell || !shell->initialized) return 0;

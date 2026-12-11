@@ -27,3 +27,5 @@
 #define SL_RESOURCE_COPYEFF_WAV SL_RESOURCE_ROOT "/copyeff.wav"
 #define SL_RESOURCE_APP_PLACEHOLDER SL_RESOURCE_ROOT "/app_placeholder.png"
 #define SL_RESOURCE_SKIN SL_RESOURCE_ROOT "/skin/skin.slsk"
+// The app icons' SVGs: Artemis draws its sizes (56, 112) from them, not the skin.
+#define SL_RESOURCE_ICON_DIR SL_RESOURCE_ROOT "/skin/icons"
