@@ -16,6 +16,12 @@
 #include "ui_sdk.h"
 
 #define INTRO_TURN_NS 12000000000ull   // waiting: a turn in 12 s
+// The most the start moves on from one frame to the next. A frame that comes
+// later (Starlight busy: loading the apps took 1.8 s right after the first
+// frame, 2026-12-11) takes it up from there instead of skipping ahead: the
+// sun used to be past its rise before the second frame. Slow machines (QEMU
+// without KVM, a frame in 176 ms) keep their pace.
+#define INTRO_STEP_MAX_NS 120000000ull
 
 static struct {
     int active;
@@ -23,6 +29,8 @@ static struct {
     int full;              // the next frame redraws the whole screen
     uint64_t t0;           // the start's time 0 (moved on while it waited)
     uint64_t wait_since;   // waiting for the desktop: since when (0 not)
+    uint64_t last_tick;    // the last frame's time
+    uint64_t held_ns;      // how much later than planned, frames that came late
     intro_pics_t pics;
     intro_frame_t frame;
     intro_box_t last;      // what the last frame drew
@@ -77,12 +85,13 @@ void sl_intro_init(sl_ctx_t *ctx)
     g_in.active = 1;
     g_in.full = 1;
     g_in.frames = 0;
-    g_in.work_ns = g_in.worst_ns = g_in.waited_ns = 0;
+    g_in.work_ns = g_in.worst_ns = g_in.waited_ns = g_in.held_ns = 0;
     g_in.wait_since = 0;
     // turned off: straight to the fade
     g_in.t0 = peos_time_ns() - (g_in.pieces ? 0ull : (uint64_t)INTRO_T_DESK_0 * 1000000ull);
     if (ctx->hw_cursor) (void)peos_cursor_set_visible(0);
-    frame_now(ctx, peos_time_ns());
+    g_in.last_tick = peos_time_ns();
+    frame_now(ctx, g_in.last_tick);
     printf("starlight: start animation %s, %s, %ux%u\n", g_in.pieces ? "on" : "off (the fade alone)",
            sl_ui_runtime_night() ? "night" : "day", (unsigned)ctx->fb.width, (unsigned)ctx->fb.height);
     if (g_in.hold_ms >= 0)
@@ -107,9 +116,10 @@ static void finish(sl_ctx_t *ctx, uint64_t now)
     intro_pics_free(&g_in.pics);
     sl_dirty_mark_full();
     if (ctx->hw_cursor) (void)peos_cursor_set_visible(ctx->cursor_hidden ? 0 : 1);   // hidden by the controller's cross: stays so
-    printf("starlight: start animation done: %u frames in %u ms (waited %u ms for the desktop), "
+    printf("starlight: start animation done: %u frames in %u ms (waited %u ms for the desktop, %u ms for late frames), "
            "a frame %u us on average, the slowest %u us\n",
            g_in.frames, (unsigned)((now - g_in.t0) / 1000000u), (unsigned)(g_in.waited_ns / 1000000u),
+           (unsigned)(g_in.held_ns / 1000000u),
            g_in.frames ? (unsigned)(g_in.work_ns / g_in.frames / 1000u) : 0u, (unsigned)(g_in.worst_ns / 1000u));
 }
 
@@ -118,6 +128,13 @@ void sl_intro_tick(sl_ctx_t *ctx)
     if (!g_in.active)
         return;
     uint64_t now = peos_time_ns();
+    if (now - g_in.last_tick > INTRO_STEP_MAX_NS) {   // a late frame: on from where it was
+        uint64_t lost = now - g_in.last_tick - INTRO_STEP_MAX_NS;
+        g_in.t0 += lost;
+        g_in.held_ns += lost;
+        if (g_in.wait_since) g_in.wait_since += lost;
+    }
+    g_in.last_tick = now;
     float t = intro_t(now);
     if (g_in.wait_since) {
         if (!sl_skin_colors_busy()) {   // ready: on with the fade, from where it stopped
