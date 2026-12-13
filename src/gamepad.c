@@ -391,8 +391,12 @@ static void sl_pad_desk_state(uint32_t slot, const peos_gamepad_state_t *st) {
             {PEOS_GAMEPAD_BTN_B, PEOS_KEY_BACKSPACE}, {PEOS_GAMEPAD_BTN_X, PEOS_KEY_SPACE},
             {PEOS_GAMEPAD_BTN_MENU, PEOS_KEY_ENTER},
         };
+        static const char *const osk_names[] = { "delete", "space", "enter" };
         for (uint32_t i = 0u; i < 3u; i++) {
-            if (down & osk_keys[i].bit) sl_pad_key(osk_keys[i].key, 1u);
+            if (down & osk_keys[i].bit) {
+                sl_pad_key(osk_keys[i].key, 1u);
+                printf("starlight: osk: pad %s\n", osk_names[i]);   // the tests (the key's own line is the drawn key's)
+            }
             if (up & osk_keys[i].bit) sl_pad_key(osk_keys[i].key, 0u);
         }
         if (down & PEOS_GAMEPAD_BTN_Y) g_osk_hide = 1u;

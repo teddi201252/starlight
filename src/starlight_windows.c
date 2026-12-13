@@ -3350,6 +3350,9 @@ int sl_windows_title_button_release(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     sl_window_t *win = &g_windows[g_focused_window];
     sl_window_set_pressed(ctx, win, SL_WIN_BTN_NONE);
     if (sl_window_is_closing(win) || sl_window_button_at(win, x, y) != pressed) return 1;
+    printf("starlight: window %s: %s (button)\n", win->title,   // the tests (a click or the controller's ring)
+           pressed == SL_WIN_BTN_CLOSE ? "close" : pressed == SL_WIN_BTN_MIN ? "minimized"
+           : win->maximized ? "back from maximized" : "maximized");
     (void)sl_windows_title_button_act(ctx, g_focused_window, pressed);
     return 1;
 }
