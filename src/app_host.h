@@ -34,6 +34,9 @@ int sl_app_host_slot_restrict_paths(size_t index, const peos_path_grant_t *grant
 /* Called just before an app's process starts, with its slot: 0 and the app
  * does not start. Starlight reads the app's app.ini again there. */
 void sl_app_host_set_prespawn(int (*fn)(size_t index));
+// The hook's reason for holding a start back, for the app's window (NULL or
+// "": the usual "Cannot start the app.").
+void sl_app_host_set_start_why(const char *why);
 size_t sl_app_host_next_slot_index(void);
 size_t sl_app_host_slot_count_enabled(void);
 /* An SLUI app that listens (it can be given files: SLUI_EVENT_DROP_FILE). */

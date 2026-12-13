@@ -3798,12 +3798,29 @@ void sl_app_host_set_prespawn(int (*fn)(size_t index)) {
     g_orbit_prespawn = fn;
 }
 
+// Why the last start was held back (the hook says it: an app for a newer
+// PeOS), shown in the window instead of "Cannot start the app.".
+static char g_start_why[160];
+
+void sl_app_host_set_start_why(const char *why) {
+    size_t n = 0u;
+    if (why) {
+        for (; why[n] && n + 1u < sizeof(g_start_why); n++) g_start_why[n] = why[n];
+    }
+    g_start_why[n] = '\0';
+}
+
+static void orbit_push_start_failed(orbit_shell_t *shell) {
+    orbit_push_line(shell, g_start_why[0] ? g_start_why : sl_tr("host.start_failed"));
+}
+
 static int orbit_spawn_process(orbit_shell_t *shell) {
     if (!shell) return 0;
     shell->close_guard = 0u;   // a new run starts with nothing to save
     shell->close_req_ns = 0u;
     // Its manifest read again (an app.ini edited since the catalog scan),
     // then the slot's settings into the shell
+    g_start_why[0] = '\0';
     if (g_orbit_prespawn && shell->slot_index < g_orbit_slot_count) {
         if (!g_orbit_prespawn(shell->slot_index)) return 0;
         orbit_cfg_apply_to_shell(shell->slot_index);
@@ -4092,7 +4109,7 @@ static void orbit_send_input(orbit_shell_t *shell, const char *buf, size_t len) 
     if (!shell || !buf || len == 0u) return;
     if (shell->child_pid <= 0) {
         if (!orbit_spawn_process(shell)) {
-            orbit_push_line(shell, sl_tr("host.start_failed"));
+            orbit_push_start_failed(shell);
             return;
         }
     }
@@ -4493,7 +4510,7 @@ static void orbit_on_input(sl_ctx_t *ctx, const sl_input_frame_t *frame,
     if (code == PEOS_KEY_ENTER) {
         if (shell->child_pid <= 0) {
             if (!orbit_spawn_process(shell)) {
-                orbit_push_line(shell, sl_tr("host.start_failed"));
+                orbit_push_start_failed(shell);
             }
         } else {
             orbit_send_input(shell, "\n", 1u);
@@ -5968,7 +5985,7 @@ static void orbit_crash_reopen(orbit_shell_t *shell) {
     shell->crashed = 0u;
     orbit_lines_free(shell);   // a clean start: what it wrote is in the log
     if (!orbit_spawn_process(shell)) {
-        orbit_push_line(shell, sl_tr("host.start_failed"));
+        orbit_push_start_failed(shell);
     }
     shell->pixels.other_line = 1u;
 }
@@ -7176,7 +7193,7 @@ app_instance_t *sl_app_host_instance_at(size_t index) {
         orbit_reset_buffer(shell);
 
         if (!orbit_spawn_process(shell)) {
-            orbit_push_line(shell, sl_tr("host.start_failed"));
+            orbit_push_start_failed(shell);
         }
 
         app->pid = (uint32_t)((shell->child_pid > 0) ? shell->child_pid : 0u);
@@ -7185,7 +7202,7 @@ app_instance_t *sl_app_host_instance_at(size_t index) {
         if (shell->enabled && shell->child_pid <= 0) {
             orbit_cfg_apply_to_shell(index);
             if (!orbit_spawn_process(shell)) {
-                orbit_push_line(shell, sl_tr("host.start_failed"));
+                orbit_push_start_failed(shell);
             }
         }
         app->pid = (uint32_t)((shell->child_pid > 0) ? shell->child_pid : 0u);

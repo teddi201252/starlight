@@ -14,6 +14,7 @@
 #include "peos/capability_parse.h"
 #include "peos/path_scope_parse.h"
 #include "peos/lang.h"
+#include "peos/store.h"
 #include "i18n.h"
 #include "keyboard_layout.h"
 #include "desktop.h"
@@ -93,6 +94,7 @@ typedef struct {
     char version[24];               // app.ini version= and author=: the app's card
     char author[96];
     char cover[160];                // cover=: its cover in Artemis (3:4), like icon=
+    char min_peos[16];              // min_peos=: the oldest PeOS it runs on (checked at launch)
 } sl_app_bundle_t;
 
 // The app manager's filters (tavola App manager aperto): every app, or one
@@ -143,6 +145,9 @@ typedef struct {
     uint8_t cover_failed;
 #define SL_COVER_SIZES 3
     struct { uint8_t *px; uint32_t w, h, r; } cover[SL_COVER_SIZES];
+    // its app.ini wants a newer PeOS (min_peos=): it did not start, the
+    // notification names this version
+    char needs_peos[16];
 } sl_launcher_item_t;
 
 typedef struct {
@@ -598,6 +603,8 @@ static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir,
             out->no_gestures = (strcmp(val, "off") == 0 || strcmp(val, "0") == 0 || strcmp(val, "no") == 0) ? 1u : 0u;
         } else if (strcmp(key, "version") == 0) {
             sl_copy_str(out->version, sizeof(out->version), val);
+        } else if (strcmp(key, "min_peos") == 0) {
+            sl_copy_str(out->min_peos, sizeof(out->min_peos), val);
         } else if (strcmp(key, "author") == 0) {
             sl_copy_str(out->author, sizeof(out->author), val);
         } else if (strcmp(key, "width") == 0) {
@@ -2613,6 +2620,30 @@ static void sl_launcher_pick_window_rect(const sl_ctx_t *ctx, const sl_launcher_
     *out_h = h;
 }
 
+// This PeOS's version (/system/version.cfg, version=), read once; "" if
+// it cannot be read (then no app is held back).
+static const char *sl_system_version(void) {
+    static char v[24];
+    static int known;
+    if (known) return v;
+    known = 1;
+    uint64_t fd = peos_fopen("/system/version.cfg", 19u, PEOS_O_READ);
+    if (fd == (uint64_t)-1) return v;
+    char cfg[512];
+    uint64_t got = peos_fread(fd, cfg, sizeof(cfg) - 1u);
+    peos_fclose(fd);
+    if (got == (uint64_t)-1) return v;
+    cfg[got] = '\0';
+    for (char *l = cfg; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
+        if (strncmp(l, "version=", 8) != 0) continue;
+        size_t n = 0;
+        for (const char *p = l + 8; *p && *p != '\n' && *p != '\r' && n + 1 < sizeof(v); p++) v[n++] = *p;
+        v[n] = '\0';
+        break;
+    }
+    return v;
+}
+
 // Its app.ini read again just before the app starts: the catalog follows
 // only the app directories (an app added, removed or rebuilt), so an
 // app.ini edited in place (args=, paths=) took effect only after a
@@ -2625,6 +2656,18 @@ static int sl_launcher_reload_manifest(sl_launcher_item_t *item) {
     if (!sl_join_path(manifest_path, sizeof(manifest_path), item->bundle_path, SL_APP_MANIFEST) ||
         !sl_load_app_bundle(manifest_path, item->bundle_path, &app)) {
         return 1;   // unreadable now: as it was
+    }
+    // made for a newer PeOS (docs/ports-sdk-plan.md, phase 2): not started,
+    // instead of failing later on what this PeOS does not have
+    const char *sys = sl_system_version();
+    item->needs_peos[0] = '\0';
+    if (app.min_peos[0] && sys[0] && store_version_cmp(sys, app.min_peos) < 0) {
+        sl_copy_str(item->needs_peos, sizeof(item->needs_peos), app.min_peos);
+        printf("starlight: %s wants PeOS %s, this is %s: not started\n", app.title, app.min_peos, sys);
+        char why[160];
+        snprintf(why, sizeof(why), sl_tr("apps.needs_peos"), app.title, app.min_peos);
+        sl_app_host_set_start_why(why);
+        return 0;
     }
     // configure drops the slot's limits: the app starts only with all of
     // them back
@@ -2661,7 +2704,11 @@ static int sl_windows_open_launcher_item(sl_ctx_t *ctx, size_t launcher_index) {
     if (!ctx || launcher_index >= g_launcher_count) return 0;
     if (sl_windows_open_launcher_item_try(ctx, launcher_index)) return 1;
     char msg[160];   // a notification's text (peos/notify.h)
-    snprintf(msg, sizeof(msg), sl_tr("apps.cant_open"), g_launcher_items[launcher_index].title);
+    if (g_launcher_items[launcher_index].needs_peos[0])
+        snprintf(msg, sizeof(msg), sl_tr("apps.needs_peos"), g_launcher_items[launcher_index].title,
+                 g_launcher_items[launcher_index].needs_peos);
+    else
+        snprintf(msg, sizeof(msg), sl_tr("apps.cant_open"), g_launcher_items[launcher_index].title);
     sl_notify_post(ctx, sl_tr("notify.system"), msg);
     return 0;
 }
