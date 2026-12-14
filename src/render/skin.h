@@ -15,6 +15,30 @@ typedef struct {
     uint32_t count;
 } sl_skin_t;
 
+// What is wrong with a file (sl_skin_check): SL_SKIN_OK, or the first fault
+// found. Orion shows it (docs/skin-colors-plan.md, phase 5).
+enum {
+    SL_SKIN_OK = 0,
+    SL_SKIN_ERR_SHORT,      // shorter than a header
+    SL_SKIN_ERR_ALIGN,      // the buffer is not 16-byte aligned (the reader's fault)
+    SL_SKIN_ERR_MAGIC,      // not a skin
+    SL_SKIN_ERR_VERSION,    // a skin of another version
+    SL_SKIN_ERR_SIZE,       // the header's size is not the file's
+    SL_SKIN_ERR_EMPTY,      // no entries
+    SL_SKIN_ERR_TABLE,      // the entry table goes past the end of the file
+    SL_SKIN_ERR_NAME,       // an entry's name (empty, or not ended)
+    SL_SKIN_ERR_OFFSET,     // an entry's data inside the table, or not aligned
+    SL_SKIN_ERR_DATA,       // an entry's data past the end of the file
+    SL_SKIN_ERR_PIXELS,     // a picture's size is not its pixels'
+    SL_SKIN_ERR_SLICES,     // nine-slice insets leave nothing to stretch
+    SL_SKIN_ERR_PADS,       // shadow margins leave no shape
+    SL_SKIN_ERR_FONT,       // a font's tables
+    SL_SKIN_ERR_KIND,       // an entry of an unknown kind
+};
+// The checks of sl_skin_parse, saying which failed; *bad_entry the entry's
+// index for the entries' faults.
+int sl_skin_check(const uint8_t *buf, size_t len, uint32_t *bad_entry);
+
 // Check every offset, size and table in buf[0..len) and point skin at it.
 // Returns 1 if the file is sound, 0 otherwise (skin is then left empty).
 // buf must be 16-byte aligned; skin does not take ownership.

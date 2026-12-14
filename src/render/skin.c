@@ -42,49 +42,64 @@ static int name_ok(const char *name) {
     return 0;
 }
 
-static int entry_ok(const slsk_entry_t *e, const uint8_t *buf, size_t len, uint64_t table_end) {
-    if (!name_ok(e->name)) return 0;
-    if (e->offset < table_end || (e->offset & 15u)) return 0;
-    if (!span_ok(e->offset, e->size, len)) return 0;
+static int entry_check(const slsk_entry_t *e, const uint8_t *buf, size_t len, uint64_t table_end) {
+    if (!name_ok(e->name)) return SL_SKIN_ERR_NAME;
+    if (e->offset < table_end || (e->offset & 15u)) return SL_SKIN_ERR_OFFSET;
+    if (!span_ok(e->offset, e->size, len)) return SL_SKIN_ERR_DATA;
 
     switch (e->kind) {
     case SLSK_KIND_OPAQUE:
     case SLSK_KIND_PREMUL:
     case SLSK_KIND_MASK: {
         uint64_t bpp = e->kind == SLSK_KIND_MASK ? 1u : 4u;
-        if (e->width == 0 || e->height == 0) return 0;
-        if ((uint64_t)e->width * e->height * bpp != e->size) return 0;
+        if (e->width == 0 || e->height == 0) return SL_SKIN_ERR_PIXELS;
+        if ((uint64_t)e->width * e->height * bpp != e->size) return SL_SKIN_ERR_PIXELS;
         // Either both insets of an axis are 0 (it does not stretch) or they
         // leave at least one pixel to stretch.
-        if ((e->slice_l || e->slice_r) && (uint32_t)e->slice_l + e->slice_r >= e->width) return 0;
-        if ((e->slice_t || e->slice_b) && (uint32_t)e->slice_t + e->slice_b >= e->height) return 0;
-        if ((uint32_t)e->pad_l + e->pad_r >= e->width || (uint32_t)e->pad_t + e->pad_b >= e->height) return 0;
-        return 1;
+        if ((e->slice_l || e->slice_r) && (uint32_t)e->slice_l + e->slice_r >= e->width) return SL_SKIN_ERR_SLICES;
+        if ((e->slice_t || e->slice_b) && (uint32_t)e->slice_t + e->slice_b >= e->height) return SL_SKIN_ERR_SLICES;
+        if ((uint32_t)e->pad_l + e->pad_r >= e->width || (uint32_t)e->pad_t + e->pad_b >= e->height)
+            return SL_SKIN_ERR_PADS;
+        return SL_SKIN_OK;
     }
     case SLSK_KIND_FONT:
-        return font_ok(buf + e->offset, e->size);
+        return font_ok(buf + e->offset, e->size) ? SL_SKIN_OK : SL_SKIN_ERR_FONT;
     default:
-        return 0;
+        return SL_SKIN_ERR_KIND;
     }
+}
+
+int sl_skin_check(const uint8_t *buf, size_t len, uint32_t *bad_entry) {
+    if (bad_entry) *bad_entry = 0u;
+    if (!buf || len < sizeof(slsk_header_t)) return SL_SKIN_ERR_SHORT;
+    if ((uintptr_t)buf & 15u) return SL_SKIN_ERR_ALIGN;
+    const slsk_header_t *h = (const slsk_header_t *)(const void *)buf;
+    if (h->magic != SLSK_MAGIC) return SL_SKIN_ERR_MAGIC;
+    if (h->version != SLSK_VERSION) return SL_SKIN_ERR_VERSION;
+    if (h->file_size != len) return SL_SKIN_ERR_SIZE;
+    uint64_t table_end = sizeof(slsk_header_t) + (uint64_t)h->entry_count * sizeof(slsk_entry_t);
+    if (h->entry_count == 0) return SL_SKIN_ERR_EMPTY;
+    if (table_end > len) return SL_SKIN_ERR_TABLE;
+
+    const slsk_entry_t *entries = (const slsk_entry_t *)(const void *)(buf + sizeof(slsk_header_t));
+    for (uint32_t i = 0; i < h->entry_count; i++) {
+        int r = entry_check(&entries[i], buf, len, table_end);
+        if (r != SL_SKIN_OK) {
+            if (bad_entry) *bad_entry = i;
+            return r;
+        }
+    }
+    return SL_SKIN_OK;
 }
 
 int sl_skin_parse(sl_skin_t *skin, uint8_t *buf, size_t len) {
     if (!skin) return 0;
     memset(skin, 0, sizeof(*skin));
-    if (!buf || len < sizeof(slsk_header_t) || ((uintptr_t)buf & 15u)) return 0;
-
+    if (sl_skin_check(buf, len, NULL) != SL_SKIN_OK) return 0;
     const slsk_header_t *h = (const slsk_header_t *)(const void *)buf;
-    if (h->magic != SLSK_MAGIC || h->version != SLSK_VERSION || h->file_size != len) return 0;
-    uint64_t table_end = sizeof(slsk_header_t) + (uint64_t)h->entry_count * sizeof(slsk_entry_t);
-    if (h->entry_count == 0 || table_end > len) return 0;
-
-    const slsk_entry_t *entries = (const slsk_entry_t *)(const void *)(buf + sizeof(slsk_header_t));
-    for (uint32_t i = 0; i < h->entry_count; i++) {
-        if (!entry_ok(&entries[i], buf, len, table_end)) return 0;
-    }
     skin->buf = buf;
     skin->len = len;
-    skin->entries = entries;
+    skin->entries = (const slsk_entry_t *)(const void *)(buf + sizeof(slsk_header_t));
     skin->count = h->entry_count;
     return 1;
 }
