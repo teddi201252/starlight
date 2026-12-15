@@ -853,7 +853,13 @@ static int nsvg__cmpEdge(const void *p, const void *q)
 
 	if (a->y0 < b->y0) return -1;
 	if (a->y0 > b->y0) return  1;
-	return 0;
+	// PeOS: a total order. qsort puts equal edges in any order, the coverage
+	// is then summed in another order and a pixel can round one off: the skin
+	// baked inside PeOS and on the Mac differed (PeOS native build, phase 7).
+	if (a->x0 != b->x0) return a->x0 < b->x0 ? -1 : 1;
+	if (a->y1 != b->y1) return a->y1 < b->y1 ? -1 : 1;
+	if (a->x1 != b->x1) return a->x1 < b->x1 ? -1 : 1;
+	return (a->dir > b->dir) - (a->dir < b->dir);
 }
 
 
