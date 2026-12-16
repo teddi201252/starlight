@@ -32,6 +32,7 @@
 #define ORBIT_PENDING_LINE_INITIAL_CHARS 256u
 #define ORBIT_TITLE_CHARS 64u
 #define ORBIT_EXEC_CHARS 160u
+#define ORBIT_OPEN_HOLD_NS 500000000ull   // an app started with a file: its body waits for it at most this long
 #define ORBIT_ARGS_CHARS 160u
 #define ORBIT_KEY_BACKSPACE PEOS_KEY_BACKSPACE
 #define ORBIT_APP_INITIAL_CAP 8u
@@ -391,6 +392,12 @@ typedef struct {
     uint8_t tip_shown, tip_off;
     int32_t tip[4];
     uint8_t close_answered;
+    // Started to open a file: the file goes with the host's hello, and the
+    // frames the app drew before reading it (its first, sent with its
+    // hello: an empty window) are not shown. open_hold counts the COMMITs
+    // still to come before the body shows, at most until open_hold_until.
+    uint8_t open_hold;
+    uint64_t open_hold_until;
     uint64_t close_req_ns;
     uint32_t crash_btn_y, crash_reopen_x, crash_close_x, crash_btn_w;
     uint8_t veil_changed;       // a VEIL came or went: all of the window to the screen (next tick)
@@ -2293,6 +2300,15 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
         orbit_send_host_hello(shell);
         int active = 0, minimized = 0;
         if (sl_windows_app_state(shell, &active, &minimized)) orbit_send_active(shell, active, minimized);
+        // Started to open a file: it goes now, with the hello, so the app
+        // reads it before its next frame; the frame already on its way
+        // (drawn with the hello, without the file) is not shown.
+        if (shell->slot_index < g_orbit_slot_count && g_orbit_cfg[shell->slot_index].open_pending) {
+            g_orbit_cfg[shell->slot_index].open_pending = 0u;
+            orbit_send_ui_event_open_file(shell, g_orbit_cfg[shell->slot_index].open_file);
+            shell->open_hold = 2u;
+            shell->open_hold_until = peos_time_ns() + ORBIT_OPEN_HOLD_NS;
+        }
         return 1;
     }
 
@@ -2335,6 +2351,10 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
         shell->ui.cmd_limit_reached = 0u;
         shell->ui.committed = 1u;
         shell->close_answered = 1u;   // alive: a close request is being answered
+        if (shell->open_hold) {   // the frame with the file: all of the body, at once
+            shell->open_hold--;
+            if (!shell->open_hold) shell->body_changed = 1u;
+        }
         if (part) shell->pixels.quiet_line = 1u;   // the window in part
         orbit_ui_warn_duplicate_ids(shell);
         return 1;
@@ -5246,6 +5266,7 @@ static int orbit_ui_cmd_find_by_id(const sl_window_t *win, const orbit_shell_t *
 int sl_app_host_ready(const void *userdata) {
     const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
     if (!shell) return 1;
+    if (shell->open_hold && peos_time_ns() < shell->open_hold_until) return 0;   // the file not read yet
     return shell->ui.committed || shell->surface.active || shell->line_count > 0u || shell->pending_len > 0u;
 }
 
@@ -6051,6 +6072,14 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
         }
     }
 
+    if (shell->open_hold && peos_time_ns() < shell->open_hold_until) {
+        // Started with a file, not read yet: the window's ground, not the
+        // app's empty window ("Open a picture") for a moment.
+        const sl_ui_color_t *ground = sl_ui_runtime_color(SL_UI_COLOR_BG_CANVAS);
+        sl_fill_rect(ctx, paint_x, paint_y, paint_w, paint_h, ground->r, ground->g, ground->b);
+        return;
+    }
+
     if (shell->ui.enabled && shell->ui.committed) {
         uint8_t veil_now = 0u;
         uint32_t select_open_before = shell->ui.ui.select_open_id;
@@ -6830,6 +6859,7 @@ void sl_app_host_wake(void) {
             (g_orbit_cfg[i].open_pending && shell->ui.enabled)) sl_wake_at(now + 1000000ull);
         if (shell->tip_hover && !shell->tip_shown && !shell->tip_off) sl_wake_at(shell->tip_since_ns + ORBIT_TIP_DELAY_NS);
         if (shell->ui.resize_pending) sl_wake_at(shell->ui.resize_sent_ns + SL_RESIZE_EVENT_NS);
+        if (shell->open_hold) sl_wake_at(shell->open_hold_until);   // the body, if the file's frame never comes
     }
 }
 
@@ -6897,6 +6927,10 @@ void sl_app_host_tick(sl_ctx_t *ctx) {
         if (shell->minimize_asked) {
             shell->minimize_asked = 0u;
             (void)sl_windows_minimize_app(ctx, shell);
+        }
+        if (shell->open_hold && now >= shell->open_hold_until) {   // the file's frame never came: what there is
+            shell->open_hold = 0u;
+            shell->body_changed = 1u;
         }
         if (g_orbit_cfg[i].open_pending && shell->ui.enabled) {   // a file to open, now it listens
             g_orbit_cfg[i].open_pending = 0u;
