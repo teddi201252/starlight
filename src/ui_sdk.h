@@ -264,6 +264,9 @@ uint8_t sl_ui_button_primary_state(sl_ui_ctx_t *ui, uint32_t id,
 uint8_t sl_ui_button_neon_state(sl_ui_ctx_t *ui, uint32_t id,
                                 uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                 const char *text, uint8_t enabled);
+// A link: accent text, its hover tone and a line under it under the mouse.
+uint8_t sl_ui_link_state(sl_ui_ctx_t *ui, uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                         const char *text, uint8_t enabled);
 // A tab of a row of tabs (SLUI SDK 1.0.30, design/pegasus-barra/): a pill,
 // its title on the left (cut with an ellipsis), the open one night with a
 // neon dot, the others raised (higher under the mouse), a x at the right.

@@ -185,7 +185,7 @@ typedef struct {
     uint8_t image_loaded;
     uint8_t image_failed;
     uint8_t enabled;
-    uint8_t primary;            // BUTTONP: 1 the night button of its group, 2 the neon key
+    uint8_t primary;            // BUTTONP: 1 the night button of its group, 2 the neon key, 3 a link
     uint8_t align;              // LABELA/LABELAT: 0 left of x, 1 centred on it, 2 right of it
     // The clip it is drawn in (the CLIP_PUSHes around it, made one at
     // COMMIT): the mouse finds it only there. A row of a list scrolled half
@@ -2733,8 +2733,9 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
                 return 1;
             }
             cmd->enabled = enabled ? 1u : 0u;
-            // BUTTONP with 2 (SLUI SDK 1.0.23, slui_button_neon): the lit key, neon
-            if (cmd->primary && enabled == 2u) cmd->primary = 2u;
+            // BUTTONP with 2 (SLUI SDK 1.0.23, slui_button_neon): the lit key, neon;
+            // with 3 (SLUI SDK 1.0.38, slui_link): a link, accent text
+            if (cmd->primary && (enabled == 2u || enabled == 3u)) cmd->primary = (uint8_t)enabled;
         }
         p = orbit_skip_spaces(p);
         if (!orbit_cmd_set_text_raw(cmd, p)) {
@@ -6369,7 +6370,9 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
                 sl_ui_graph(&shell->ui.ui, x, y, cmd->w, cmd->h, vals, n, cmd->grad[0], cmd->grad[1]);
             } else if (cmd->type == ORBIT_UI_CMD_BUTTON) {
                 uint8_t en = cmd_enabled;
-                uint8_t clicked = cmd->primary == 2u
+                uint8_t clicked = cmd->primary == 3u
+                    ? sl_ui_link_state(&shell->ui.ui, cmd->id, x, y, cmd->w, cmd->h, cmd->text, en)
+                    : cmd->primary == 2u
                     ? sl_ui_button_neon_state(&shell->ui.ui, cmd->id, x, y, cmd->w, cmd->h, cmd->text, en)
                     : cmd->primary
                     ? sl_ui_button_primary_state(&shell->ui.ui, cmd->id, x, y, cmd->w, cmd->h, cmd->text, en)

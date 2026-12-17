@@ -864,6 +864,55 @@ uint8_t sl_ui_button_neon_state(sl_ui_ctx_t *ui, uint32_t id,
     return 0u;
 }
 
+// A link (SLUI SDK 1.0.38, slui_link): the text in the accent, in the face
+// of the labels before it, centred in the height of its box; under the
+// mouse the accent's hover tone and a line under it (design/developer-
+// portal, "PeStore: lo sviluppatore"), pressed the active tone. Only the
+// text is the target, not the rest of its box. Clicked as a button is.
+uint8_t sl_ui_link_state(sl_ui_ctx_t *ui, uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                         const char *all, uint8_t enabled) {
+    if (!ui || !ui->ctx || !all || !all[0] || h < 8u) return 0u;
+    // "link|rest": the rest of the line after it, in the secondary text (the
+    // app cannot measure the link's width; Starlight places what follows)
+    char text[160];
+    const char *bar = strchr(all, '|');
+    size_t n = bar ? (size_t)(bar - all) : strlen(all);
+    if (n >= sizeof(text)) n = sizeof(text) - 1u;
+    memcpy(text, all, n);
+    text[n] = '\0';
+    const char *rest = bar ? bar + 1 : "";
+    // the labels' face (slui_face), as the words around it
+    const slsk_font_t *f = ui->label_face ? ui->label_face : sl_ui_face(ui);
+    uint32_t tw = f ? sl_text_width(f, text) : sl_ui_text_width(ui, text);
+    if (w && tw > w) tw = w;
+    uint32_t cap = f ? sl_ui_cap(f) : sl_ui_font_h(ui);
+    uint32_t ty = y + (h > cap ? (h - cap) / 2u : 0u);
+    int hovered = sl_ui_point_in_rect(ui->cursor_x, ui->cursor_y, x, ty > 4u ? ty - 4u : 0u, tw, cap + 8u);
+    if (enabled && hovered && ui->mouse_pressed) ui->active_id = id;
+    int active = (ui->active_id == id);
+    int pressed = enabled && active && ui->mouse_down;
+    // The link's blue, as peoverse.com's (design/developer-portal): by day
+    // #0B6F99, #06506F under the mouse and pressed; by night the neon,
+    // #9BE4FF under the mouse. (The theme's accent is the buttons' night.)
+    sl_ui_color_t c = ui->theme.night ? (hovered || pressed ? sl_ui_rgba(0x9Bu, 0xE4u, 0xFFu, 255u) : *sl_ui_theme_color(ui, SL_UI_COLOR_NEON))
+                                      : (hovered || pressed ? sl_ui_rgba(0x06u, 0x50u, 0x6Fu, 255u) : sl_ui_rgba(0x0Bu, 0x6Fu, 0x99u, 255u));
+    if (!enabled) c = *sl_ui_theme_color(ui, SL_UI_COLOR_TEXT_DISABLED);
+    if (f) (void)sl_draw_text_face(ui->ctx, f, (int32_t)x, (int32_t)(ty + cap), text, c.r, c.g, c.b);
+    else sl_draw_text_px(ui->ctx, x, ty, text, c.r, c.g, c.b, ui->font_px);
+    if (enabled && hovered) sl_ui_rect_rgb(ui, x, ty + cap + 3u, tw, 1u, c.r, c.g, c.b);   // under the baseline
+    if (rest[0]) {
+        const sl_ui_color_t *rc = sl_ui_theme_color(ui, SL_UI_COLOR_TEXT_SECONDARY);
+        if (f) (void)sl_draw_text_face(ui->ctx, f, (int32_t)(x + tw), (int32_t)(ty + cap), rest, rc->r, rc->g, rc->b);
+        else sl_draw_text_px(ui->ctx, x + tw, ty, rest, rc->r, rc->g, rc->b, ui->font_px);
+    }
+    if (!enabled && active) ui->active_id = 0u;
+    if (enabled && ui->mouse_released && active) {
+        ui->active_id = 0u;
+        return hovered ? 1u : 0u;
+    }
+    return 0u;
+}
+
 // Text in a colour of its own, its capitals' top at y.
 static void sl_ui_text_rgb(sl_ui_ctx_t *ui, uint32_t x, uint32_t y, const char *text, uint8_t r, uint8_t g, uint8_t b) {
     const slsk_font_t *f = sl_ui_face(ui);
