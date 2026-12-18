@@ -1331,10 +1331,15 @@ static void sl_dock_layout_ex(const sl_ctx_t *ctx, sl_dock_layout_t *L, size_t h
         }
     }
     // No pins yet, or none of them left and nothing else to show: the apps
-    // that asked to be there (dock=yes), in order.
+    // that asked to be there (dock=yes), the system's first and then the
+    // installed ones, each in order: a new app goes after the system's, so
+    // in a full dock it is the one left to the app manager.
     if (!g_dock_pins_set || (npins == 0u && settings == (size_t)-1)) {
-        for (size_t i = 0u; i < g_launcher_count && npins < SL_DOCK_MAX; i++) {
-            if (i != settings && g_launcher_items[i].in_dock) pins[npins++] = i;
+        for (int pass = 0; pass < 2; pass++) {
+            for (size_t i = 0u; i < g_launcher_count && npins < SL_DOCK_MAX; i++) {
+                int system = strncmp(g_launcher_items[i].bundle_path, SL_APP_DIR "/", sizeof(SL_APP_DIR)) == 0;
+                if (i != settings && g_launcher_items[i].in_dock && system == (pass == 0)) pins[npins++] = i;
+            }
         }
     }
     // The app being dragged leaves its place: it follows the mouse.
