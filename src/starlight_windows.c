@@ -2705,16 +2705,21 @@ static int sl_windows_open_launcher_item_try(sl_ctx_t *ctx, size_t launcher_inde
 
 // Open (or bring up) an app; when it cannot, a notification says so (the
 // click on the dock is not silent).
-static int sl_windows_open_launcher_item(sl_ctx_t *ctx, size_t launcher_index) {
-    if (!ctx || launcher_index >= g_launcher_count) return 0;
-    if (sl_windows_open_launcher_item_try(ctx, launcher_index)) return 1;
+static void sl_windows_notify_not_opened(sl_ctx_t *ctx, size_t launcher_index) {
     char msg[160];   // a notification's text (peos/notify.h)
     if (g_launcher_items[launcher_index].needs_peos[0])
         snprintf(msg, sizeof(msg), sl_tr("apps.needs_peos"), g_launcher_items[launcher_index].title,
                  g_launcher_items[launcher_index].needs_peos);
     else
         snprintf(msg, sizeof(msg), sl_tr("apps.cant_open"), g_launcher_items[launcher_index].title);
+    printf("starlight: %s did not open: notification \"%s\"\n", g_launcher_items[launcher_index].title, msg);
     sl_notify_post(ctx, sl_tr("notify.system"), msg);
+}
+
+static int sl_windows_open_launcher_item(sl_ctx_t *ctx, size_t launcher_index) {
+    if (!ctx || launcher_index >= g_launcher_count) return 0;
+    if (sl_windows_open_launcher_item_try(ctx, launcher_index)) return 1;
+    sl_windows_notify_not_opened(ctx, launcher_index);
     return 0;
 }
 
@@ -4077,6 +4082,13 @@ static void sl_dock_tile_click(sl_ctx_t *ctx, size_t index) {
         !sl_window_is_closing(&g_windows[w])) {
         printf("starlight: window %s: minimized (dock)\n", g_windows[w].title);
         (void)sl_windows_title_button_act(ctx, w, SL_WIN_BTN_MIN);
+        return;
+    }
+    // An app made for a newer PeOS, with no window: the dock says why in a
+    // notification, with no window (1.0.0, phase 12); the other ways (the
+    // search, the app manager, a file) open its window, which says it.
+    if (w == (size_t)-1 && !sl_launcher_reload_manifest(&g_launcher_items[index]) && g_launcher_items[index].needs_peos[0]) {
+        sl_windows_notify_not_opened(ctx, index);
         return;
     }
     (void)sl_windows_open_launcher_item(ctx, index);
