@@ -32,8 +32,16 @@ void sl_blit_sprite(const sl_target_t *t, const slsk_entry_t *e, const uint8_t *
 void sl_blit_mask(const sl_target_t *t, const uint8_t *mask, uint32_t mw, uint32_t mh, size_t mstride,
                   int32_t x, int32_t y, uint8_t r, uint8_t g, uint8_t b, uint8_t alpha);
 
+// A letter a font's atlas lacks (phase 12): its metrics (x, y unused) and
+// its coverage (w * h bytes), drawn from a font file by Starlight
+// (render/glyphs.c). NULL: not to be had, skipped. Unset (the host tests):
+// skipped too.
+typedef const uint8_t *(*sl_text_missing_fn)(const slsk_font_t *font, uint32_t codepoint, slsk_glyph_t *out);
+extern sl_text_missing_fn g_sl_text_missing;
+
 // UTF-8 text with a baked font, pen starting at x on `baseline`. Returns the
-// pen position after the last glyph. Codepoints the font lacks are skipped.
+// pen position after the last glyph. Codepoints the font lacks come from
+// g_sl_text_missing, or are skipped.
 int32_t sl_text_draw(const sl_target_t *t, const slsk_font_t *font, int32_t x, int32_t baseline,
                      const char *utf8, uint8_t r, uint8_t g, uint8_t b);
 // Advance of the text in pixels (rounded), as sl_text_draw would move the pen.

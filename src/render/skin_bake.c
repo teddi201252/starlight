@@ -21,6 +21,8 @@
 // every frame: they are cleared, and the sprite cropped to what is left.
 #define SHADOW_ALPHA_MIN 3u
 
+static int metric_chars(const char *t, int word);
+
 static float absf(float v) { return v < 0 ? -v : v; }
 static int roundi(float v) { return v < 0 ? -(int)(-v + 0.5f) : (int)(v + 0.5f); }
 
@@ -45,6 +47,9 @@ void skb_free(skb_t *s) {
     s->icon_count = s->file_icon_count = 0;
     for (int i = 0; i < s->image_count; i++) free(s->images[i].rgba);
     s->image_count = 0;
+    for (int i = 0; i < SKB_FACE_FILES; i++) free(s->face_files[i].data);
+    memset(s->face_files, 0, sizeof(s->face_files));
+    s->face_count = 0;
     if (s->rast) nsvgDeleteRasterizer(s->rast);
     s->rast = NULL;
 }
@@ -1003,17 +1008,44 @@ static int svg_font_line(skb_t *s, char **tok, int n) {
                 return -1;
             }
         }
-        size_t len = 0;
-        uint8_t *ttf = s->read(s->read_user, tok[2], &len);
-        if (!ttf) {
-            fail(s, "cannot read", tok[2]);
+        // a role of a "face" line, or a file (the recipes before phase 12)
+        const char *file = skb_face_file(s, tok[2]);
+        if (!file && !strchr(tok[2], '.')) {
+            fail(s, "unknown face", tok[2]);
             return -1;
         }
-        rc = skb_font(s, tok[1], ttf, len, atoi(tok[3]), digits);
-        free(ttf);
+        if (!file) file = tok[2];
+        const skb_face_file_t *ff = NULL;
+        for (int i = 0; i < SKB_FACE_FILES; i++) {
+            if (s->face_files[i].data && !strcmp(s->face_files[i].file, file)) ff = &s->face_files[i];
+        }
+        if (!ff) {   // read once, kept for the other sizes (the oldest one out)
+            size_t len = 0;
+            uint8_t *ttf = strlen(file) < SKB_PATH ? s->read(s->read_user, file, &len) : NULL;
+            if (!ttf) {
+                fail(s, "cannot read", file);
+                return -1;
+            }
+            skb_face_file_t *slot = &s->face_files[s->face_file_next];
+            s->face_file_next = (s->face_file_next + 1) % SKB_FACE_FILES;
+            free(slot->data);
+            memset(slot, 0, sizeof(*slot));
+            memcpy(slot->file, file, strlen(file));
+            slot->data = ttf;
+            slot->len = len;
+            ff = slot;
+        }
+        rc = skb_font(s, tok[1], ff->data, ff->len, atoi(tok[3]), digits);
         return rc == 0 ? 1 : -1;
     }
     return 0;
+}
+
+const char *skb_face_file(const skb_t *s, const char *role) {
+    for (int i = 0; i < s->face_count; i++) {
+        if (!strcmp(s->faces[i].role, role)) return s->faces[i].file;
+    }
+    return NULL;
 }
 
 // ---------------------------------------------------------------- images
@@ -1206,6 +1238,26 @@ int skb_recipe_line(skb_t *s, char **tok, int n) {
         }
         return 1;
     }
+    if (!strcmp(tok[0], "face") && n == 3) {
+        // face ROLE FILE.ttf | system:NAME: a role named again takes the later file
+        if (strlen(tok[1]) >= SKB_NAME || !metric_chars(tok[1], 1) || strlen(tok[2]) >= SKB_PATH) {
+            fail(s, "bad face", tok[1]);
+            return -1;
+        }
+        int at = s->face_count;
+        for (int i = 0; i < s->face_count; i++) {
+            if (!strcmp(s->faces[i].role, tok[1])) at = i;
+        }
+        if (at == SKB_MAX_FACES) {
+            fail(s, "too many faces", tok[1]);
+            return -1;
+        }
+        if (at == s->face_count) s->face_count++;
+        memset(&s->faces[at], 0, sizeof(s->faces[at]));
+        memcpy(s->faces[at].role, tok[1], strlen(tok[1]));
+        memcpy(s->faces[at].file, tok[2], strlen(tok[2]));
+        return 1;
+    }
     if (!strcmp(tok[0], "surface") && n == 3 && !strncmp(tok[2], "image=", 6))
         return image_surface(s, tok[1], tok[2] + 6) == 0 ? 1 : -1;
     if (!strcmp(tok[0], "surface") && n >= 4) {
@@ -1280,8 +1332,6 @@ int skb_recipe_line(skb_t *s, char **tok, int n) {
 }
 
 // ---------------------------------------------------------------- controls
-
-static int metric_chars(const char *t, int word);
 
 // theme.cfg's keys, in the order of SLSK_TOK_*
 static const char *const k_tokens[SLSK_TOK_COUNT] = {

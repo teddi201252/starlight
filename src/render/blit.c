@@ -225,6 +225,8 @@ uint32_t sl_utf8_next(const char **s) {
     return c;
 }
 
+sl_text_missing_fn g_sl_text_missing;
+
 // Walk the text: pen in 26.6, kerning between known glyphs. Draws when t is set.
 static int32_t text_walk(const sl_target_t *t, const slsk_font_t *font, int32_t x, int32_t baseline,
                          const char *utf8, uint8_t r, uint8_t g, uint8_t b) {
@@ -235,8 +237,20 @@ static int32_t text_walk(const sl_target_t *t, const slsk_font_t *font, int32_t 
     int prev = -1;
     const char *s = utf8;
     while (*s) {
-        int gi = sl_skin_glyph_index(font, sl_utf8_next(&s));
-        if (gi < 0) continue;
+        uint32_t cp = sl_utf8_next(&s);
+        int gi = sl_skin_glyph_index(font, cp);
+        if (gi < 0) {   // not in the atlas: from the font file, no kerning across it
+            slsk_glyph_t mg;
+            memset(&mg, 0, sizeof(mg));
+            const uint8_t *bmp = g_sl_text_missing ? g_sl_text_missing(font, cp, &mg) : NULL;
+            if (!bmp && !mg.advance) continue;
+            if (t && bmp && mg.w && mg.h)
+                sl_blit_mask(t, bmp, mg.w, mg.h, mg.w, (int32_t)((pen + 32) >> 6) + mg.xoff, baseline + mg.yoff, r, g, b,
+                             255u);
+            pen += mg.advance;
+            prev = -1;
+            continue;
+        }
         if (prev >= 0 && font->kern_count) pen += sl_skin_kern(font, prev, gi);
         const slsk_glyph_t *gl = &glyphs[gi];
         if (t && gl->w && gl->h) {

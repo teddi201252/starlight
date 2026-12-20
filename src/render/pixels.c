@@ -1,6 +1,7 @@
 #include "pixels.h"
-#include "font.h"
 #include "render_ops.h"
+#include "skin.h"
+#include "../ui_sdk.h"   // sl_ui_runtime_version
 
 #include <string.h>
 
@@ -566,42 +567,83 @@ void sl_blit_image_stretch(sl_ctx_t *ctx, uint32_t dst_x, uint32_t dst_y, uint32
     sl_blit_rgba_stretch(ctx, dst_x, dst_y, dst_w, dst_h, src, src_w, src_h, src_stride);
 }
 
-void sl_draw_char(sl_ctx_t *ctx, uint32_t x, uint32_t y, char c, uint8_t r, uint8_t g, uint8_t b) {
-    sl_font_draw_char(ctx, x, y, c, r, g, b);
+// ---- text without a face of its own (phase 12): the skin's atlases
+//
+// The bitmap fonts of before (render/font.c, the .font manifests) are gone:
+// these draw with the skin's ui faces by size, y the top of the capitals as
+// SLUI lays text out, and measure with them.
+
+static const sl_skin_t *g_text_skin;
+static struct {
+    uint32_t version;
+    const slsk_font_t *ui[4];   // 14, 16, 20, 24 px
+    const slsk_font_t *mono;
+} g_text;
+
+void sl_text_set_skin(const sl_skin_t *skin) {
+    g_text_skin = skin;
+    g_text.version = 0u;
+    memset(g_text.ui, 0, sizeof(g_text.ui));
+    g_text.mono = NULL;
 }
 
-void sl_draw_text(sl_ctx_t *ctx, uint32_t x, uint32_t y, const char *text, uint8_t r, uint8_t g, uint8_t b) {
-    sl_font_draw_text(ctx, x, y, text, r, g, b);
+static const slsk_font_t *text_font(const char *name) {
+    const slsk_entry_t *e = g_text_skin ? sl_skin_find(g_text_skin, name) : NULL;
+    return (e && e->kind == SLSK_KIND_FONT) ? sl_skin_font(g_text_skin, e) : NULL;
+}
+
+static void text_faces(void) {
+    uint32_t v = sl_ui_runtime_version() + 1u;   // never 0: 0 is "not looked up"
+    if (g_text.version == v) return;
+    static const char *const names[4] = { "ui-14", "ui-16", "ui-20", "ui-24" };
+    for (int i = 0; i < 4; i++) g_text.ui[i] = text_font(names[i]);
+    g_text.mono = text_font("mono-13");
+    g_text.version = v;
+}
+
+static const slsk_font_t *text_face(uint32_t px) {
+    text_faces();
+    int i = (px == 0u || px <= 15u) ? 0 : (px <= 18u ? 1 : (px <= 22u ? 2 : 3));
+    return g_text.ui[i] ? g_text.ui[i] : g_text.ui[0];
 }
 
 void sl_draw_text_px(sl_ctx_t *ctx, uint32_t x, uint32_t y, const char *text,
                      uint8_t r, uint8_t g, uint8_t b, uint32_t font_px) {
-    sl_font_draw_text_px(ctx, x, y, text, r, g, b, font_px);
+    const slsk_font_t *f = text_face(font_px);
+    if (!ctx || !f || !text) return;
+    (void)sl_draw_text_face(ctx, f, (int32_t)x, (int32_t)(y + ((uint32_t)f->px * 72u + 50u) / 100u), text, r, g, b);
 }
 
-uint32_t sl_text_cell_w(void) {
-    return sl_font_advance_x();
+void sl_draw_text(sl_ctx_t *ctx, uint32_t x, uint32_t y, const char *text, uint8_t r, uint8_t g, uint8_t b) {
+    sl_draw_text_px(ctx, x, y, text, r, g, b, 0u);
 }
 
-uint32_t sl_text_cell_h(void) {
-    return sl_font_line_height();
-}
-
-uint32_t sl_text_measure_width(const char *text) {
-    return sl_font_measure_text(text);
+void sl_draw_char(sl_ctx_t *ctx, uint32_t x, uint32_t y, char c, uint8_t r, uint8_t g, uint8_t b) {
+    char t[2] = { c, '\0' };
+    sl_draw_text_px(ctx, x, y, t, r, g, b, 0u);
 }
 
 uint32_t sl_text_cell_w_px(uint32_t font_px) {
-    return sl_font_advance_x_px(font_px);
+    (void)font_px;
+    text_faces();
+    // a cell of the mono face (the history of the terminal's rows)
+    if (g_text.mono && g_text.mono->glyph_count) return ((uint32_t)sl_skin_glyphs(g_text.mono)[0].advance + 32u) >> 6;
+    return 8u;
 }
 
 uint32_t sl_text_cell_h_px(uint32_t font_px) {
-    return sl_font_line_height_px(font_px);
+    const slsk_font_t *f = text_face(font_px);
+    return f ? (uint32_t)f->line_height : 16u;
 }
 
 uint32_t sl_text_measure_width_px(const char *text, uint32_t font_px) {
-    return sl_font_measure_text_px(text, font_px);
+    const slsk_font_t *f = text_face(font_px);
+    return (f && text) ? sl_text_width(f, text) : 0u;
 }
+
+uint32_t sl_text_cell_w(void) { return sl_text_cell_w_px(0u); }
+uint32_t sl_text_cell_h(void) { return sl_text_cell_h_px(0u); }
+uint32_t sl_text_measure_width(const char *text) { return sl_text_measure_width_px(text, 0u); }
 
 sl_target_t sl_target_from_ctx(const sl_ctx_t *ctx) {
     sl_target_t t;

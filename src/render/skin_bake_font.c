@@ -1,5 +1,5 @@
-// The skin's fonts (docs/skin-colors-plan.md, phase 8): "font NAME FILE.ttf
-// PX [digits|numbers]" baked into an 8-bit coverage atlas. Moved here from
+// The skin's fonts (docs/skin-colors-plan.md, phases 8 and 12): "font NAME
+// ROLE|FILE.ttf PX [digits|numbers]" baked into an 8-bit coverage atlas. Moved here from
 // tools/slskin, the same code, so that Starlight bakes a theme's fonts as
 // the tool bakes the system's.
 //
@@ -71,6 +71,9 @@ int skb_font(skb_t *s, const char *name, const uint8_t *ttf, size_t ttf_len, int
     } else {
         for (uint32_t cp = 32; cp < 127; cp++) cps[ncp++] = cp;
         for (uint32_t cp = 160; cp < 256; cp++) cps[ncp++] = cp;
+        // The rest (Latin Extended, Greek, Cyrillic, CJK...) is drawn when
+        // it comes, from the face's file (render/glyphs.c, phase 12): baked
+        // into every atlas it would weigh megabytes.
         for (size_t i = 0; i < sizeof(g_extra_codepoints) / sizeof(g_extra_codepoints[0]); i++) {
             cps[ncp++] = g_extra_codepoints[i];
         }
@@ -200,4 +203,51 @@ out:
     free(order);
     free(gl);
     return rc;
+}
+
+// ------------------------------------------------- one glyph when it comes
+
+struct skb_ttf {
+    stbtt_fontinfo info;
+};
+
+skb_ttf_t *skb_ttf_open(const uint8_t *data, size_t len) {
+    int offset = (data && len >= 12u) ? stbtt_GetFontOffsetForIndex(data, 0) : -1;
+    if (offset < 0) return NULL;
+    skb_ttf_t *f = calloc(1, sizeof(*f));
+    if (f && !stbtt_InitFont(&f->info, data, offset)) {
+        free(f);
+        f = NULL;
+    }
+    return f;
+}
+
+void skb_ttf_close(skb_ttf_t *f) { free(f); }
+
+int skb_ttf_has(const skb_ttf_t *f, uint32_t codepoint) {
+    return f && stbtt_FindGlyphIndex(&f->info, (int)codepoint) != 0;
+}
+
+int skb_ttf_glyph(const skb_ttf_t *f, int px, uint32_t codepoint, slsk_glyph_t *out, uint8_t **bmp) {
+    *bmp = NULL;
+    memset(out, 0, sizeof(*out));
+    if (!f || px <= 0 || px > 256) return -1;
+    int g = stbtt_FindGlyphIndex(&f->info, (int)codepoint);
+    if (g == 0) return -1;
+    float scale = stbtt_ScaleForMappingEmToPixels(&f->info, (float)px);
+    int adv, lsb, w = 0, h = 0, xoff = 0, yoff = 0;
+    stbtt_GetGlyphHMetrics(&f->info, g, &adv, &lsb);
+    unsigned char *b = stbtt_GetGlyphBitmap(&f->info, scale, scale, g, &w, &h, &xoff, &yoff);
+    out->codepoint = codepoint;
+    out->advance = (uint16_t)lroundf(adv * scale * 64.0f);
+    out->xoff = (int16_t)xoff;
+    out->yoff = (int16_t)yoff;
+    out->w = (uint16_t)w;
+    out->h = (uint16_t)h;
+    if (b && w > 0 && h > 0) {
+        *bmp = malloc((size_t)w * h);
+        if (*bmp) memcpy(*bmp, b, (size_t)w * h);
+    }
+    stbtt_FreeBitmap(b, NULL);
+    return 0;
 }

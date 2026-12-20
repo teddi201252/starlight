@@ -63,7 +63,9 @@ static int split(lines_t *out, const char *recipe, int theme) {
     return 0;
 }
 
-static int is_def(const char *k) { return !strcmp(k, "color") || !strcmp(k, "ground") || !strcmp(k, "style"); }
+static int is_def(const char *k) {
+    return !strcmp(k, "color") || !strcmp(k, "ground") || !strcmp(k, "style") || !strcmp(k, "face");
+}
 
 // The system's lines that come out other with other colours.
 static int is_colour_sprite(const char *k) {
@@ -188,6 +190,17 @@ uint8_t *skt_bake(const skt_job_t *job, size_t *len, skt_result_t *res) {
             if (run(&s, ln, res) != 0) ok = 0;
             if (ok && pass == 0 && skb_recipe_line(&ref, (char **)ln->tok, ln->n) < 0) ok = 0;
         }
+    }
+    // The system's fonts whose face is another file now (phase 12): the
+    // theme's, or the one Settings chose.
+    for (int i = 0; i < ls.n && ok; i++) {
+        const line_t *ln = &ls.v[i];
+        if (ln->theme || strcmp(ln->tok[0], "font") != 0 || ln->n < 4) continue;
+        const char *a = skb_face_file(&s, ln->tok[2]), *b = skb_face_file(&ref, ln->tok[2]);
+        if (!a || !b || !strcmp(a, b)) continue;
+        int before = s.entry_count;
+        if (run(&s, ln, res) != 0) ok = 0;
+        res->from_system += s.entry_count - before;
     }
     // The system's pieces that come out other.
     for (int i = 0; i < ls.n && ok; i++) {

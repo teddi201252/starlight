@@ -31,6 +31,7 @@
 #include "ui_sdk.h"
 #include "render/skin.h"
 #include "render/skin_bake.h"
+#include "render/glyphs.h"
 #include "render/skin_theme.h"
 #include "desktop.h"
 
@@ -49,6 +50,7 @@
 #define SKINS_MAX 5u
 #define RECIPE_MAX (64u * 1024u)
 #define THEME_FILE_MAX (16u * 1024u * 1024u)   // as a .petheme's files (peos/petheme.h)
+#define SYSTEM_FONT_MAX (32u * 1024u * 1024u)  // a font of PeOS's a face names (a CJK one is big)
 // ground, shadow, light, outline (-n at night), and for a theme's images
 // (tint=$accent, phase 11) the accent and the neon
 #define NCOLS 6
@@ -66,6 +68,8 @@ static uint8_t g_retired_on;
 static uint64_t g_want, g_failed;
 // The last print for which nothing came out other: the system's skin.
 static uint64_t g_empty;
+// The faces the glyphs module was given last (their recipes, Settings' font).
+static uint64_t g_glyph_print;
 
 // The bake on its thread: what it is given, what it gives back.
 static struct {
@@ -193,11 +197,17 @@ static const uint8_t *base_mask(void *user, const char *name, int *w, int *h) {
 // outside never reads anything else). On the bake thread.
 static uint8_t *theme_read(void *user, const char *rel, size_t *len) {
     (void)user;
-    if (!rel[0] || rel[0] == '.' || strchr(rel, '/') || strchr(rel, '\\') || strlen(rel) > 63u) return NULL;
     char path[128];
-    snprintf(path, sizeof(path), THEME_DIR "/%s", rel);
+    size_t max = THEME_FILE_MAX;
+    if (!strncmp(rel, "system:", 7)) {   // a font PeOS has (phase 12): /starlight/fonts, the skin's
+        if (sl_glyphs_system_path(rel + 7, path, sizeof(path)) != 0) return NULL;
+        max = SYSTEM_FONT_MAX;
+    } else {
+        if (!rel[0] || rel[0] == '.' || strchr(rel, '/') || strchr(rel, '\\') || strlen(rel) > 63u) return NULL;
+        snprintf(path, sizeof(path), THEME_DIR "/%s", rel);
+    }
     peos_stat_t st;
-    if (peos_stat(path, strlen(path), &st, sizeof(st)) != 0 || st.is_dir || st.size > THEME_FILE_MAX) return NULL;
+    if (peos_stat(path, strlen(path), &st, sizeof(st)) != 0 || st.is_dir || st.size > max) return NULL;
     uint8_t *buf = malloc((size_t)st.size + 1u);
     size_t n = 0;
     if (!buf || peos_read_file(path, strlen(path), buf, (size_t)st.size, &n) < 0) {
@@ -315,6 +325,24 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
     int has_theme = peos_read_file(THEME_RECIPE, (size_t)path_len(THEME_RECIPE), theme, sizeof(theme) - 1u, &tn) >= 0 &&
                     tn > 0u;
     theme[has_theme ? tn : 0] = '\0';
+    if (!has_theme) tn = 0u;
+    int theme_file = has_theme;
+    // Settings' Font (phase 12): its face for every ui role, over the skin's
+    // and the theme's; the sizes of those roles are baked again from it.
+    if (ctx->ui_face[0]) {
+        static const char *const roles[] = { "ui", "ui-medium", "ui-light", "ui-xlight", "ui-semi" };
+        for (size_t i = 0; i < sizeof(roles) / sizeof(roles[0]); i++) {
+            int w = snprintf(theme + tn, sizeof(theme) - tn, "\nface %s system:%s\n", roles[i], ctx->ui_face);
+            if (w > 0 && (size_t)w < sizeof(theme) - tn) tn += (size_t)w;
+        }
+        has_theme = 1;
+    }
+    // The letters the atlases lack come from these faces' files.
+    uint64_t gprint = fnv(fnv(1469598103934665603ull, recipe, rn), theme, tn);
+    if (gprint != g_glyph_print) {
+        g_glyph_print = gprint;
+        sl_glyphs_faces(recipe, has_theme ? theme : NULL, THEME_DIR, ctx->ui_face);
+    }
     // The recipe's own colours (the outline then has no alpha) and no theme
     // skin: nothing to bake.
     int same = !has_theme;
@@ -333,7 +361,8 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
     uint64_t print = fnv(1469598103934665603ull, &night, 1);
     for (int i = 0; i < NCOLS; i++) print = fnv(print, &cols[i], sizeof(cols[i]));
     print = fnv(print, recipe, rn);
-    if (has_theme) print = theme_files_print(fnv(print, theme, tn));
+    if (has_theme) print = fnv(print, theme, tn);
+    if (theme_file) print = theme_files_print(print);
     g_want = print;
     if (g_overlay_on && print == g_overlay_print) return;   // this one already
     // being baked: the thread writes the cache before it is done, and puts

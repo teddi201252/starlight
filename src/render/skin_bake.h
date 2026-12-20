@@ -71,6 +71,23 @@ typedef uint8_t *(*skb_read_fn)(void *user, const char *rel, size_t *len);
 
 #define SKB_MAX_ICONS 32
 #define SKB_MAX_IMAGES 32
+#define SKB_MAX_FACES 16
+#define SKB_FACE_FILES 4
+#define SKB_PATH 96
+
+// "face ROLE FILE": the file a role's fonts are baked from (phase 12): ui,
+// ui-medium, ui-light, mono... "font NAME ROLE PX" uses it.
+typedef struct {
+    char role[SKB_NAME];
+    char file[SKB_PATH];        // relative to the recipe, or "system:NAME"
+} skb_face_t;
+
+// The font files read during a bake, kept: twenty sizes of one face read it once.
+typedef struct {
+    char file[SKB_PATH];
+    uint8_t *data;
+    size_t len;
+} skb_face_file_t;
 #define SKB_IMAGE_MAX_PIXELS (2048u * 2048u)
 
 // "image NAME FILE.png ...": a picture for the surfaces made from it (phase 11).
@@ -103,6 +120,10 @@ typedef struct {
     int icon_count;
     skb_icon_t file_icons[SKB_MAX_ICONS];     // "fileicon"
     int file_icon_count;
+    skb_face_t faces[SKB_MAX_FACES];          // "face"
+    int face_count;
+    skb_face_file_t face_files[SKB_FACE_FILES];
+    int face_file_next;
     skb_image_t images[SKB_MAX_IMAGES];       // "image"
     int image_count;
     struct NSVGrasterizer *rast;              // made at the first SVG
@@ -170,6 +191,17 @@ void skb_fail(skb_t *s, const char *what, const char *detail);
 // A font from TTF bytes (render/skin_bake_font.c): the atlas at px pixels;
 // digits_only 1 the clock's digits, 2 numbers. 0, or -1 with s->error.
 int skb_font(skb_t *s, const char *name, const uint8_t *ttf, size_t ttf_len, int px, int digits_only);
+// One glyph drawn from a font file when it is needed (phase 12, the letters
+// the atlases lack): the same stb_truetype and the same sizes as skb_font.
+typedef struct skb_ttf skb_ttf_t;
+skb_ttf_t *skb_ttf_open(const uint8_t *data, size_t len);   // data kept, not copied; NULL if not a font
+void skb_ttf_close(skb_ttf_t *f);
+int skb_ttf_has(const skb_ttf_t *f, uint32_t codepoint);
+// The glyph at px: its metrics as an atlas's (x, y 0) and *bmp, w * h bytes
+// of coverage malloc'd (NULL for an empty one, a space). 0, or -1.
+int skb_ttf_glyph(const skb_ttf_t *f, int px, uint32_t codepoint, slsk_glyph_t *out, uint8_t **bmp);
+// The file of a face role ("ui"), or NULL.
+const char *skb_face_file(const skb_t *s, const char *role);
 
 // A metric of GROUP (the recipe's "metrics GROUP key=value ..."): a number
 // or a word ([a-z0-9_,.-]), in the entry SLSK_METRICS_PREFIX GROUP; a key

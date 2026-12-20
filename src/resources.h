@@ -14,7 +14,7 @@
 // Where each app's window was and how big (Soft UI plan, phase 12).
 #define SL_RESOURCE_WINDOWS_FILE SL_RESOURCE_CONFIG_DIR "/windows.cfg"
 #define SL_RESOURCE_FONT_DIR SL_RESOURCE_ROOT "/fonts"
-#define SL_RESOURCE_FONT_DEFAULT SL_RESOURCE_FONT_DIR "/default.font"
+
 #define SL_RESOURCE_KEYMAP_DIR SL_RESOURCE_ROOT "/keymaps"
 #define SL_OS_CONFIG_DIR "/system/config"
 #define SL_OS_DISPLAY_CONFIG_FILE SL_OS_CONFIG_DIR "/display.cfg"

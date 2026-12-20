@@ -43,7 +43,10 @@ typedef struct {
     uint32_t limit_x, limit_y, limit_w, limit_h;
     char cursor_path[160];
     char background_path[160];
-    char font_manifest_path[160];
+    // Settings' Font (font= in settings.cfg, phase 12): a font file of PeOS's
+    // ("Inter.ttf", in /starlight/fonts or the skin's) for every ui face;
+    // empty: the skin's own.
+    char ui_face[64];
     char keyboard_layout_path[160];
     uint32_t display_width;
     uint32_t display_height;

@@ -5,7 +5,6 @@
 #include "starlight_internal.h"
 #include "app_host.h"
 #include "context_menu_renderer.h"
-#include "render/font.h"
 #include "render/pixels.h"
 #include "window.h"
 #include "capture.h"

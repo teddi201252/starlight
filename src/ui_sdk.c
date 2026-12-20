@@ -271,12 +271,21 @@ static void sl_ui_text_cells(sl_ui_ctx_t *ui, uint32_t x, uint32_t y, const char
     int32_t pen = (int32_t)x;
     const char *s = text;
     while (*s) {
-        int gi = sl_skin_glyph_index(m, sl_utf8_next(&s));
+        uint32_t cp = sl_utf8_next(&s);
+        int gi = sl_skin_glyph_index(m, cp);
         if (gi >= 0 && gl[gi].w) {
             const slsk_glyph_t *g = &gl[gi];
             int32_t gx = pen + ((int32_t)SL_UI_MONO_CELL_W * 64 - (int32_t)g->advance) / 128 + g->xoff;
             sl_blit_mask(&t, atlas + (size_t)g->y * m->atlas_w + g->x, g->w, g->h, m->atlas_w,
                          gx, base + g->yoff, c->r, c->g, c->b, 255u);
+        } else if (gi < 0 && g_sl_text_missing) {   // from the font file, centred in its cell (phase 12)
+            slsk_glyph_t g;
+            memset(&g, 0, sizeof(g));
+            const uint8_t *bmp = g_sl_text_missing(m, cp, &g);
+            if (bmp && g.w && g.h) {
+                int32_t gx = pen + ((int32_t)SL_UI_MONO_CELL_W * 64 - (int32_t)g.advance) / 128 + g.xoff;
+                sl_blit_mask(&t, bmp, g.w, g.h, g.w, gx, base + g.yoff, c->r, c->g, c->b, 255u);
+            }
         }
         pen += (int32_t)SL_UI_MONO_CELL_W;
     }

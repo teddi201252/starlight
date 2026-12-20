@@ -2,7 +2,6 @@
 #include "keyboard_layout.h"
 #include "starlight_input.h"
 #include "ui_sdk.h"
-#include "render/font.h"
 #include "render/pixels.h"
 #include "perf_stats.h"
 #include "damage.h"
@@ -649,7 +648,7 @@ static void sl_write_default_starlight_config(void) {
     (void)fprintf(f, "cursor_theme=soft\n");
     (void)fprintf(f, "cursor=%s\n", SL_RESOURCE_CURSOR);
     (void)fprintf(f, "cursor_scale=100\n");
-    (void)fprintf(f, "font=%s\n", SL_RESOURCE_FONT_DEFAULT);
+    (void)fprintf(f, "font=\n");   // the skin's own (phase 12)
     (void)fprintf(f, "animations_enabled=1\n");
     (void)fprintf(f, "animation_speed_pct=100\n");
     (void)fprintf(f, "double_click_ms=300\n");
@@ -664,30 +663,6 @@ static void sl_write_default_starlight_config(void) {
     (void)fprintf(f, "graphics_perf=0\n");
     (void)fprintf(f, "show_performance=0\n");
     (void)fprintf(f, "timezone=Europe/Rome\n");
-    (void)fclose(f);
-}
-
-static void sl_write_default_font_manifest(void) {
-    FILE *f = fopen(SL_RESOURCE_FONT_DEFAULT, "w");
-    if (!f) return;
-    (void)fprintf(f, "# Starlight font manifest\n");
-    (void)fprintf(f, "# backend: builtin | atlas\n");
-    (void)fprintf(f, "backend=builtin\n");
-    (void)fprintf(f, "# For backend=atlas:\n");
-    (void)fprintf(f, "# image=/starlight/fonts/your_font.png\n");
-    (void)fprintf(f, "# map=/starlight/fonts/your_font.map\n");
-    (void)fprintf(f, "# first=32\n");
-    (void)fprintf(f, "# count=96\n");
-    (void)fprintf(f, "# cols=16\n");
-    (void)fprintf(f, "# glyph_w=8\n");
-    (void)fprintf(f, "# glyph_h=8\n");
-    (void)fprintf(f, "# render_w=8\n");
-    (void)fprintf(f, "# render_h=8\n");
-    (void)fprintf(f, "# render_off_x=0\n");
-    (void)fprintf(f, "# render_off_y=0\n");
-    (void)fprintf(f, "# advance=8\n");
-    (void)fprintf(f, "# line_h=8\n");
-    (void)fprintf(f, "# fallback_char=63\n");
     (void)fclose(f);
 }
 
@@ -765,7 +740,7 @@ static void sl_load_starlight_config(sl_ctx_t *ctx) {
     if (!ctx) return;
     sl_copy_text(ctx->background_path, sizeof(ctx->background_path), SL_RESOURCE_BACKGROUND_ALT);
     sl_copy_text(ctx->cursor_path, sizeof(ctx->cursor_path), SL_RESOURCE_CURSOR);
-    sl_copy_text(ctx->font_manifest_path, sizeof(ctx->font_manifest_path), SL_RESOURCE_FONT_DEFAULT);
+    ctx->ui_face[0] = '\0';
     sl_copy_text(ctx->keyboard_layout_path, sizeof(ctx->keyboard_layout_path), "us");
     ctx->hw_cursor_scale_pct = SL_HW_CURSOR_SCALE_DEFAULT;
     ctx->ui_scale_pct = 100u;
@@ -794,7 +769,6 @@ static void sl_load_starlight_config(sl_ctx_t *ctx) {
     char *cfg = sl_load_text_file(SL_RESOURCE_CONFIG_FILE, SL_CFG_FILE_MAX);
     if (!cfg) {
         sl_write_default_starlight_config();
-        sl_write_default_font_manifest();
         return;
     }
 
@@ -822,8 +796,15 @@ static void sl_load_starlight_config(sl_ctx_t *ctx) {
                     sl_copy_text(ctx->cursor_path, sizeof(ctx->cursor_path), val);
                 } else if (strcmp(key, "cursor_theme") == 0) {
                     ctx->cursor_theme = strcmp(val, "image") == 0 ? 0u : 1u;
-                } else if (strcmp(key, "font") == 0 && val[0]) {
-                    sl_copy_text(ctx->font_manifest_path, sizeof(ctx->font_manifest_path), val);
+                } else if (strcmp(key, "font") == 0) {
+                    // a .ttf or .otf by name (a path: its last part); anything
+                    // else (the .font manifests before phase 12): the skin's
+                    const char *base = strrchr(val, '/');
+                    base = base ? base + 1 : val;
+                    size_t bl = strlen(base);
+                    if (bl > 4u && bl < sizeof(ctx->ui_face) &&
+                        (strcmp(base + bl - 4u, ".ttf") == 0 || strcmp(base + bl - 4u, ".otf") == 0))
+                        sl_copy_text(ctx->ui_face, sizeof(ctx->ui_face), base);
                 } else if (strcmp(key, "ui_scale") == 0) {
                     uint32_t n = 0;
                     if (sl_parse_u32(val, &n) && n >= 100u && n <= 300u) ctx->ui_scale_pct = n;
@@ -1206,10 +1187,6 @@ int sl_init(sl_ctx_t *ctx) {
     sl_apply_keyboard_config(ctx);
     sl_apply_clipboard_feedback_config(ctx);
     sl_load_theme_config();
-    sl_font_reset_default();
-    if (ctx->font_manifest_path[0]) {
-        (void)sl_font_load_manifest_default(ctx->font_manifest_path);
-    }
 
     if ((ctx->display_width == 0u && ctx->display_height == 0u) ||
         (ctx->display_width > 0u && ctx->display_height > 0u)) {
@@ -1252,7 +1229,6 @@ void sl_shutdown(sl_ctx_t *ctx) {
     if (ctx->frame) (void)peos_munmap((uint64_t)(uintptr_t)ctx->frame, ctx->map_bytes);
     if (ctx->phys_frame) (void)peos_munmap((uint64_t)(uintptr_t)ctx->phys_frame, ctx->phys_map_bytes);
     sl_upscale_free(&ctx->upscale);
-    sl_font_shutdown();
 }
 
 void sl_reload_display(sl_ctx_t *ctx) {
@@ -1264,10 +1240,6 @@ void sl_reload_display(sl_ctx_t *ctx) {
     sl_apply_clipboard_feedback_config(ctx);
     sl_load_theme_config();
     sl_skin_colors_apply(ctx);
-    sl_font_reset_default();
-    if (ctx->font_manifest_path[0]) {
-        (void)sl_font_load_manifest_default(ctx->font_manifest_path);
-    }
 
     uint32_t old_dw = ctx->display_width, old_dh = ctx->display_height;
     sl_load_display_config(ctx);   // the resolution (Settings, Display)

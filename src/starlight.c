@@ -1,3 +1,4 @@
+#include "render/glyphs.h"
 #include "starlight_internal.h"
 #include "app_host.h"
 #include "perf_stats.h"
@@ -266,6 +267,9 @@ int main(int argc, char **argv) {
     {
         uint64_t t0 = peos_time_ns();
         ctx.skin_loaded = (uint8_t)sl_skin_load(&ctx.skin, SL_RESOURCE_SKIN);
+        // text with no face of its own, and the letters the atlases lack (phase 12)
+        sl_text_set_skin(ctx.skin_loaded ? &ctx.skin : NULL);
+        if (ctx.skin_loaded) sl_glyphs_init(&ctx.skin);
         if (ctx.skin_loaded) {
             printf("starlight: skin %u entries, %u KiB, loaded in %u us\n",
                    (unsigned)ctx.skin.count, (unsigned)(ctx.skin.len / 1024u),
