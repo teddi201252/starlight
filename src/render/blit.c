@@ -96,12 +96,15 @@ static void mask_row(uint8_t *dst, const uint8_t *mask, uint32_t n, uint8_t bpp,
 
 // ------------------------------------------------------------- nine slices
 
-// Source index along an axis of `size` drawn `target` long with insets lo/hi.
-static inline uint32_t slice_src(uint32_t d, uint32_t size, uint32_t lo, uint32_t hi, uint32_t target) {
+// Source index along an axis of `size` drawn `target` long with insets lo/hi:
+// the middle repeats, or is scaled with `stretch` (SLSK_FLAG_STRETCH).
+static inline uint32_t slice_src(uint32_t d, uint32_t size, uint32_t lo, uint32_t hi, uint32_t target, int stretch) {
     if (d < lo) return d;
     if (d >= target - hi) return size - (target - d);
     uint32_t mid = size - lo - hi;
-    return lo + (mid > 1u ? (d - lo) % mid : 0u);
+    if (mid <= 1u) return lo;
+    if (stretch) return lo + (uint32_t)((uint64_t)(d - lo) * mid / (target - lo - hi));
+    return lo + (d - lo) % mid;
 }
 
 void sl_blit_sprite(const sl_target_t *t, const slsk_entry_t *e, const uint8_t *data,
@@ -109,6 +112,7 @@ void sl_blit_sprite(const sl_target_t *t, const slsk_entry_t *e, const uint8_t *
     if (!t || !t->px || !e || !data || (t->bpp != 3u && t->bpp != 4u)) return;
     if (e->kind != SLSK_KIND_OPAQUE && e->kind != SLSK_KIND_PREMUL) return;
     int premul = e->kind == SLSK_KIND_PREMUL;
+    int stretch = (e->flags & SLSK_FLAG_STRETCH) != 0u;
 
     // Insets per axis; an axis that does not stretch keeps the sprite size.
     uint32_t sl = e->slice_l, sr = e->slice_r, st = e->slice_t, sb = e->slice_b;
@@ -139,7 +143,7 @@ void sl_blit_sprite(const sl_target_t *t, const slsk_entry_t *e, const uint8_t *
     size_t src_stride = (size_t)e->width * 4u;
 
     for (int64_t yy = y0; yy < y1; yy++) {
-        uint32_t sy = slice_src((uint32_t)(yy - y), e->height, st, sb, h);
+        uint32_t sy = slice_src((uint32_t)(yy - y), e->height, st, sb, h, stretch);
         const uint8_t *srow = data + (size_t)sy * src_stride;
         uint8_t *drow = t->px + (size_t)yy * t->stride;
         for (int k = 0; k < 3; k++) {
@@ -153,15 +157,15 @@ void sl_blit_sprite(const sl_target_t *t, const slsk_entry_t *e, const uint8_t *
                     fill_row(d, srow + (size_t)e->slice_l * 4u, hi - lo, t->bpp, premul);
                     continue;
                 }
-                // A wider middle repeats: one source pixel at a time.
+                // A wider middle repeats or is scaled: one source pixel at a time.
                 for (uint32_t c = lo; c < hi; c++, d += t->bpp) {
-                    const uint8_t *s = srow + (size_t)slice_src(c, e->width, sl, sr, w) * 4u;
+                    const uint8_t *s = srow + (size_t)slice_src(c, e->width, sl, sr, w, stretch) * 4u;
                     if (premul) blend_row(d, s, 1u, t->bpp);
                     else copy_row(d, s, 1u, t->bpp);
                 }
                 continue;
             }
-            uint32_t sx = slice_src(lo, e->width, sl, sr, w);
+            uint32_t sx = slice_src(lo, e->width, sl, sr, w, stretch);
             const uint8_t *s = srow + (size_t)sx * 4u;
             if (premul) blend_row(d, s, hi - lo, t->bpp);
             else copy_row(d, s, hi - lo, t->bpp);

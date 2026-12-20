@@ -104,6 +104,7 @@ static int for_mode(const lines_t *ls, const line_t *ln, int night) {
 static const char *line_style(const line_t *ln, int *opaque) {
     const char *k = ln->tok[0];
     *opaque = 0;
+    if (!strcmp(k, "surface") && ln->n == 3 && !strncmp(ln->tok[2], "image=", 6)) return NULL;
     if (!strcmp(k, "surface") && ln->n >= 4) {
         *opaque = 1;
         for (int i = 4; i < ln->n; i++) {
@@ -194,6 +195,7 @@ uint8_t *skt_bake(const skt_job_t *job, size_t *len, skt_result_t *res) {
         if (ln->theme || !is_colour_sprite(ln->tok[0]) || !for_mode(&ls, ln, job->night)) continue;
         int opaque = 0;
         const char *name = line_style(ln, &opaque);
+        if (!name && !strcmp(ln->tok[0], "surface")) continue;   // a picture (phase 11): no colours of the theme
         const skb_style_t *a = name ? skb_find_style(&s, name) : NULL, *b = name ? skb_find_style(&ref, name) : NULL;
         int other = !a || !b || memcmp(a, b, sizeof(*a)) != 0 ||
                     (opaque && memcmp(&s.ground, &ref.ground, sizeof(s.ground)) != 0);

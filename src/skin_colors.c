@@ -49,7 +49,9 @@
 #define SKINS_MAX 5u
 #define RECIPE_MAX (64u * 1024u)
 #define THEME_FILE_MAX (16u * 1024u * 1024u)   // as a .petheme's files (peos/petheme.h)
-#define NCOLS 4
+// ground, shadow, light, outline (-n at night), and for a theme's images
+// (tint=$accent, phase 11) the accent and the neon
+#define NCOLS 6
 
 static sl_skin_t g_overlay;
 static uint8_t g_overlay_on;
@@ -292,13 +294,14 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
     sl_ui_theme_t th;
     sl_ui_theme_runtime_get(&th);
     const char *names[NCOLS] = { night ? "ground-n" : "ground", night ? "shadow-n" : "shadow",
-                                 night ? "light-n" : "light", night ? "outline-n" : "outline" };
+                                 night ? "light-n" : "light", night ? "outline-n" : "outline", "accent", "neon" };
     // the outline as strong as the shadows are faint (0 with the shadows opaque)
     sl_ui_color_t outline = th.colors[SL_UI_COLOR_OUTLINE];
     outline.a = sl_ui_outline_alpha(&th.colors[SL_UI_COLOR_OUTLINE], &th.colors[SL_UI_COLOR_SHADOW_DARK],
                                     &th.colors[SL_UI_COLOR_SHADOW_LIGHT]);
     const sl_ui_color_t cols[NCOLS] = { th.colors[SL_UI_COLOR_BG_CANVAS], th.colors[SL_UI_COLOR_SHADOW_DARK],
-                                        th.colors[SL_UI_COLOR_SHADOW_LIGHT], outline };
+                                        th.colors[SL_UI_COLOR_SHADOW_LIGHT], outline,
+                                        th.colors[SL_UI_COLOR_ACCENT], th.colors[SL_UI_COLOR_NEON] };
 
     static char recipe[RECIPE_MAX], theme[RECIPE_MAX];
     size_t rn = 0, tn = 0;

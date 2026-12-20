@@ -31,6 +31,10 @@ enum {
 // only serves both modes: asked for its night version ("window-n-a") and
 // not finding it, Starlight takes this one ("window-a").
 #define SLSK_FLAG_THEME 1u
+// STRETCH (phase 11, a surface made from a PNG with edges=stretch): a
+// middle wider than a pixel is scaled to the size drawn; without it, it
+// repeats (a texture keeps its grain: edges=tile).
+#define SLSK_FLAG_STRETCH 2u
 
 // The metrics of a group ("metrics GROUP key=value ..." in skin.cfg): the
 // entry is named SLSK_METRICS_PREFIX GROUP, width and height 0. A value is a

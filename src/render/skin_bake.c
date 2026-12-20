@@ -2,6 +2,8 @@
 // (docs/skin-colors-plan.md, phase 1); the drawing is the tool's as it was.
 #include "render/skin_bake.h"
 
+#include "peos/png.h"
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +43,8 @@ void skb_free(skb_t *s) {
     for (int i = 0; i < s->icon_count; i++) nsvgDelete(s->icons[i].svg);
     for (int i = 0; i < s->file_icon_count; i++) nsvgDelete(s->file_icons[i].svg);
     s->icon_count = s->file_icon_count = 0;
+    for (int i = 0; i < s->image_count; i++) free(s->images[i].rgba);
+    s->image_count = 0;
     if (s->rast) nsvgDeleteRasterizer(s->rast);
     s->rast = NULL;
 }
@@ -880,8 +884,11 @@ static int bake_cursor(skb_t *s, const char *name, NSVGimage *svg, int size, flo
 
 // The lines that need files: icon, fileicon, tile, filetile, appicon,
 // shapemask, cursor, mask, font. 1 done, 0 not one of these, -1 wrong.
+static int image_line(skb_t *s, char **tok, int n);
+
 static int svg_font_line(skb_t *s, char **tok, int n) {
     int rc = 0;
+    if (!strcmp(tok[0], "image") && n >= 3) return image_line(s, tok, n);
     if ((!strcmp(tok[0], "icon") || !strcmp(tok[0], "fileicon")) && n == 3) {
         int file = tok[0][0] == 'f';
         skb_icon_t *list = file ? s->file_icons : s->icons;
@@ -1009,6 +1016,136 @@ static int svg_font_line(skb_t *s, char **tok, int n) {
     return 0;
 }
 
+// ---------------------------------------------------------------- images
+
+// "L,T,R,B": four numbers of 0..4096.
+static int four(const char *t, int out[4]) {
+    for (int i = 0; i < 4; i++) {
+        if (*t < '0' || *t > '9') return 0;
+        int v = 0;
+        while (*t >= '0' && *t <= '9') {
+            v = v * 10 + (*t++ - '0');
+            if (v > 4096) return 0;
+        }
+        out[i] = v;
+        if (i < 3 && *t++ != ',') return 0;
+    }
+    return *t == '\0';
+}
+
+// image NAME FILE.png [slice=L,T,R,B] [pad=L,T,R,B] [edges=stretch|tile] [tint=COLOUR]
+static int image_line(skb_t *s, char **tok, int n) {
+    if (strlen(tok[1]) >= SKB_NAME) {
+        fail(s, "bad image name", tok[1]);
+        return -1;
+    }
+    skb_image_t im;
+    memset(&im, 0, sizeof(im));
+    memcpy(im.name, tok[1], strlen(tok[1]));
+    int tinted = 0;
+    skb_rgb_t tint = { 1, 1, 1 };
+    for (int i = 3; i < n; i++) {
+        const char *t = tok[i];
+        int ok = 1;
+        if (!strncmp(t, "slice=", 6)) ok = four(t + 6, im.slice);
+        else if (!strncmp(t, "pad=", 4)) ok = four(t + 4, im.pad);
+        else if (!strcmp(t, "edges=stretch")) im.tile = 0;
+        else if (!strcmp(t, "edges=tile")) im.tile = 1;
+        else if (!strncmp(t, "tint=", 5)) {
+            if (skb_color(s, t + 5, &tint, NULL) != 0) return -1;
+            tinted = 1;
+        } else {
+            fail(s, "unknown image field", t);
+            return -1;
+        }
+        if (!ok) {
+            fail(s, "bad image field", t);
+            return -1;
+        }
+    }
+    size_t len = 0;
+    uint8_t *png = s->read(s->read_user, tok[2], &len);
+    if (!png) {
+        fail(s, "cannot read", tok[2]);
+        return -1;
+    }
+    uint32_t w = 0, h = 0;
+    int r = peos_png_decode(png, len, SKB_IMAGE_MAX_PIXELS, &im.rgba, &w, &h);
+    free(png);
+    if (r != PEOS_PNG_OK) {
+        fail(s, r == PEOS_PNG_ERR_TOO_BIG ? "image too big" : "bad png", tok[2]);
+        return -1;
+    }
+    im.w = (int)w;
+    im.h = (int)h;
+    // the nine slices and the margins inside the picture
+    if (((im.slice[0] || im.slice[2]) && im.slice[0] + im.slice[2] >= im.w) ||
+        ((im.slice[1] || im.slice[3]) && im.slice[1] + im.slice[3] >= im.h) || im.pad[0] + im.pad[2] >= im.w ||
+        im.pad[1] + im.pad[3] >= im.h || w > 65535u || h > 65535u) {
+        free(im.rgba);
+        fail(s, "slices or pads leave nothing", tok[1]);
+        return -1;
+    }
+    if (tinted) {   // the theme's colour times the picture's
+        uint8_t m[3] = { (uint8_t)roundi(tint.r * 255.0f), (uint8_t)roundi(tint.g * 255.0f), (uint8_t)roundi(tint.b * 255.0f) };
+        for (size_t i = 0; i < (size_t)w * h; i++) {
+            for (int c = 0; c < 3; c++) im.rgba[i * 4u + c] = (uint8_t)((im.rgba[i * 4u + c] * m[c] + 127u) / 255u);
+        }
+    }
+    int at = s->image_count;
+    for (int i = 0; i < s->image_count; i++) {
+        if (!strcmp(s->images[i].name, im.name)) at = i;   // the same name again: the later one
+    }
+    if (at == SKB_MAX_IMAGES) {
+        free(im.rgba);
+        fail(s, "too many images", tok[1]);
+        return -1;
+    }
+    if (at < s->image_count) free(s->images[at].rgba);
+    else s->image_count++;
+    s->images[at] = im;
+    return 1;
+}
+
+// surface NAME image=IMAGE: the picture premultiplied, as a nine-slice sprite.
+static int image_surface(skb_t *s, const char *name, const char *image) {
+    const skb_image_t *im = NULL;
+    for (int i = 0; i < s->image_count; i++) {
+        if (!strcmp(s->images[i].name, image)) im = &s->images[i];
+    }
+    if (!im) {
+        fail(s, "unknown image", image);
+        return -1;
+    }
+    size_t px = (size_t)im->w * im->h;
+    int opaque = 1;
+    for (size_t i = 0; i < px && opaque; i++) opaque = im->rgba[i * 4u + 3u] == 255u;
+    skb_entry_t *en = skb_add_entry(s, name, opaque ? SLSK_KIND_OPAQUE : SLSK_KIND_PREMUL);
+    if (!en) return -1;
+    en->data = malloc(px * 4u);
+    if (!en->data) {
+        fail(s, "out of memory", name);
+        return -1;
+    }
+    for (size_t i = 0; i < px; i++) {
+        const uint8_t *p = im->rgba + i * 4u;
+        uint32_t a = p[3];
+        en->data[i * 4u + 0u] = (uint8_t)((p[2] * a + 127u) / 255u);
+        en->data[i * 4u + 1u] = (uint8_t)((p[1] * a + 127u) / 255u);
+        en->data[i * 4u + 2u] = (uint8_t)((p[0] * a + 127u) / 255u);
+        en->data[i * 4u + 3u] = (uint8_t)a;
+    }
+    en->e.width = (uint16_t)im->w;
+    en->e.height = (uint16_t)im->h;
+    en->e.slice_l = (uint16_t)im->slice[0], en->e.slice_t = (uint16_t)im->slice[1];
+    en->e.slice_r = (uint16_t)im->slice[2], en->e.slice_b = (uint16_t)im->slice[3];
+    en->e.pad_l = (uint16_t)im->pad[0], en->e.pad_t = (uint16_t)im->pad[1];
+    en->e.pad_r = (uint16_t)im->pad[2], en->e.pad_b = (uint16_t)im->pad[3];
+    if (!im->tile) en->e.flags |= SLSK_FLAG_STRETCH;
+    en->e.size = (uint32_t)(px * 4u);
+    return 0;
+}
+
 // ---------------------------------------------------------------- the recipe
 
 int skb_recipe_line(skb_t *s, char **tok, int n) {
@@ -1069,6 +1206,8 @@ int skb_recipe_line(skb_t *s, char **tok, int n) {
         }
         return 1;
     }
+    if (!strcmp(tok[0], "surface") && n == 3 && !strncmp(tok[2], "image=", 6))
+        return image_surface(s, tok[1], tok[2] + 6) == 0 ? 1 : -1;
     if (!strcmp(tok[0], "surface") && n >= 4) {
         const skb_style_t *st = skb_find_style(s, tok[2]);
         if (!st) {

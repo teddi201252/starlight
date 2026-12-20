@@ -70,6 +70,17 @@ typedef const uint8_t *(*skb_mask_fn)(void *user, const char *name, int *w, int 
 typedef uint8_t *(*skb_read_fn)(void *user, const char *rel, size_t *len);
 
 #define SKB_MAX_ICONS 32
+#define SKB_MAX_IMAGES 32
+#define SKB_IMAGE_MAX_PIXELS (2048u * 2048u)
+
+// "image NAME FILE.png ...": a picture for the surfaces made from it (phase 11).
+typedef struct {
+    char name[SKB_NAME];
+    int w, h;
+    uint8_t *rgba;              // straight alpha, the tint applied; malloc'd
+    int slice[4], pad[4];       // left, top, right, bottom
+    int tile;                   // edges=tile: the middle repeats
+} skb_image_t;
 struct NSVGimage;
 struct NSVGrasterizer;
 typedef struct {
@@ -92,6 +103,8 @@ typedef struct {
     int icon_count;
     skb_icon_t file_icons[SKB_MAX_ICONS];     // "fileicon"
     int file_icon_count;
+    skb_image_t images[SKB_MAX_IMAGES];       // "image"
+    int image_count;
     struct NSVGrasterizer *rast;              // made at the first SVG
     skb_rgb_t ground;           // what opaque sprites are composed on
     skb_var_t vars[SKB_MAX_VARS];
