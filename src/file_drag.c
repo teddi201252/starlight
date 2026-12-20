@@ -38,6 +38,8 @@ static uint8_t sl_drag_buttons_left(void);
 uint8_t sl_file_drag_active(void) { return g_drag.active; }
 
 static const slsk_font_t *sl_drag_font(sl_ctx_t *ctx) {
+    static uint32_t seen;   // the skin of the lookups (sl_skin_stale)
+    if (sl_skin_stale(&seen)) g_drag_font = NULL;
     if (!g_drag_font && ctx->skin_loaded) {
         const slsk_entry_t *e = sl_skin_find(&ctx->skin, "ui-14");
         if (e) g_drag_font = sl_skin_font(&ctx->skin, e);

@@ -64,6 +64,8 @@ static struct {
 
 
 static int sl_mus_assets(sl_ctx_t *ctx) {
+    static uint32_t seen;   // the skin of the lookups (sl_skin_stale)
+    if (sl_skin_stale(&seen)) g_mus.f13 = NULL;
     if (g_mus.f13) return 1;
     if (!ctx->skin_loaded) return 0;
     const slsk_entry_t *a = sl_skin_find(&ctx->skin, "ui-13"), *b = sl_skin_find(&ctx->skin, "ui-14");

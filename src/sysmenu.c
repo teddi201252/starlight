@@ -175,6 +175,8 @@ static void sm_learn(void) {
 }
 
 static int sm_fonts(sl_ctx_t *ctx) {
+    static uint32_t seen;   // the skin of the lookups (sl_skin_stale)
+    if (sl_skin_stale(&seen)) g_sm.row_f = NULL;
     if (g_sm.row_f) return 1;
     if (!ctx->skin_loaded) return 0;
     const char *names[5] = { "ui-15", "ui-22-mid", "ui-15", "mono-14", "ui-34-light" };

@@ -90,6 +90,8 @@ static uint32_t ok_sc(const ok_layout_t *L, uint32_t v) {
 }
 
 static int ok_fonts(sl_ctx_t *ctx) {
+    static uint32_t seen;   // the skin of the lookups (sl_skin_stale)
+    if (sl_skin_stale(&seen)) g_ok.key_f = NULL;
     if (g_ok.key_f) return 1;
     if (!ctx->skin_loaded) return 0;
     const char *names[5] = { "ui-24", "ui-17", "ui-16", "ui-13-semi", "ui-13" };

@@ -7,6 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+// nanosvg's declarations only: its code is compiled where the program has it
+// (tools/slskin, Starlight's render/svg_icon.c, the host test's own).
+#include "nanosvg/nanosvg.h"
+#include "nanosvg/nanosvgrast.h"
+
 #define SKB_PI 3.14159265358979f
 
 // Shadow tails below this alpha (of 255) cannot be seen on any background
@@ -17,9 +22,11 @@
 static float absf(float v) { return v < 0 ? -v : v; }
 static int roundi(float v) { return v < 0 ? -(int)(-v + 0.5f) : (int)(v + 0.5f); }
 
-static void fail(skb_t *s, const char *what, const char *detail) {
+void skb_fail(skb_t *s, const char *what, const char *detail) {
     if (!s->error[0]) snprintf(s->error, sizeof(s->error), "%s%s%s", what, detail ? ": " : "", detail ? detail : "");
 }
+
+#define fail skb_fail
 
 void skb_init(skb_t *s) {
     memset(s, 0, sizeof(*s));
@@ -31,6 +38,11 @@ void skb_free(skb_t *s) {
     free(s->entries);
     s->entries = NULL;
     s->entry_count = s->entry_cap = 0;
+    for (int i = 0; i < s->icon_count; i++) nsvgDelete(s->icons[i].svg);
+    for (int i = 0; i < s->file_icon_count; i++) nsvgDelete(s->file_icons[i].svg);
+    s->icon_count = s->file_icon_count = 0;
+    if (s->rast) nsvgDeleteRasterizer(s->rast);
+    s->rast = NULL;
 }
 
 // ---------------------------------------------------------------- colours
@@ -440,8 +452,18 @@ skb_entry_t *skb_add_entry(skb_t *s, const char *name, uint16_t kind) {
     }
     for (int i = 0; i < s->entry_count; i++) {
         if (strcmp(s->entries[i].e.name, name) == 0) {
-            fail(s, "duplicate entry", name);
-            return NULL;
+            if (!s->replace) {
+                fail(s, "duplicate entry", name);
+                return NULL;
+            }
+            // a theme's skin over the system's: the later one, in its place
+            skb_entry_t *en = &s->entries[i];
+            free(en->data);
+            memset(en, 0, sizeof(*en));
+            memcpy(en->e.name, name, strlen(name));
+            en->e.kind = kind;
+            en->e.flags = s->entry_flags;
+            return en;
         }
     }
     if (s->entry_count == s->entry_cap) {
@@ -458,6 +480,7 @@ skb_entry_t *skb_add_entry(skb_t *s, const char *name, uint16_t kind) {
     memset(en, 0, sizeof(*en));
     memcpy(en->e.name, name, strlen(name));
     en->e.kind = kind;
+    en->e.flags = s->entry_flags;
     return en;
 }
 
@@ -636,6 +659,356 @@ int skb_shape(skb_t *s, const char *name, const skb_style_t *st, const uint8_t *
     return 0;
 }
 
+// ------------------------------------------------- SVG icons, masks, cursors
+// Moved here from tools/slskin (phase 8): Starlight bakes a theme's skin
+// with the code the tool bakes the system's with.
+
+static int svg_ready(skb_t *s) {
+    if (!s->rast) s->rast = nsvgCreateRasterizer();
+    if (!s->rast) fail(s, "out of memory", NULL);
+    return s->rast != NULL;
+}
+
+// An SVG the recipe names, parsed ("px", 96 dpi, as nsvgParseFromFile).
+static NSVGimage *svg_load(skb_t *s, const char *rel) {
+    size_t len = 0;
+    uint8_t *text = s->read(s->read_user, rel, &len);
+    if (!text) {
+        fail(s, "cannot read", rel);
+        return NULL;
+    }
+    NSVGimage *img = nsvgParse((char *)text, "px", 96.0f);   // parses in place
+    free(text);
+    if (!img || !(img->width > 0.0f) || !(img->height > 0.0f)) {   // its units: the pixels come from the line
+        if (img) nsvgDelete(img);
+        fail(s, "cannot parse", rel);
+        return NULL;
+    }
+    return img;   // no shapes is fine: a blank tile
+}
+
+// Draw an SVG icon (non-premultiplied RGBA from nanosvg) over the canvas.
+static int svg_draw_icon(skb_t *s, skb_canvas_t *c, NSVGimage *svg, float x, float y, float size) {
+    unsigned char *img = calloc((size_t)c->w * c->h * 4, 1);
+    if (!img || !svg_ready(s)) {
+        free(img);
+        fail(s, "out of memory", NULL);
+        return -1;
+    }
+    float scale = size / svg->width;
+    nsvgRasterize(s->rast, svg, x, y, scale, img, c->w, c->h, c->w * 4);
+    for (int i = 0; i < c->w * c->h; i++) {
+        float a = img[i * 4 + 3] / 255.0f;
+        if (a <= 0) continue;
+        float *p = &c->px[i * 4];
+        p[0] = img[i * 4 + 0] / 255.0f * a + p[0] * (1 - a);
+        p[1] = img[i * 4 + 1] / 255.0f * a + p[1] * (1 - a);
+        p[2] = img[i * 4 + 2] / 255.0f * a + p[2] * (1 - a);
+        p[3] = a + p[3] * (1 - a);
+    }
+    free(img);
+    return 0;
+}
+
+// "SET-ICON" into an entry name; a name that does not fit is an error
+// instead of being cut (and colliding with another).
+static int entry_name(skb_t *s, char out[SLSK_NAME_MAX], const char *set, const char *icon) {
+    int n = snprintf(out, SLSK_NAME_MAX, "%s-%s", set, icon);
+    if (n < 0 || (unsigned)n >= SLSK_NAME_MAX) {
+        fail(s, "name too long", icon);
+        return -1;
+    }
+    return 0;
+}
+
+typedef struct {
+    skb_t *s;
+    NSVGimage *svg;
+    float off, size;
+    int rc;
+} tile_icon_t;
+
+static void tile_icon(skb_canvas_t *c, float x, float y, void *user) {
+    tile_icon_t *t = user;
+    if (t->svg && t->svg->shapes && svg_draw_icon(t->s, c, t->svg, x + t->off, y + t->off, t->size) != 0) t->rc = -1;
+}
+
+// An icon composed on its tile, shadows included, on the ground.
+// alpha: premultiplied on nothing, for tiles whose shadow reaches past the
+// pearl they sit on (the dock is narrower than its tiles' shadows).
+static int bake_tile(skb_t *s, const char *name, const skb_style_t *st, int size, int radius, float icon_size,
+                     NSVGimage *svg, int alpha) {
+    tile_icon_t t = { s, svg, (size - icon_size) * 0.5f, icon_size, 0 };
+    if (skb_tile(s, name, st, size, radius, alpha, tile_icon, &t) != 0) return -1;
+    return t.rc;
+}
+
+// The canvas as a premultiplied entry of its own size.
+static skb_entry_t *canvas_entry(skb_t *s, const char *name, skb_canvas_t *c) {
+    uint8_t *bgra = skb_canvas_bgra(c);
+    if (!bgra) {
+        fail(s, "out of memory", name);
+        return NULL;
+    }
+    skb_entry_t *en = skb_add_entry(s, name, SLSK_KIND_PREMUL);
+    if (!en) {
+        free(bgra);
+        return NULL;
+    }
+    en->e.width = (uint16_t)c->w;
+    en->e.height = (uint16_t)c->h;
+    en->data = bgra;
+    en->e.size = (uint32_t)c->w * (uint32_t)c->h * 4u;
+    return en;
+}
+
+// An app icon alone at size x size, premultiplied on nothing: Starlight
+// draws it over the tile of its state (one icon serves every tile set, day
+// and night).
+static int bake_app_icon(skb_t *s, const char *name, NSVGimage *svg, int size) {
+    skb_canvas_t c = skb_canvas_new(size, size);
+    if (!c.px) {
+        fail(s, "out of memory", name);
+        return -1;
+    }
+    int rc = svg_draw_icon(s, &c, svg, 0.0f, 0.0f, (float)size);
+    if (rc == 0 && !canvas_entry(s, name, &c)) rc = -1;
+    free(c.px);
+    return rc;
+}
+
+// A whole SVG with the outer shadows of STYLE cast by its own alpha (CSS
+// drop-shadow), premultiplied, at SCALE: the cursors.
+static skb_entry_t *bake_shape_scaled(skb_t *s, const char *name, NSVGimage *svg, const skb_style_t *st,
+                                      float scale) {
+    if (!svg_ready(s)) return NULL;
+    int pad[4];
+    skb_style_pads(st, pad);
+    int sw = (int)ceilf(svg->width * scale), sh = (int)ceilf(svg->height * scale);
+    int w = pad[0] + sw + pad[2], h = pad[1] + sh + pad[3];
+    unsigned char *img = calloc((size_t)w * h * 4, 1);
+    float *m = calloc((size_t)w * h, sizeof(float));
+    skb_canvas_t c = skb_canvas_new(w, h);
+    skb_entry_t *en = NULL;
+    if (!img || !m || !c.px) {
+        fail(s, "out of memory", name);
+        goto out;
+    }
+    nsvgRasterize(s->rast, svg, (float)pad[0], (float)pad[1], scale, img, w, h, w * 4);
+    for (int i = st->outer_count - 1; i >= 0; i--) {
+        const skb_shadow_t *sd = &st->outer[i];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int sx = x - (int)lroundf(sd->dx), sy = y - (int)lroundf(sd->dy);
+                m[y * w + x] = (sx >= 0 && sy >= 0 && sx < w && sy < h) ? img[(sy * w + sx) * 4 + 3] / 255.0f : 0.0f;
+            }
+        }
+        skb_blur(m, w, h, sd->blur * 0.5f);
+        skb_canvas_paint(&c, m, sd->color, sd->alpha);
+    }
+    for (int i = 0; i < w * h; i++) {
+        float a = img[i * 4 + 3] / 255.0f;
+        if (a <= 0) continue;
+        float *p = &c.px[i * 4];
+        p[0] = img[i * 4 + 0] / 255.0f * a + p[0] * (1 - a);
+        p[1] = img[i * 4 + 1] / 255.0f * a + p[1] * (1 - a);
+        p[2] = img[i * 4 + 2] / 255.0f * a + p[2] * (1 - a);
+        p[3] = a + p[3] * (1 - a);
+    }
+    en = canvas_entry(s, name, &c);
+    if (en) {
+        en->e.pad_l = (uint16_t)pad[0];
+        en->e.pad_t = (uint16_t)pad[1];
+        en->e.pad_r = (uint16_t)pad[2];
+        en->e.pad_b = (uint16_t)pad[3];
+    }
+out:
+    free(m);
+    free(img);
+    free(c.px);
+    return en;
+}
+
+// An SVG rasterized as an 8-bit coverage mask of w x h at scale.
+static int bake_coverage(skb_t *s, const char *name, NSVGimage *svg, int w, int h, float scale) {
+    if (!svg_ready(s)) return -1;
+    unsigned char *img = calloc((size_t)w * h * 4, 1);
+    uint8_t *cov = calloc((size_t)w * h, 1);
+    if (!img || !cov) {
+        free(img);
+        free(cov);
+        fail(s, "out of memory", name);
+        return -1;
+    }
+    nsvgRasterize(s->rast, svg, 0, 0, scale, img, w, h, w * 4);
+    for (int i = 0; i < w * h; i++) cov[i] = img[i * 4 + 3];
+    free(img);
+    skb_entry_t *en = skb_add_entry(s, name, SLSK_KIND_MASK);
+    if (!en) {
+        free(cov);
+        return -1;
+    }
+    en->e.width = (uint16_t)w;
+    en->e.height = (uint16_t)h;
+    en->e.size = (uint32_t)w * (uint32_t)h;
+    en->data = cov;
+    return 0;
+}
+
+// A mouse cursor: the SVG at size x size with STYLE's drop shadow,
+// premultiplied, at most 64 x 64 (the hardware cursor's limit). Its pad_l
+// and pad_t hold the hot spot (hx, hy in the SVG's units), pad_r and pad_b
+// are 0: a cursor is drawn at its own size, its hot spot on the mouse.
+static int bake_cursor(skb_t *s, const char *name, NSVGimage *svg, int size, float hx, float hy,
+                       const skb_style_t *st) {
+    float scale = (float)size / svg->width;
+    skb_entry_t *en = bake_shape_scaled(s, name, svg, st, scale);
+    if (!en) return -1;
+    if (en->e.width > 64 || en->e.height > 64) {
+        fail(s, "a cursor larger than 64x64", name);
+        return -1;
+    }
+    en->e.pad_l = (uint16_t)(en->e.pad_l + (int)lroundf(hx * scale));
+    en->e.pad_t = (uint16_t)(en->e.pad_t + (int)lroundf(hy * scale));
+    en->e.pad_r = en->e.pad_b = 0;
+    if (en->e.pad_l >= en->e.width || en->e.pad_t >= en->e.height) {
+        fail(s, "a cursor's hot spot outside it", name);
+        return -1;
+    }
+    return 0;
+}
+
+// The lines that need files: icon, fileicon, tile, filetile, appicon,
+// shapemask, cursor, mask, font. 1 done, 0 not one of these, -1 wrong.
+static int svg_font_line(skb_t *s, char **tok, int n) {
+    int rc = 0;
+    if ((!strcmp(tok[0], "icon") || !strcmp(tok[0], "fileicon")) && n == 3) {
+        int file = tok[0][0] == 'f';
+        skb_icon_t *list = file ? s->file_icons : s->icons;
+        int *count = file ? &s->file_icon_count : &s->icon_count;
+        if (strlen(tok[1]) >= SKB_NAME || (file && strncmp(tok[1], "file-", 5) != 0)) {
+            fail(s, "bad icon name", tok[1]);
+            return -1;
+        }
+        int at = *count;
+        for (int i = 0; i < *count; i++) {
+            if (!strcmp(list[i].name, tok[1])) at = i;   // the same icon again: the later one
+        }
+        if (at == SKB_MAX_ICONS) {
+            fail(s, "too many icons", tok[1]);
+            return -1;
+        }
+        NSVGimage *svg = svg_load(s, tok[2]);
+        if (!svg) return -1;
+        if (at < *count) nsvgDelete(list[at].svg);
+        else (*count)++;
+        snprintf(list[at].name, sizeof(list[at].name), "%s", tok[1]);
+        list[at].svg = svg;
+        return 1;
+    }
+    if ((!strcmp(tok[0], "tile") || !strcmp(tok[0], "filetile")) &&
+        (n == 6 || (n == 7 && !strcmp(tok[6], "alpha")))) {
+        int file = tok[0][0] == 'f';
+        skb_icon_t *list = file ? s->file_icons : s->icons;
+        int count = file ? s->file_icon_count : s->icon_count;
+        const skb_style_t *st = skb_find_style(s, tok[2]);
+        if (!st) {
+            fail(s, "unknown style", tok[2]);
+            return -1;
+        }
+        for (int i = 0; i < count; i++) {
+            char name[SLSK_NAME_MAX];
+            // File icons are already named file-*: the set replaces "file".
+            const char *icon_name = file ? list[i].name + 5 : list[i].name;
+            if (entry_name(s, name, tok[1], icon_name) != 0) return -1;
+            if (bake_tile(s, name, st, atoi(tok[3]), atoi(tok[4]), (float)atof(tok[5]), list[i].svg, n == 7) != 0)
+                return -1;
+        }
+        return 1;
+    }
+    if (!strcmp(tok[0], "appicon") && n == 3) {
+        int size = atoi(tok[2]);
+        if (size <= 0 || size > 512) {
+            fail(s, "bad icon size", tok[2]);
+            return -1;
+        }
+        for (int i = 0; i < s->icon_count; i++) {
+            if (!s->icons[i].svg->shapes) continue;   // the blank one
+            char name[SLSK_NAME_MAX];
+            if (entry_name(s, name, tok[1], s->icons[i].name) != 0) return -1;
+            if (bake_app_icon(s, name, s->icons[i].svg, size) != 0) return -1;
+        }
+        return 1;
+    }
+    if (!strcmp(tok[0], "shapemask") && n == 3) {
+        // An SVG at its own size as a coverage mask: the outline of a
+        // "shape" (the fin), which Starlight bakes again with the theme's
+        // colours.
+        NSVGimage *svg = svg_load(s, tok[2]);
+        if (!svg) return -1;
+        if (svg->width > 1024.0f || svg->height > 1024.0f) {   // drawn at its own size: pixels
+            nsvgDelete(svg);
+            fail(s, "a shape mask larger than 1024 px", tok[2]);
+            return -1;
+        }
+        rc = bake_coverage(s, tok[1], svg, (int)ceilf(svg->width), (int)ceilf(svg->height), 1.0f);
+        nsvgDelete(svg);
+        return rc == 0 ? 1 : -1;
+    }
+    if (!strcmp(tok[0], "mask") && n == 4) {
+        // An SVG drawn as an 8-bit coverage mask, tinted when Starlight draws it.
+        int size = atoi(tok[3]);
+        if (size <= 0 || size > 512) {
+            fail(s, "bad mask size", tok[3]);
+            return -1;
+        }
+        NSVGimage *svg = svg_load(s, tok[2]);
+        if (!svg) return -1;
+        rc = bake_coverage(s, tok[1], svg, size, size, (float)size / svg->width);
+        nsvgDelete(svg);
+        return rc == 0 ? 1 : -1;
+    }
+    if (!strcmp(tok[0], "cursor") && n == 7) {
+        char name[SLSK_NAME_MAX];
+        const skb_style_t *st = skb_find_style(s, tok[6]);
+        int size = atoi(tok[3]);
+        if (!st) {
+            fail(s, "unknown style", tok[6]);
+            return -1;
+        }
+        if (size <= 0 || size > 64 || entry_name(s, name, "cursor", tok[1]) != 0) {
+            fail(s, "bad cursor", tok[1]);
+            return -1;
+        }
+        NSVGimage *svg = svg_load(s, tok[2]);
+        if (!svg) return -1;
+        rc = bake_cursor(s, name, svg, size, (float)atof(tok[4]), (float)atof(tok[5]), st);
+        nsvgDelete(svg);
+        return rc == 0 ? 1 : -1;
+    }
+    if (!strcmp(tok[0], "font") && (n == 4 || n == 5)) {
+        int digits = 0;
+        if (n == 5) {
+            if (!strcmp(tok[4], "digits")) digits = 1;
+            else if (!strcmp(tok[4], "numbers")) digits = 2;
+            else {
+                fail(s, "unknown font field", tok[4]);
+                return -1;
+            }
+        }
+        size_t len = 0;
+        uint8_t *ttf = s->read(s->read_user, tok[2], &len);
+        if (!ttf) {
+            fail(s, "cannot read", tok[2]);
+            return -1;
+        }
+        rc = skb_font(s, tok[1], ttf, len, atoi(tok[3]), digits);
+        free(ttf);
+        return rc == 0 ? 1 : -1;
+    }
+    return 0;
+}
+
 // ---------------------------------------------------------------- the recipe
 
 int skb_recipe_line(skb_t *s, char **tok, int n) {
@@ -653,11 +1026,13 @@ int skb_recipe_line(skb_t *s, char **tok, int n) {
         return skb_color(s, tok[1], &s->ground, NULL) == 0 ? 1 : -1;
     }
     if (!strcmp(tok[0], "style") && n >= 3) {
-        if (s->style_count >= SKB_MAX_STYLES) {
+        // a style of that name again (a theme's skin over the system's): in its place
+        skb_style_t *st = (skb_style_t *)skb_find_style(s, tok[1]);
+        if (!st && s->style_count >= SKB_MAX_STYLES) {
             fail(s, "too many styles", tok[1]);
             return -1;
         }
-        skb_style_t *st = &s->styles[s->style_count++];
+        if (!st) st = &s->styles[s->style_count++];
         memset(st, 0, sizeof(*st));
         snprintf(st->name, sizeof(st->name), "%s", tok[1]);
         for (int i = 2; i < n; i++) {
@@ -759,6 +1134,7 @@ int skb_recipe_line(skb_t *s, char **tok, int n) {
         }
         return 1;
     }
+    if (s->read) return svg_font_line(s, tok, n);
     return 0;
 }
 

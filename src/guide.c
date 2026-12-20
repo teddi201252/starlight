@@ -52,6 +52,8 @@ static struct {
 } g_gd = { .hover = -1 };
 
 static int gd_fonts(sl_ctx_t *ctx) {
+    static uint32_t seen;   // the skin of the lookups (sl_skin_stale)
+    if (sl_skin_stale(&seen)) g_gd.row_f = NULL;
     if (g_gd.row_f) return 1;
     if (!ctx->skin_loaded) return 0;
     const char *names[5] = { "ui-18-mid", "ui-12", "ui-20-mid", "mono-16", "ui-14" };

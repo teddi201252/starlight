@@ -105,6 +105,8 @@ static struct {
 } g_face;
 
 static void sl_clipboard_faces(sl_ctx_t *ctx) {
+    static uint32_t seen;   // the skin of the lookups (sl_skin_stale)
+    if (sl_skin_stale(&seen)) g_face.tried = 0u;
     if (g_face.tried || !ctx || !ctx->skin_loaded) return;
     g_face.tried = 1u;
     const slsk_entry_t *e;

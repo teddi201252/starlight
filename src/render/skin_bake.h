@@ -63,9 +63,35 @@ typedef struct {
 // main skin's in Starlight. NULL if there is none.
 typedef const uint8_t *(*skb_mask_fn)(void *user, const char *name, int *w, int *h);
 
+// A file the recipe names (an SVG, a TTF), relative to the recipe: malloc'd,
+// one NUL past its *len bytes; NULL if it cannot be read. The caller frees
+// it with free().
+typedef uint8_t *(*skb_read_fn)(void *user, const char *rel, size_t *len);
+
+#define SKB_MAX_ICONS 32
+struct NSVGimage;
+struct NSVGrasterizer;
+typedef struct {
+    char name[SKB_NAME];
+    struct NSVGimage *svg;
+} skb_icon_t;
+
 typedef struct {
     skb_mask_fn mask;           // how "shape" finds its mask
     void *mask_user;
+    // How icon, fileicon, shapemask, cursor, mask and font read their files
+    // (phase 8): with none, those lines are not this code's (0).
+    skb_read_fn read;
+    void *read_user;
+    // 1: an entry baked again under a name it has replaces the earlier one
+    // (a theme's skin over the system's); 0: a second one is an error.
+    int replace;
+    uint16_t entry_flags;       // given to every entry made from now on (SLSK_FLAG_*)
+    skb_icon_t icons[SKB_MAX_ICONS];          // "icon": the apps'
+    int icon_count;
+    skb_icon_t file_icons[SKB_MAX_ICONS];     // "fileicon"
+    int file_icon_count;
+    struct NSVGrasterizer *rast;              // made at the first SVG
     skb_rgb_t ground;           // what opaque sprites are composed on
     skb_var_t vars[SKB_MAX_VARS];
     int var_count;
@@ -93,7 +119,8 @@ int skb_color(skb_t *s, const char *text, skb_rgb_t *out, float *alpha);
 
 // One recipe line already split in tokens, if it is one of the shared
 // lines: color, ground, style, surface, tilebase, shape (with s->mask),
-// metrics. 1 done, 0 not
+// metrics; with s->read also icon, fileicon, tile, filetile, appicon,
+// shapemask, cursor, mask, font. 1 done, 0 not
 // one of these (the caller's), -1 wrong (s->error).
 int skb_recipe_line(skb_t *s, char **tok, int n);
 const skb_style_t *skb_find_style(const skb_t *s, const char *name);
@@ -122,6 +149,13 @@ int skb_tile(skb_t *s, const char *name, const skb_style_t *st, int size, int ra
 // premultiplied.
 enum { SKB_OPEN_LEFT = 1, SKB_OPEN_RIGHT = 2, SKB_OPEN_TOP = 4, SKB_OPEN_BOTTOM = 8 };
 int skb_shape(skb_t *s, const char *name, const skb_style_t *st, const uint8_t *cov, int sw, int sh, int open);
+
+// The first thing that went wrong, in s->error (later ones are dropped).
+void skb_fail(skb_t *s, const char *what, const char *detail);
+
+// A font from TTF bytes (render/skin_bake_font.c): the atlas at px pixels;
+// digits_only 1 the clock's digits, 2 numbers. 0, or -1 with s->error.
+int skb_font(skb_t *s, const char *name, const uint8_t *ttf, size_t ttf_len, int px, int digits_only);
 
 // A metric of GROUP (the recipe's "metrics GROUP key=value ..."): a number
 // or a word ([a-z0-9_,.-]), in the entry SLSK_METRICS_PREFIX GROUP; a key

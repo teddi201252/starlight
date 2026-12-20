@@ -47,6 +47,8 @@ static void sl_perf_card_dirty(sl_ctx_t *ctx) {
 static void sl_perf_card_draw_rect(uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, void *userdata) {
     sl_ctx_t *ctx = (sl_ctx_t *)userdata;
     static const slsk_font_t *big, *small;
+    static uint32_t seen;   // the skin of the lookups (sl_skin_stale)
+    if (sl_skin_stale(&seen)) big = NULL;
     if (!big) {
         const slsk_entry_t *b = sl_skin_find(&ctx->skin, "mono-24"), *m = sl_skin_find(&ctx->skin, "ui-14");
         if (!b || !m) return;

@@ -80,6 +80,8 @@ static const slsk_font_t *gh_font(sl_ctx_t *ctx, const char *name) {
 }
 
 static int gh_load(sl_ctx_t *ctx) {
+    static uint32_t seen;   // the skin of the lookups (sl_skin_stale)
+    if (sl_skin_stale(&seen)) g_gh.f_title = NULL;
     if (g_gh.f_title) return 1;
     if (!ctx->skin_loaded) return 0;
     g_gh.f_title = gh_font(ctx, "ui-22-mid");

@@ -234,6 +234,17 @@ uint8_t sl_ui_outline_alpha(const sl_ui_color_t *outline, const sl_ui_color_t *d
 uint8_t sl_ui_runtime_night(void);
 uint32_t sl_ui_runtime_version(void);
 void sl_ui_runtime_touch(void);   // the version moves on (the skin baked again)
+// 1 when the skin changed since *seen (the theme's version), and *seen takes
+// the new one: what a module keeps from the skin (fonts, masks, sprites) it
+// looks up again. A theme's skin over the main one has its own fonts and
+// masks too (docs/skin-colors-plan.md, phase 8), and the one before it is
+// freed at the change after: a pointer kept longer points at freed memory.
+static inline int sl_skin_stale(uint32_t *seen) {
+    uint32_t v = sl_ui_runtime_version();
+    if (*seen == v) return 0;
+    *seen = v;
+    return 1;
+}
 void sl_ui_theme_apply(sl_ui_ctx_t *ui, const sl_ui_theme_t *theme);
 void sl_ui_theme_reset(sl_ui_ctx_t *ui);
 void sl_ui_theme_set_accent(sl_ui_ctx_t *ui, uint8_t r, uint8_t g, uint8_t b);

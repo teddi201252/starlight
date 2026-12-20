@@ -328,6 +328,8 @@ void sl_notify_toggle_center(sl_ctx_t *ctx) {
 }
 
 static int sl_note_assets(sl_ctx_t *ctx) {
+    static uint32_t seen;   // the skin of the lookups (sl_skin_stale)
+    if (sl_skin_stale(&seen)) g_note.source_f = NULL;
     if (g_note.source_f) return 1;
     if (!ctx->skin_loaded) return 0;
     const slsk_entry_t *a = sl_skin_find(&ctx->skin, "ui-15");

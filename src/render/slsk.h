@@ -24,6 +24,12 @@ enum {
     SLSK_KIND_METRICS = 5,  // slsk_metric_t[size / 64]: a group of numbers (version 2)
 };
 
+// slsk_entry_t.flags. THEME: baked from a theme's own skin
+// (docs/skin-colors-plan.md, phase 8). A piece a theme gives in one version
+// only serves both modes: asked for its night version ("window-n-a") and
+// not finding it, Starlight takes this one ("window-a").
+#define SLSK_FLAG_THEME 1u
+
 // The metrics of a group ("metrics GROUP key=value ..." in skin.cfg): the
 // entry is named SLSK_METRICS_PREFIX GROUP, width and height 0. A value is a
 // number (word empty) or a word (value 0): left, right, close,min,max...

@@ -65,6 +65,8 @@ static void dict_send(uint32_t op) {
 // --- the pill ----------------------------------------------------------------
 
 static int dict_faces(sl_ctx_t *ctx) {
+    static uint32_t seen;   // the skin of the lookups (sl_skin_stale)
+    if (sl_skin_stale(&seen)) g_d.f = NULL;
     if (g_d.f) return 1;
     if (!ctx->skin_loaded) return 0;
     const slsk_entry_t *e = sl_skin_find(&ctx->skin, "ui-14");

@@ -179,15 +179,21 @@ static void sl_ui_fill_selection(sl_ui_ctx_t *ui, uint32_t x, uint32_t y, uint32
 
 static struct {
     const sl_skin_t *skin;
+    uint32_t version;             // the theme's: a skin over the main one may bring its own fonts
     const slsk_font_t *ui[4];     // 14, 16, 20, 24 px
     const slsk_font_t *mono;
 } g_faces;
 
 static void sl_ui_faces_load(const sl_ctx_t *ctx) {
-    if (!ctx || !ctx->skin_loaded || g_faces.skin == &ctx->skin) return;
+    if (!ctx || !ctx->skin_loaded) return;
+    // Looked up again when the skin changes (docs/skin-colors-plan.md, phase
+    // 8): a theme's skin may have fonts, and the one before is freed.
+    uint32_t version = sl_ui_runtime_version();
+    if (g_faces.skin == &ctx->skin && g_faces.version == version) return;
     static const char *names[4] = { "ui-14", "ui-16", "ui-20", "ui-24" };
     memset(&g_faces, 0, sizeof(g_faces));
     g_faces.skin = &ctx->skin;
+    g_faces.version = version;
     for (int i = 0; i < 4; i++) {
         const slsk_entry_t *e = sl_skin_find(&ctx->skin, names[i]);
         g_faces.ui[i] = e ? sl_skin_font(&ctx->skin, e) : NULL;

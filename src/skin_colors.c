@@ -1,30 +1,37 @@
-// The skin's colours from the theme (docs/skin-colors-plan.md, phases 3, 4, 6).
+// The skin over the system's: the theme's colours (docs/skin-colors-plan.md,
+// phases 3, 4, 6) and the theme's own skin (phase 8).
 //
 // The theme's bg_canvas, shadow_dark and shadow_light (by day; by night the
 // same keys of the night theme) are the skin recipe's $ground, $shadow and
 // $light ($ground-n, ...); its outline is $outline, with the alpha
-// sl_ui_outline_alpha gives it (none while the shadows are opaque). With the
-// recipe's own values nothing is done: the skin baked at build time is the
-// right one. With others, the surfaces whose styles use them are baked again
-// (render/skin_bake.c, the recipe's color/ground/style/surface/tilebase
-// lines of /starlight/skin/skin.cfg) into a small skin laid over the main one
-// (sl_skin_set_overlay).
+// sl_ui_outline_alpha gives it (none while the shadows are opaque). A theme
+// with a skin of its own (skin/ in its .petheme) has it in THEME_DIR:
+// Settings puts it there when the theme is chosen, and takes it away for a
+// theme without one.
+//
+// With the recipe's own colours and no theme skin nothing is done: the skin
+// baked at build time is the right one. Otherwise render/skin_theme.c bakes
+// what comes out other (the system's pieces whose styles change, every line
+// of the theme's recipe, only for the mode in use) into a small skin laid
+// over the main one (sl_skin_set_overlay).
 //
 // What is baked is kept in /starlight/cache/skin-<print>.slsk, the print
-// made of the mode, the colours and the recipe: the same theme is never
-// baked twice. At most SKINS_MAX files (the user's rule): a list,
+// made of the mode, the colours, the recipe and the theme's skin (its
+// recipe, its files' names, sizes and times): the same theme is never baked
+// twice. At most SKINS_MAX files (the user's rule): a list,
 // /starlight/cache/skins.cfg, newest first; the oldest goes.
 //
 // A skin in the cache is put on at once (a few ms). Baking takes a second or
 // two, so it runs on a thread of its own (phase 6) while the skin of before
 // stays on; sl_skin_colors_tick, every frame, puts the new one on when the
-// thread is done. The thread touches nothing of Starlight's: it gets a copy
-// of the recipe and the colours and gives back a parsed skin.
+// thread is done. The thread touches nothing of Starlight's: it gets copies
+// of the recipes and the colours and gives back a parsed skin.
 
 #include "starlight_internal.h"
 #include "ui_sdk.h"
 #include "render/skin.h"
 #include "render/skin_bake.h"
+#include "render/skin_theme.h"
 #include "desktop.h"
 
 #include "peos/peos.h"
@@ -35,10 +42,13 @@
 #include <string.h>
 
 #define RECIPE SL_RESOURCE_ROOT "/skin/skin.cfg"
+#define THEME_DIR SL_RESOURCE_ROOT "/config/skin"
+#define THEME_RECIPE THEME_DIR "/skin.cfg"
 #define CACHE_DIR SL_RESOURCE_ROOT "/cache"
 #define CACHE_LIST CACHE_DIR "/skins.cfg"
 #define SKINS_MAX 5u
 #define RECIPE_MAX (64u * 1024u)
+#define THEME_FILE_MAX (16u * 1024u * 1024u)   // as a .petheme's files (peos/petheme.h)
 #define NCOLS 4
 
 static sl_skin_t g_overlay;
@@ -52,6 +62,8 @@ static uint8_t g_retired_on;
 // The print the theme asks for now (0: the skin's own); the last one that
 // could not be baked (not tried again until the theme changes).
 static uint64_t g_want, g_failed;
+// The last print for which nothing came out other: the system's skin.
+static uint64_t g_empty;
 
 // The bake on its thread: what it is given, what it gives back.
 static struct {
@@ -59,16 +71,21 @@ static struct {
     volatile uint32_t done;      // set by the thread, last
     uint64_t print;
     uint8_t night;
-    char *recipe;                // a copy, the thread's
+    char *recipe;                // copies, the thread's
+    char *theme;                 // NULL: no theme skin
     const char *names[NCOLS];
     sl_ui_color_t cols[NCOLS];
     char path[96];
     const sl_skin_t *base;       // the main skin: the masks of "shape" (read only)
     sl_skin_t next;
     int ok, kept;                // parsed; written to the cache
+    int empty;                   // nothing comes out other: no skin over it
+    skt_result_t res;
     uint64_t ns;                 // how long it took
 } g_job;
-static uint8_t g_job_stack[64u * 1024u] __attribute__((aligned(16)));
+// The thread's stack: nanosvg and stb_truetype keep their work in malloc'd
+// memory, but parse with a few KB of their own frames.
+static uint8_t g_job_stack[256u * 1024u] __attribute__((aligned(16)));
 
 static void overlay_retire(void) {
     sl_skin_set_overlay(g_sl_skin_overlay, NULL);   // the one retired before goes now
@@ -148,8 +165,7 @@ static void cache_list_use(uint64_t print) {
             char path[96];
             snprintf(path, sizeof(path), CACHE_DIR "/skin-%016llx.slsk", (unsigned long long)list[i]);
             (void)peos_unlink(path, strlen(path));
-            printf("starlight: skin colours: %016llx out of the cache (%u at most)\n", (unsigned long long)list[i],
-                   SKINS_MAX);
+            printf("starlight: skin: %016llx out of the cache (%u at most)\n", (unsigned long long)list[i], SKINS_MAX);
             continue;
         }
         o += (size_t)snprintf(out + o, sizeof(out) - o, "%016llx\n", (unsigned long long)list[i]);
@@ -171,50 +187,73 @@ static const uint8_t *base_mask(void *user, const char *name, int *w, int *h) {
     return NULL;
 }
 
-// The recipe's lines about colours baked with the theme's colours over it.
-// On the bake thread: no strtok (one state for the whole program), no stdio.
-static uint8_t *bake(char *recipe, const char *const names[NCOLS], const sl_ui_color_t cols[NCOLS], size_t *len) {
-    static skb_t s;   // a few KB of styles: not on the stack
-    skb_init(&s);
-    s.mask = base_mask;
-    s.mask_user = (void *)g_job.base;
-    for (int i = 0; i < NCOLS; i++) {
-        skb_rgb_t c = { cols[i].r / 255.0f, cols[i].g / 255.0f, cols[i].b / 255.0f };
-        (void)skb_var_set(&s, names[i], c, cols[i].a / 255.0f, 1);
+// A file of the theme's skin, by its plain name (no folder: a recipe from
+// outside never reads anything else). On the bake thread.
+static uint8_t *theme_read(void *user, const char *rel, size_t *len) {
+    (void)user;
+    if (!rel[0] || rel[0] == '.' || strchr(rel, '/') || strchr(rel, '\\') || strlen(rel) > 63u) return NULL;
+    char path[128];
+    snprintf(path, sizeof(path), THEME_DIR "/%s", rel);
+    peos_stat_t st;
+    if (peos_stat(path, strlen(path), &st, sizeof(st)) != 0 || st.is_dir || st.size > THEME_FILE_MAX) return NULL;
+    uint8_t *buf = malloc((size_t)st.size + 1u);
+    size_t n = 0;
+    if (!buf || peos_read_file(path, strlen(path), buf, (size_t)st.size, &n) < 0) {
+        free(buf);
+        return NULL;
     }
-    int ok = 1;
-    for (char *l = recipe; l && *l && ok;) {
-        char *next = strchr(l, '\n');
-        if (next) *next++ = '\0';
-        char *hash = strchr(l, '#');
-        if (hash) *hash = '\0';
-        char *tok[24];
-        int n = 0;
-        for (char *p = l; *p && n < 24;) {
-            while (*p == ' ' || *p == '\t' || *p == '\r') *p++ = '\0';
-            if (!*p) break;
-            tok[n++] = p;
-            while (*p && *p != ' ' && *p != '\t' && *p != '\r') p++;
-        }
-        if (n && (!strcmp(tok[0], "color") || !strcmp(tok[0], "ground") || !strcmp(tok[0], "style") ||
-                  !strcmp(tok[0], "surface") || !strcmp(tok[0], "tilebase") || !strcmp(tok[0], "shape"))) {
-            if (skb_recipe_line(&s, tok, n) < 0) ok = 0;
-        }
-        l = next;
-    }
-    uint8_t *file = NULL;
-    if (ok) *len = skb_write(&s, &file);
-    skb_free(&s);
-    return ok && *len ? file : NULL;
+    buf[n] = 0;
+    *len = n;
+    return buf;
 }
 
+// The theme skin's files in the print: their names, sizes and times (a file
+// changed by Settings has another time), without reading them.
+static uint64_t theme_files_print(uint64_t h) {
+    static char names[8192];
+    uint64_t r = peos_readdir(THEME_DIR, strlen(THEME_DIR), names, sizeof(names));
+    if ((int64_t)r < 0) return h;
+    for (char *l = names; *l;) {
+        char *nl = strchr(l, '\n');
+        if (nl) *nl = '\0';
+        char path[128];
+        peos_stat_t st;
+        snprintf(path, sizeof(path), THEME_DIR "/%s", l);
+        if (*l && peos_stat(path, strlen(path), &st, sizeof(st)) == 0) {
+            h = fnv(h, l, strlen(l));
+            h = fnv(h, &st.size, sizeof(st.size));
+            h = fnv(h, &st.mtime_ns, sizeof(st.mtime_ns));
+        }
+        if (!nl) break;
+        l = nl + 1;
+    }
+    return h;
+}
+
+// What is over the main skin, baked. On the bake thread: no strtok (one
+// state for the whole program), no stdio.
 static void job_run(void) {
     uint64_t t0 = peos_time_ns();
+    skt_job_t j;
+    memset(&j, 0, sizeof(j));
+    j.base = g_job.recipe;
+    j.theme = g_job.theme;
+    j.night = g_job.night;
+    j.ncolours = NCOLS;
+    for (int i = 0; i < NCOLS; i++) {
+        j.colour_names[i] = g_job.names[i];
+        j.colours[i] = (skb_rgb_t){ g_job.cols[i].r / 255.0f, g_job.cols[i].g / 255.0f, g_job.cols[i].b / 255.0f };
+        j.alphas[i] = g_job.cols[i].a / 255.0f;
+    }
+    j.base_mask = base_mask;
+    j.base_mask_user = (void *)g_job.base;
+    j.read = theme_read;
     size_t len = 0;
-    uint8_t *file = bake(g_job.recipe, g_job.names, g_job.cols, &len);
+    uint8_t *file = skt_bake(&j, &len, &g_job.res);
     memset(&g_job.next, 0, sizeof(g_job.next));
-    g_job.ok = file && sl_skin_parse(&g_job.next, file, len);
-    if (g_job.ok) {
+    g_job.empty = !file && !g_job.res.error[0];
+    g_job.ok = g_job.empty || (file && sl_skin_parse(&g_job.next, file, len));
+    if (file && g_job.ok) {
         g_job.next.buf = file;   // owned now (sl_skin_free frees it)
         g_job.next.len = len;
         (void)peos_mkdir_p(CACHE_DIR, strlen(CACHE_DIR));
@@ -236,7 +275,7 @@ static void job_thread(void *arg) {
 
 // The skin `next` (print) over the main one; the old one retired.
 static void install(sl_ctx_t *ctx, sl_skin_t *next, uint64_t print, const char *how, uint64_t ns) {
-    printf("starlight: skin colours %016llx (%s): %u surfaces %s in %u ms\n", (unsigned long long)print,
+    printf("starlight: skin %016llx (%s): %u pieces %s in %u ms\n", (unsigned long long)print,
            sl_ui_runtime_night() ? "night" : "day", (unsigned)next->count, how, (unsigned)(ns / 1000000u));
     overlay_retire();
     g_overlay = *next;
@@ -261,24 +300,29 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
     const sl_ui_color_t cols[NCOLS] = { th.colors[SL_UI_COLOR_BG_CANVAS], th.colors[SL_UI_COLOR_SHADOW_DARK],
                                         th.colors[SL_UI_COLOR_SHADOW_LIGHT], outline };
 
-    static char recipe[RECIPE_MAX];
-    size_t rn = 0;
+    static char recipe[RECIPE_MAX], theme[RECIPE_MAX];
+    size_t rn = 0, tn = 0;
     if (peos_read_file(RECIPE, (size_t)path_len(RECIPE), recipe, sizeof(recipe) - 1u, &rn) < 0) {
         g_want = 0u;
         overlay_drop(ctx);   // no recipe in this image: the skin as it was baked
         return;
     }
     recipe[rn] = '\0';
-    // The recipe's own colours (the outline then has no alpha): nothing to bake.
-    int same = 1;
-    for (int i = 0; i < 3; i++) {
+    // The theme's own skin (Settings keeps it at most RECIPE_MAX: petheme.h).
+    int has_theme = peos_read_file(THEME_RECIPE, (size_t)path_len(THEME_RECIPE), theme, sizeof(theme) - 1u, &tn) >= 0 &&
+                    tn > 0u;
+    theme[has_theme ? tn : 0] = '\0';
+    // The recipe's own colours (the outline then has no alpha) and no theme
+    // skin: nothing to bake.
+    int same = !has_theme;
+    for (int i = 0; i < 3 && same; i++) {
         uint8_t rgb[3];
         if (recipe_color(recipe, names[i], rgb) != 0 || rgb[0] != cols[i].r || rgb[1] != cols[i].g ||
             rgb[2] != cols[i].b || cols[i].a != 255u)
             same = 0;
     }
     if (same) {
-        if (g_overlay_on) printf("starlight: skin colours: the skin's own\n");
+        if (g_overlay_on) printf("starlight: skin: the system's own\n");
         g_want = 0u;
         overlay_drop(ctx);
         return;
@@ -286,8 +330,12 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
     uint64_t print = fnv(1469598103934665603ull, &night, 1);
     for (int i = 0; i < NCOLS; i++) print = fnv(print, &cols[i], sizeof(cols[i]));
     print = fnv(print, recipe, rn);
+    if (has_theme) print = theme_files_print(fnv(print, theme, tn));
     g_want = print;
     if (g_overlay_on && print == g_overlay_print) return;   // this one already
+    // being baked: the thread writes the cache before it is done, and puts
+    // it on itself (installing it from the cache too did it twice)
+    if (g_job.tid && print == g_job.print) return;
 
     char path[96];
     snprintf(path, sizeof(path), CACHE_DIR "/skin-%016llx.slsk", (unsigned long long)print);
@@ -300,11 +348,22 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
     }
     if (g_job.tid) return;   // one bake at a time: the tick starts this one after it
     if (print == g_failed) return;   // it did not bake: the skin as it is
+    if (print == g_empty) {          // nothing comes out other: the system's own
+        overlay_drop(ctx);
+        return;
+    }
 
     // Baked on a thread: the skin of before stays on until it is done.
     g_job.recipe = malloc(rn + 1u);
-    if (!g_job.recipe) return;
+    g_job.theme = has_theme ? malloc(tn + 1u) : NULL;
+    if (!g_job.recipe || (has_theme && !g_job.theme)) {
+        free(g_job.recipe);
+        free(g_job.theme);
+        g_job.recipe = g_job.theme = NULL;
+        return;
+    }
     memcpy(g_job.recipe, recipe, rn + 1u);
+    if (has_theme) memcpy(g_job.theme, theme, tn + 1u);
     g_job.print = print;
     g_job.night = night;
     for (int i = 0; i < NCOLS; i++) {
@@ -313,7 +372,7 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
     }
     snprintf(g_job.path, sizeof(g_job.path), "%s", path);
     g_job.base = &ctx->skin;
-    g_job.ok = g_job.kept = 0;
+    g_job.ok = g_job.kept = g_job.empty = 0;
     g_job.done = 0u;
     g_job.tid = peos_thread_spawn(job_thread, NULL, g_job_stack + sizeof(g_job_stack));
     if (g_job.tid <= 0) {   // no thread: bake here, the screen waits
@@ -324,7 +383,8 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
         sl_skin_colors_tick(ctx);
         return;
     }
-    printf("starlight: skin colours %016llx: baking on a thread\n", (unsigned long long)print);
+    printf("starlight: skin %016llx: baking on a thread%s\n", (unsigned long long)print,
+           has_theme ? " (the theme's skin)" : "");
 }
 
 int sl_skin_colors_busy(void) {
@@ -339,13 +399,26 @@ void sl_skin_colors_tick(sl_ctx_t *ctx) {
     }
     g_job.tid = 0;
     free(g_job.recipe);
-    g_job.recipe = NULL;
+    free(g_job.theme);
+    g_job.recipe = g_job.theme = NULL;
     if (!g_job.ok) {
-        printf("starlight: skin colours: cannot bake them, the skin as it was\n");
+        if (g_job.res.line)
+            printf("starlight: skin: cannot bake it (%s line %d: %s), the skin as it was\n",
+                   g_job.res.theme_line ? "the theme's skin.cfg," : "skin.cfg,", g_job.res.line, g_job.res.error);
+        else
+            printf("starlight: skin: cannot bake it (%s), the skin as it was\n",
+                   g_job.res.error[0] ? g_job.res.error : "a bad file");
         g_failed = g_job.print;
+    } else if (g_job.empty) {   // nothing comes out other: the system's skin
+        printf("starlight: skin %016llx: nothing to bake, the system's own (%u ms)\n",
+               (unsigned long long)g_job.print, (unsigned)(g_job.ns / 1000000u));
+        g_empty = g_job.print;
+        if (g_job.print == g_want) overlay_drop(ctx);
     } else {
-        if (!g_job.kept) printf("starlight: skin colours: cannot keep them in %s\n", CACHE_DIR);
+        if (!g_job.kept) printf("starlight: skin: cannot keep it in %s\n", CACHE_DIR);
         if (g_job.print == g_want) {
+            printf("starlight: skin %016llx: %d pieces, %d of the system's again, %d of the theme's\n",
+                   (unsigned long long)g_job.print, g_job.res.entries, g_job.res.from_system, g_job.res.from_theme);
             install(ctx, &g_job.next, g_job.print, "baked", g_job.ns);
         } else {   // the theme changed meanwhile: only kept for later
             sl_skin_free(&g_job.next);
@@ -353,5 +426,5 @@ void sl_skin_colors_tick(sl_ctx_t *ctx) {
         }
     }
     // The theme wants another one: its turn now.
-    if (g_want && g_want != g_overlay_print) sl_skin_colors_apply(ctx);
+    if (g_want && g_want != g_overlay_print && g_want != g_empty && g_want != g_failed) sl_skin_colors_apply(ctx);
 }

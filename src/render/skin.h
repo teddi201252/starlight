@@ -58,6 +58,10 @@ extern const sl_skin_t *g_sl_skin_overlay;
 extern const sl_skin_t *g_sl_skin_retired;   // the one before, alive until the next change
 void sl_skin_set_overlay(const sl_skin_t *overlay, const sl_skin_t *retired);
 
+// The day name of a night one: "window-n-a" -> "window-a", "fin-n" ->
+// "fin"; 0 if the name has no "-n" piece.
+int sl_skin_day_name(const char *name, char out[SLSK_NAME_MAX]);
+
 // Entry by name, or NULL. Meant for start-up: callers keep the pointer.
 const slsk_entry_t *sl_skin_find(const sl_skin_t *skin, const char *name);
 static inline const uint8_t *sl_skin_data(const sl_skin_t *skin, const slsk_entry_t *e) {

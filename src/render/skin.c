@@ -133,6 +133,20 @@ int sl_skin_parse(sl_skin_t *skin, uint8_t *buf, size_t len) {
 const sl_skin_t *g_sl_skin_retired;
 const sl_skin_t *g_sl_skin_overlay;
 
+int sl_skin_day_name(const char *name, char out[SLSK_NAME_MAX]) {
+    // the "n" between dashes, or at the end after one: window-n-a, fin-n
+    size_t l = strlen(name);
+    if (l >= SLSK_NAME_MAX) return 0;
+    for (size_t i = 1; i < l; i++) {
+        if (name[i - 1u] != '-' || name[i] != 'n' || (name[i + 1u] != '-' && name[i + 1u] != '\0')) continue;
+        // "-n" out: up to the dash before it, then from the dash after it (or the end)
+        memcpy(out, name, i - 1u);
+        memcpy(out + i - 1u, name + i + 1u, l - i);
+        return 1;
+    }
+    return 0;
+}
+
 void sl_skin_set_overlay(const sl_skin_t *overlay, const sl_skin_t *retired) {
     g_sl_skin_overlay = overlay;
     g_sl_skin_retired = retired;
@@ -144,6 +158,16 @@ const slsk_entry_t *sl_skin_find(const sl_skin_t *skin, const char *name) {
     if (o && o != skin) {   // the theme's surfaces first
         for (uint32_t i = 0; i < o->count; i++) {
             if (strcmp(o->entries[i].name, name) == 0) return &o->entries[i];
+        }
+        // A night piece ("window-n-a") a theme gives in one version only
+        // ("window-a", SLSK_FLAG_THEME): that one serves the night too
+        // (docs/skin-colors-plan.md, question 7).
+        char day[SLSK_NAME_MAX];
+        if (sl_skin_day_name(name, day)) {
+            for (uint32_t i = 0; i < o->count; i++) {
+                if ((o->entries[i].flags & SLSK_FLAG_THEME) && strcmp(o->entries[i].name, day) == 0)
+                    return &o->entries[i];
+            }
         }
     }
     for (uint32_t i = 0; i < skin->count; i++) {

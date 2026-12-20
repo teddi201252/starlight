@@ -282,6 +282,8 @@ static const slsk_font_t *sl_desk_font(const sl_ctx_t *ctx, const char *name) {
 }
 
 static int sl_desk_ready(sl_ctx_t *ctx) {
+    static uint32_t seen;   // the skin of the lookups (sl_skin_stale)
+    if (sl_skin_stale(&seen)) g_desk.ready = 0u;
     if (g_desk.ready) return g_desk.ready == 1u;
     g_desk.ready = 2u;
     if (!ctx->skin_loaded) return 0;

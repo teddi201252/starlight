@@ -382,6 +382,8 @@ static void hide(sl_ctx_t *ctx) {
 }
 
 static const slsk_font_t *sign_face(sl_ctx_t *ctx) {
+    static uint32_t seen;   // the skin of the lookups (sl_skin_stale)
+    if (sl_skin_stale(&seen)) g.face_tried = 0u;
     if (!g.face_tried && ctx->skin_loaded) {
         g.face_tried = 1u;
         const slsk_entry_t *e = sl_skin_find(&ctx->skin, "ui-15");
