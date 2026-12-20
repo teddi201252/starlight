@@ -2,6 +2,7 @@
 
 #include "starlight_internal.h"
 #include "render/pixels.h"
+#include "render/surface.h"
 
 typedef struct {
     uint8_t r;
@@ -245,6 +246,11 @@ static inline int sl_skin_stale(uint32_t *seen) {
     *seen = v;
     return 1;
 }
+// A surface of Starlight's own by name (docs/skin-colors-plan.md, phase
+// 14): when the skin has "control NAME" (NAME-n at night first), *st becomes
+// it with the theme's colours; else *st (the code's, soft's) stays.
+void sl_skin_style_init(const sl_skin_t *skin);
+void sl_skin_style(const char *name, sl_surf_style_t *st);
 void sl_ui_theme_apply(sl_ui_ctx_t *ui, const sl_ui_theme_t *theme);
 void sl_ui_theme_reset(sl_ui_ctx_t *ui);
 void sl_ui_theme_set_accent(sl_ui_ctx_t *ui, uint8_t r, uint8_t g, uint8_t b);

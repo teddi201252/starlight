@@ -1,3 +1,4 @@
+#include "render/skin_metrics.h"
 #include "render/svg_icon.h"
 #include "ui_sdk.h"
 #include "notify.h"
@@ -964,39 +965,116 @@ static void sl_launcher_invalidate_overlay(sl_ctx_t *ctx, uint32_t x, uint32_t y
 // Everything is a ready sprite: the dock and its tiles blend over the
 // wallpaper, so they are drawn only inside dirty rects.
 
-#define SL_DOCK_X 28u
-#define SL_DOCK_W 92u
-#define SL_DOCK_PAD 22u
-#define SL_DOCK_TILE 60u
-#define SL_DOCK_HI 66u
-#define SL_DOCK_GAP 18u
+// The dock's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
+// skin's "metrics dock" when it has them (sl_skin_metrics_dock).
+static struct {
+    uint32_t x;
+    uint32_t w;
+    uint32_t pad;
+    uint32_t tile;
+    uint32_t hi;
+    uint32_t gap;
+    uint32_t pad_tight;
+    uint32_t gap_tight;
+    uint32_t sep_w;
+    uint32_t margin;
+} g_m_dock = { 28u, 92u, 22u, 60u, 66u, 18u, 14u, 8u, 44u, 28u };
+void sl_skin_metrics_dock(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = {
+        { "x", &g_m_dock.x, 28, 0 },
+        { "w", &g_m_dock.w, 92, 0 },
+        { "pad", &g_m_dock.pad, 22, 0 },
+        { "gap", &g_m_dock.gap, 18, 0 },
+        { "pad_tight", &g_m_dock.pad_tight, 14, 0 },
+        { "gap_tight", &g_m_dock.gap_tight, 8, 0 },
+        { "sep_w", &g_m_dock.sep_w, 44, 0 },
+        { "margin", &g_m_dock.margin, 28, 0 },
+    };
+    sl_metrics_bind(skin, "dock", b, sizeof(b) / sizeof(b[0]));
+    // the tiles' own size (their sprites, a theme's baked at another one too)
+    g_m_dock.tile = sl_skin_shape_size(skin, "dock-blank", 0, 60u);
+    g_m_dock.hi = sl_skin_shape_size(skin, "dock-hi-blank", 0, 66u);
+}
+
+#define SL_DOCK_X g_m_dock.x
+#define SL_DOCK_W g_m_dock.w
+#define SL_DOCK_PAD g_m_dock.pad
+#define SL_DOCK_TILE g_m_dock.tile
+#define SL_DOCK_HI g_m_dock.hi
+#define SL_DOCK_GAP g_m_dock.gap
 // On a short screen the dock packs its tiles closer before it leaves any out.
-#define SL_DOCK_PAD_TIGHT 14u
-#define SL_DOCK_GAP_TIGHT 8u
-#define SL_DOCK_SEP_W 44u
-#define SL_DOCK_MARGIN 28u          // from the screen edges, top and bottom
+#define SL_DOCK_PAD_TIGHT g_m_dock.pad_tight
+#define SL_DOCK_GAP_TIGHT g_m_dock.gap_tight
+#define SL_DOCK_SEP_W g_m_dock.sep_w
+#define SL_DOCK_MARGIN g_m_dock.margin   // from the screen edges, top and bottom
 #define SL_DOCK_MAX 32u
-#define SL_FIN_W 26u
-#define SL_FIN_H 146u
+// The fin's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
+// skin's "metrics fin" when it has them (sl_skin_metrics_fin).
+static struct {
+    uint32_t w;
+    uint32_t h;
+} g_m_fin = { 26u, 146u };
+void sl_skin_metrics_fin(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = {
+    };
+    sl_metrics_bind(skin, "fin", b, sizeof(b) / sizeof(b[0]));
+    g_m_fin.w = sl_skin_shape_size(skin, "fin", 0, 26u);   // the fin's shape
+    g_m_fin.h = sl_skin_shape_size(skin, "fin", 1, 146u);
+}
+
+#define SL_FIN_W g_m_fin.w
+#define SL_FIN_H g_m_fin.h
 #define SL_PILL_H 36u
 #define SL_PILL_PAD 18u
 // The app manager (the dock fully widened).
-#define SL_MGR_RIGHT 46u            // margin to the right edge of the screen
-#define SL_MGR_LINE_X 112u          // the vertical line, from the dock's left edge
-#define SL_MGR_GRID_X 152u          // the grid, from the dock's left edge
-#define SL_MGR_TILE 96u
-#define SL_MGR_HI 104u
-#define SL_MGR_CELL_MIN 150u
+// The manager's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
+// skin's "metrics manager" when it has them (sl_skin_metrics_manager).
+static struct {
+    uint32_t right;
+    uint32_t line_x;
+    uint32_t grid_x;
+    uint32_t tile;
+    uint32_t hi;
+    uint32_t cell_min;
+    uint32_t hdr_h;
+    uint32_t seg_pad;
+    uint32_t seg_cell_pad;
+    uint32_t search_w;
+    uint32_t search_min_w;
+} g_m_manager = { 46u, 112u, 152u, 96u, 104u, 150u, 50u, 6u, 20u, 340u, 200u };
+void sl_skin_metrics_manager(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = {
+        { "right", &g_m_manager.right, 46, 0 },
+        { "line_x", &g_m_manager.line_x, 112, 0 },
+        { "grid_x", &g_m_manager.grid_x, 152, 0 },
+        { "cell_min", &g_m_manager.cell_min, 150, 0 },
+        { "hdr_h", &g_m_manager.hdr_h, 50, 0 },
+        { "seg_pad", &g_m_manager.seg_pad, 6, 0 },
+        { "seg_cell_pad", &g_m_manager.seg_cell_pad, 20, 0 },
+        { "search_w", &g_m_manager.search_w, 340, 0 },
+        { "search_min_w", &g_m_manager.search_min_w, 200, 0 },
+    };
+    sl_metrics_bind(skin, "manager", b, sizeof(b) / sizeof(b[0]));
+    g_m_manager.tile = sl_skin_shape_size(skin, "manager-blank", 0, 96u);
+    g_m_manager.hi = sl_skin_shape_size(skin, "manager-hi-blank", 0, 104u);
+}
+
+#define SL_MGR_RIGHT g_m_manager.right   // margin to the right edge of the screen
+#define SL_MGR_LINE_X g_m_manager.line_x   // the vertical line, from the dock's left edge
+#define SL_MGR_GRID_X g_m_manager.grid_x   // the grid, from the dock's left edge
+#define SL_MGR_TILE g_m_manager.tile
+#define SL_MGR_HI g_m_manager.hi
+#define SL_MGR_CELL_MIN g_m_manager.cell_min
 #define SL_MGR_COLS_MAX 8u
 #define SL_MGR_ROW_H (SL_MGR_TILE + 12u + 20u + 34u)
 #define SL_MGR_ITEMS_MAX 128u
 // The header row: the category pill and the search field (tavola App
 // manager aperto: 50 px high, the field 340 px wide).
-#define SL_MGR_HDR_H 50u
-#define SL_MGR_SEG_PAD 6u
-#define SL_MGR_SEG_CELL_PAD 20u
-#define SL_MGR_SEARCH_W 340u
-#define SL_MGR_SEARCH_MIN_W 200u
+#define SL_MGR_HDR_H g_m_manager.hdr_h
+#define SL_MGR_SEG_PAD g_m_manager.seg_pad
+#define SL_MGR_SEG_CELL_PAD g_m_manager.seg_cell_pad
+#define SL_MGR_SEARCH_W g_m_manager.search_w
+#define SL_MGR_SEARCH_MIN_W g_m_manager.search_min_w
 #define SL_DOCK_ANIM_FULL 1000u     // g_launcher_extra_width: 0 = dock, 1000 = app manager
 
 static struct {

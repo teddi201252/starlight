@@ -30,6 +30,7 @@
 #include "starlight_internal.h"
 #include "ui_sdk.h"
 #include "render/skin.h"
+#include "render/skin_metrics.h"
 #include "render/skin_bake.h"
 #include "render/glyphs.h"
 #include "render/skin_theme.h"
@@ -111,6 +112,7 @@ static void overlay_retire(void) {
 // version moves on, windows and the desktop are drawn again.
 static void skin_changed(sl_ctx_t *ctx) {
     sl_ui_runtime_touch();
+    sl_skin_metrics_all(&ctx->skin);   // the parts' measures (phase 14) before they are laid out again
     sl_windows_theme_changed(ctx);
     sl_cursor_skin_changed(ctx);
     sl_desk_build(ctx);

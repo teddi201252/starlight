@@ -1,4 +1,5 @@
 // The keyboard on the screen: see osk.h.
+#include "render/skin_metrics.h"
 #include "osk.h"
 #include "peos/peos.h"
 #include "peos/event_abi.h"
@@ -22,23 +23,63 @@
 #include <string.h>
 
 // The design's measures (1440 x 900), scaled down on a narrower screen.
-#define OK_PANEL_W 1140u
-#define OK_PANEL_R 40u
-#define OK_PAD_Y 30u
-#define OK_KEY_H 64u
-#define OK_KEY_R 20u
-#define OK_KEY_GAP 12u
-#define OK_ROW_GAP 14u
-#define OK_BOTTOM 96u        // the panel's bottom from the screen's
-#define OK_HINT_BOTTOM 30u   // the hints' row from the screen's bottom
-#define OK_HINT_RIGHT 72u
-#define OK_HINT_BTN 30u
-#define OK_HINT_GAP 28u
+// The osk's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
+// skin's "metrics osk" when it has them (sl_skin_metrics_osk).
+static struct {
+    uint32_t panel_w;
+    uint32_t panel_r;
+    uint32_t pad_y;
+    uint32_t key_h;
+    uint32_t key_r;
+    uint32_t key_gap;
+    uint32_t row_gap;
+    uint32_t bottom;
+    uint32_t hint_bottom;
+    uint32_t hint_right;
+    uint32_t hint_btn;
+    uint32_t hint_gap;
+    uint32_t line_h;
+    uint32_t line_pad;
+    uint32_t line_gap;
+} g_m_osk = { 1140u, 40u, 30u, 64u, 20u, 12u, 14u, 96u, 30u, 72u, 30u, 28u, 56u, 26u, 18u };
+void sl_skin_metrics_osk(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = {
+        { "panel_w", &g_m_osk.panel_w, 1140, 0 },
+        { "panel_r", &g_m_osk.panel_r, 40, 0 },
+        { "pad_y", &g_m_osk.pad_y, 30, 0 },
+        { "key_h", &g_m_osk.key_h, 64, 0 },
+        { "key_r", &g_m_osk.key_r, 20, 0 },
+        { "key_gap", &g_m_osk.key_gap, 12, 0 },
+        { "row_gap", &g_m_osk.row_gap, 14, 0 },
+        { "bottom", &g_m_osk.bottom, 96, 0 },
+        { "hint_bottom", &g_m_osk.hint_bottom, 30, 0 },
+        { "hint_right", &g_m_osk.hint_right, 72, 0 },
+        { "hint_btn", &g_m_osk.hint_btn, 30, 0 },
+        { "hint_gap", &g_m_osk.hint_gap, 28, 0 },
+        { "line_h", &g_m_osk.line_h, 56, 0 },
+        { "line_pad", &g_m_osk.line_pad, 26, 0 },
+        { "line_gap", &g_m_osk.line_gap, 18, 0 },
+    };
+    sl_metrics_bind(skin, "osk", b, sizeof(b) / sizeof(b[0]));
+}
+
+#define OK_PANEL_W g_m_osk.panel_w
+#define OK_PANEL_R g_m_osk.panel_r
+#define OK_PAD_Y g_m_osk.pad_y
+#define OK_KEY_H g_m_osk.key_h
+#define OK_KEY_R g_m_osk.key_r
+#define OK_KEY_GAP g_m_osk.key_gap
+#define OK_ROW_GAP g_m_osk.row_gap
+#define OK_BOTTOM g_m_osk.bottom   // the panel's bottom from the screen's
+#define OK_HINT_BOTTOM g_m_osk.hint_bottom   // the hints' row from the screen's bottom
+#define OK_HINT_RIGHT g_m_osk.hint_right
+#define OK_HINT_BTN g_m_osk.hint_btn
+#define OK_HINT_GAP g_m_osk.hint_gap
 #define OK_ROWS 4u
 #define OK_COLS 12u
-#define OK_LINE_H 56u        // the row with the field's text (an app's field)
-#define OK_LINE_PAD 26u
-#define OK_LINE_GAP 18u      // the app's name to the text
+#define OK_LINE_H g_m_osk.line_h   // the row with the field's text (an app's field)
+#define OK_LINE_PAD g_m_osk.line_pad
+#define OK_LINE_GAP g_m_osk.line_gap   // the app's name to the text
 
 enum { K_CHAR = 0, K_SHIFT, K_BACK, K_PAGE, K_SPACE, K_ENTER, K_MIC };
 enum { T_NONE = 0, T_APP, T_SEARCH, T_HUB };

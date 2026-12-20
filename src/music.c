@@ -2,6 +2,7 @@
 // connection (peos/musicd.h), read once a frame without waiting; the
 // commands are connections of their own.
 
+#include "render/skin_metrics.h"
 #include "music.h"
 
 #include "desktop.h"
@@ -25,14 +26,38 @@
 #define SL_MUS_TOAST_WAIT_NS 800000000ull   // after a key: the new track's name, or the old one after this
 
 // The mini player (design/orfeus): 360 wide, under the bar.
-#define SL_MUS_W 360u
-#define SL_MUS_H 272u
-#define SL_MUS_TOP 58u
-#define SL_MUS_COVER 76u
-#define SL_MUS_SHADOW 30u
+// The music's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
+// skin's "metrics music" when it has them (sl_skin_metrics_music).
+static struct {
+    uint32_t w;
+    uint32_t h;
+    uint32_t top;
+    uint32_t cover;
+    uint32_t shadow;
+    uint32_t toast_h;
+    uint32_t toast_bottom;
+} g_m_music = { 360u, 272u, 58u, 76u, 30u, 52u, 40u };
+void sl_skin_metrics_music(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = {
+        { "w", &g_m_music.w, 360, 0 },
+        { "h", &g_m_music.h, 272, 0 },
+        { "top", &g_m_music.top, 58, 0 },
+        { "cover", &g_m_music.cover, 76, 0 },
+        { "shadow", &g_m_music.shadow, 30, 0 },
+        { "toast_h", &g_m_music.toast_h, 52, 0 },
+        { "toast_bottom", &g_m_music.toast_bottom, 40, 0 },
+    };
+    sl_metrics_bind(skin, "music", b, sizeof(b) / sizeof(b[0]));
+}
+
+#define SL_MUS_W g_m_music.w
+#define SL_MUS_H g_m_music.h
+#define SL_MUS_TOP g_m_music.top
+#define SL_MUS_COVER g_m_music.cover
+#define SL_MUS_SHADOW g_m_music.shadow
 // The toast, at the bottom in the middle.
-#define SL_MUS_TOAST_H 52u
-#define SL_MUS_TOAST_BOTTOM 40u
+#define SL_MUS_TOAST_H g_m_music.toast_h
+#define SL_MUS_TOAST_BOTTOM g_m_music.toast_bottom
 
 static struct {
     int64_t watch;
@@ -454,6 +479,10 @@ void sl_music_tick(sl_ctx_t *ctx) {
 
 // ------------------------------------------------------------------ drawing
 
+// A surface by its name in the skin (phase 14), the code's look else.
+static void sl_mus_named(sl_target_t *t, const char *name, const sl_surf_style_t *st, int32_t x, int32_t y, uint32_t w,
+                         uint32_t h, uint32_t r);
+
 static void sl_mus_surface(sl_target_t *t, const sl_surf_style_t *st, int32_t x, int32_t y, uint32_t w, uint32_t h,
                            uint32_t r) {
     const sl_surf_t *s = sl_surf_get(st, w, h, r);
@@ -464,6 +493,13 @@ static void sl_mus_surface(sl_target_t *t, const sl_surf_style_t *st, int32_t x,
     e.width = (uint16_t)s->w;
     e.height = (uint16_t)s->h;
     sl_blit_sprite(t, &e, s->px, x - (int32_t)s->pad_l, y - (int32_t)s->pad_t, s->w, s->h);
+}
+
+static void sl_mus_named(sl_target_t *t, const char *name, const sl_surf_style_t *st, int32_t x, int32_t y, uint32_t w,
+                         uint32_t h, uint32_t r) {
+    sl_surf_style_t s = *st;
+    sl_skin_style(name, &s);
+    sl_mus_surface(t, &s, x, y, w, h, r);
 }
 
 static void sl_mus_mask(sl_ctx_t *ctx, sl_target_t *t, const slsk_entry_t *m, int32_t cx, int32_t cy, uint32_t col) {
@@ -504,12 +540,12 @@ static const sl_surf_style_t k_mus_button = { 0x1C, 0x24, 0x38, 0, { { 0 } } };
 
 static void sl_mus_draw_card(sl_ctx_t *ctx, sl_target_t *t) {
     int32_t x = (int32_t)g_mus.px, y = (int32_t)g_mus.py;
-    sl_mus_surface(t, &k_mus_card, x, y, SL_MUS_W, SL_MUS_H, 28u);
+    sl_mus_named(t, "music-card", &k_mus_card, x, y, SL_MUS_W, SL_MUS_H, 28u);
     // the cover and the names
     sl_mus_cover();
     if (g_mus.cover) {
         static const sl_surf_style_t halo = { 0x0A, 0x0E, 0x1A, 1, { { 0, 0, 24, 0, 0x59, 0xD0, 0xFF, 46 } } };
-        sl_mus_surface(t, &halo, x + POP_PAD, y + POP_PAD, SL_MUS_COVER, SL_MUS_COVER, 16u);
+        sl_mus_named(t, "music-halo", &halo, x + POP_PAD, y + POP_PAD, SL_MUS_COVER, SL_MUS_COVER, 16u);
         slsk_entry_t e;
         memset(&e, 0, sizeof(e));
         e.kind = SLSK_KIND_PREMUL;
@@ -525,9 +561,9 @@ static void sl_mus_draw_card(sl_ctx_t *ctx, sl_target_t *t) {
     uint32_t pw = SL_MUS_W - 2u * POP_PAD;
     uint64_t pos = sl_mus_pos(), dur = g_mus.st.dur_ms;
     uint32_t filled = dur ? (uint32_t)((uint64_t)pw * (pos > dur ? dur : pos) / dur) : 0u;
-    sl_mus_surface(t, &k_mus_track, x + POP_PAD, y + POP_PROG_Y, pw, 4u, 2u);
-    if (filled >= 4u) sl_mus_surface(t, &k_mus_neon, x + POP_PAD, y + POP_PROG_Y, filled, 4u, 2u);
-    sl_mus_surface(t, &k_mus_knob, x + POP_PAD + (int32_t)filled - 6, y + POP_PROG_Y - 4, 12u, 12u, 6u);
+    sl_mus_named(t, "music-track", &k_mus_track, x + POP_PAD, y + POP_PROG_Y, pw, 4u, 2u);
+    if (filled >= 4u) sl_mus_named(t, "music-neon", &k_mus_neon, x + POP_PAD, y + POP_PROG_Y, filled, 4u, 2u);
+    sl_mus_named(t, "music-knob", &k_mus_knob, x + POP_PAD + (int32_t)filled - 6, y + POP_PROG_Y - 4, 12u, 12u, 6u);
     char a[16], b[16];
     sl_mus_time(a, sizeof(a), pos);
     sl_mus_time(b, sizeof(b), dur);
@@ -537,7 +573,7 @@ static void sl_mus_draw_card(sl_ctx_t *ctx, sl_target_t *t) {
     // previous, play, next
     int32_t mid = x + (int32_t)SL_MUS_W / 2, cy = y + POP_CTL_Y + 28;
     sl_mus_mask(ctx, t, g_mus.prev18, mid - 28 - 14 - 20, cy, 0xC9E8FFu);
-    sl_mus_surface(t, &k_mus_glow, mid - 28, y + POP_CTL_Y, 56u, 56u, 28u);
+    sl_mus_named(t, "music-glow", &k_mus_glow, mid - 28, y + POP_CTL_Y, 56u, 56u, 28u);
     sl_mus_mask(ctx, t, g_mus.st.state == MUSIC_PLAYING ? g_mus.pause20 : g_mus.play20, mid, cy, 0x0A0E1Au);
     sl_mus_mask(ctx, t, g_mus.next18, mid + 28 + 14 + 20, cy, 0xC9E8FFu);
     // the volume and the way to Orfeus
@@ -547,20 +583,20 @@ static void sl_mus_draw_card(sl_ctx_t *ctx, sl_target_t *t) {
     sl_mus_mask(ctx, t, g_mus.vol18, x + POP_PAD + 9, vy, 0xC9E8FFu);
     int32_t vx = x + POP_PAD + 28, vw = x + ox - 12 - vx;
     if (vw > 8) {
-        sl_mus_surface(t, &k_mus_track, vx, vy - 2, (uint32_t)vw, 4u, 2u);
+        sl_mus_named(t, "music-track", &k_mus_track, vx, vy - 2, (uint32_t)vw, 4u, 2u);
         uint32_t vf = (uint32_t)vw * (uint32_t)sl_desk_volume_level() / 100u;
-        if (vf >= 4u) sl_mus_surface(t, &k_mus_vol, vx, vy - 2, vf, 4u, 2u);
+        if (vf >= 4u) sl_mus_named(t, "music-vol", &k_mus_vol, vx, vy - 2, vf, 4u, 2u);
     }
-    sl_mus_surface(t, &k_mus_button, x + ox, y + POP_VOL_Y, (uint32_t)ow, 32u, 16u);
+    sl_mus_named(t, "music-button", &k_mus_button, x + ox, y + POP_VOL_Y, (uint32_t)ow, 32u, 16u);
     sl_mus_text(t, g_mus.f13, x + ox + 14, y + POP_VOL_Y + 21, sl_tr("music.open"), 0, 0xC9E8FFu);
 }
 
 static void sl_mus_draw_toast(sl_ctx_t *ctx, sl_target_t *t) {
     static const sl_surf_style_t pill = { 0x11, 0x16, 0x26, 1, { { 6, 8, 20, 0, 0x00, 0x00, 0x00, 110 } } };
     int32_t x = (int32_t)g_mus.toast_x, y = (int32_t)(ctx->fb.height - SL_MUS_TOAST_BOTTOM - SL_MUS_TOAST_H);
-    sl_mus_surface(t, &pill, x, y, g_mus.toast_w, SL_MUS_TOAST_H, SL_MUS_TOAST_H / 2u);
+    sl_mus_named(t, "music-toast", &pill, x, y, g_mus.toast_w, SL_MUS_TOAST_H, SL_MUS_TOAST_H / 2u);
     int32_t cy = y + (int32_t)SL_MUS_TOAST_H / 2;
-    sl_mus_surface(t, &k_mus_button, x + 10, cy - 17, 34u, 34u, 17u);
+    sl_mus_named(t, "music-button", &k_mus_button, x + 10, cy - 17, 34u, 34u, 17u);
     const slsk_entry_t *icon = g_mus.toast_key == 1 ? g_mus.next16 : g_mus.toast_key == 2 ? g_mus.prev16
                              : g_mus.st.state == MUSIC_PLAYING ? g_mus.play16 : g_mus.pause16;
     sl_mus_mask(ctx, t, icon, x + 10 + 17, cy, 0x59D0FFu);
@@ -575,7 +611,7 @@ static void sl_mus_draw_toast(sl_ctx_t *ctx, sl_target_t *t) {
     }
     if (g_mus.toast_key != 3) {   // the key, in a chip: an arrow
         int32_t kx = x + (int32_t)g_mus.toast_w - 20 - 30;
-        sl_mus_surface(t, &k_mus_button, kx, cy - 11, 30u, 22u, 8u);
+        sl_mus_named(t, "music-button", &k_mus_button, kx, cy - 11, 30u, 22u, 8u);
         const char *arrow = g_mus.toast_key == 1 ? "\xe2\x86\x92" : "\xe2\x86\x90";
         int32_t aw = (int32_t)sl_text_width(g_mus.mono11, arrow);
         sl_text_draw(t, g_mus.mono11, kx + 15 - aw / 2, cy + 4, arrow, 0x8F, 0xA3, 0xC0);
@@ -620,7 +656,7 @@ int32_t sl_music_draw_pill(sl_ctx_t *ctx, sl_target_t *t, int32_t right, int32_t
     if (tw > 180) tw = 180;
     int32_t w = 12 + 14 + 8 + tw + 12;
     int32_t x = right - w;
-    sl_mus_surface(t, dark_bar ? &night : &day, x, cy - 15, (uint32_t)w, 30u, 15u);
+    sl_mus_named(t, dark_bar ? "music-pill-dark" : "music-pill", dark_bar ? &night : &day, x, cy - 15, (uint32_t)w, 30u, 15u);
     // four bars: lit while playing
     static const int32_t hs[4] = { 7, 12, 5, 10 };
     uint32_t col = g_mus.st.state == MUSIC_PLAYING ? (dark_bar ? 0x59D0FFu : 0x0B6E99u) : (dark_bar ? 0x5E6E8Au : 0x8A909Cu);

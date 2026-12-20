@@ -3,6 +3,7 @@
 // context menu of the design; Riavvia and Spegni ask in a dialog over a night
 // veil on the whole screen, and so does the about panel.
 
+#include "render/skin_metrics.h"
 #include "sysmenu.h"
 
 #include "desktop.h"
@@ -17,15 +18,43 @@
 #include <stdio.h>
 #include <string.h>
 
-#define SM_TOP 56u
-#define SM_W 280u
-#define SM_PAD 10u
-#define SM_ROW 44u
-#define SM_SEP 14u
-#define SM_SHADOW 24u
-#define SM_LOGO_W 178u          // the logo and STARLIGHT
-#define SM_VEIL 87u             // as the apps' dialogs (SLUI VEIL)
-#define SM_BTN_H 44u
+// The sysmenu's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
+// skin's "metrics sysmenu" when it has them (sl_skin_metrics_sysmenu).
+static struct {
+    uint32_t top;
+    uint32_t w;
+    uint32_t pad;
+    uint32_t row;
+    uint32_t sep;
+    uint32_t shadow;
+    uint32_t logo_w;
+    uint32_t veil;
+    uint32_t btn_h;
+} g_m_sysmenu = { 56u, 280u, 10u, 44u, 14u, 24u, 178u, 87u, 44u };
+void sl_skin_metrics_sysmenu(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = {
+        { "top", &g_m_sysmenu.top, 56, 0 },
+        { "w", &g_m_sysmenu.w, 280, 0 },
+        { "pad", &g_m_sysmenu.pad, 10, 0 },
+        { "row", &g_m_sysmenu.row, 44, 0 },
+        { "sep", &g_m_sysmenu.sep, 14, 0 },
+        { "shadow", &g_m_sysmenu.shadow, 24, 0 },
+        { "logo_w", &g_m_sysmenu.logo_w, 178, 0 },
+        { "veil", &g_m_sysmenu.veil, 87, 0 },
+        { "btn_h", &g_m_sysmenu.btn_h, 44, 0 },
+    };
+    sl_metrics_bind(skin, "sysmenu", b, sizeof(b) / sizeof(b[0]));
+}
+
+#define SM_TOP g_m_sysmenu.top
+#define SM_W g_m_sysmenu.w
+#define SM_PAD g_m_sysmenu.pad
+#define SM_ROW g_m_sysmenu.row
+#define SM_SEP g_m_sysmenu.sep
+#define SM_SHADOW g_m_sysmenu.shadow
+#define SM_LOGO_W g_m_sysmenu.logo_w   // the logo and STARLIGHT
+#define SM_VEIL g_m_sysmenu.veil   // as the apps' dialogs (SLUI VEIL)
+#define SM_BTN_H g_m_sysmenu.btn_h
 
 enum { SM_ITEM_ABOUT = 0, SM_ITEM_REBOOT, SM_ITEM_OFF, SM_ITEMS };
 // SM_BUSY_*: Spegni or Riavvia while PeOS is being installed (the user's

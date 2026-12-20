@@ -1,4 +1,5 @@
 // The Guide button's panel: see guide.h.
+#include "render/skin_metrics.h"
 #include "guide.h"
 
 #include "desktop.h"
@@ -13,17 +14,47 @@
 #include <stdio.h>
 #include <string.h>
 
-#define GD_M 28u          // from the screen's edges
-#define GD_W 460u
-#define GD_PX 28u         // inside, left and right
-#define GD_PY 30u         // inside, top and bottom
-#define GD_ROW 60u
-#define GD_ROW_GAP 6u
-#define GD_TILE 60u
-#define GD_TILE_GAP 14u
+// The guide's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
+// skin's "metrics guide" when it has them (sl_skin_metrics_guide).
+static struct {
+    uint32_t m;
+    uint32_t w;
+    uint32_t px;
+    uint32_t py;
+    uint32_t row;
+    uint32_t row_gap;
+    uint32_t tile;
+    uint32_t tile_gap;
+    uint32_t veil;
+    uint32_t label_h;
+} g_m_guide = { 28u, 460u, 28u, 30u, 60u, 6u, 60u, 14u, 140u, 16u };
+void sl_skin_metrics_guide(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = {
+        { "m", &g_m_guide.m, 28, 0 },
+        { "w", &g_m_guide.w, 460, 0 },
+        { "px", &g_m_guide.px, 28, 0 },
+        { "py", &g_m_guide.py, 30, 0 },
+        { "row", &g_m_guide.row, 60, 0 },
+        { "row_gap", &g_m_guide.row_gap, 6, 0 },
+        { "tile_gap", &g_m_guide.tile_gap, 14, 0 },
+        { "veil", &g_m_guide.veil, 140, 0 },
+        { "label_h", &g_m_guide.label_h, 16, 0 },
+    };
+    sl_metrics_bind(skin, "guide", b, sizeof(b) / sizeof(b[0]));
+    g_m_guide.tile = sl_skin_shape_size(skin, "dock-blank", 0, 60u);   // the dock's tiles
+}
+
+#define GD_M g_m_guide.m   // from the screen's edges
+#define GD_W g_m_guide.w
+#define GD_PX g_m_guide.px   // inside, left and right
+#define GD_PY g_m_guide.py   // inside, top and bottom
+#define GD_ROW g_m_guide.row
+#define GD_ROW_GAP g_m_guide.row_gap
+#define GD_TILE g_m_guide.tile
+#define GD_TILE_GAP g_m_guide.tile_gap
 #define GD_APPS_MAX 5u
-#define GD_VEIL 140u
-#define GD_LABEL_H 16u
+#define GD_VEIL g_m_guide.veil
+#define GD_LABEL_H g_m_guide.label_h
 
 // The pieces (their focus.h index under SL_FOCUS_SRC_GUIDE)
 enum { GD_CLOSE = 0, GD_DESKTOP = 1, GD_VOL = 2, GD_OFF = 3, GD_RESTART = 4, GD_HUB = 5, GD_APP0 = 8 };

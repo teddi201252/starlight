@@ -1,6 +1,7 @@
 // Artemis: see artemis.h. The measures are the design's (1440 x 900,
 // design/starlight-gamepad/source/Main, TutteLeApp, PaginaApp); on a lower
 // screen the covers shrink so that every row still fits.
+#include "render/skin_metrics.h"
 #include "artemis.h"
 
 #include "app_host.h"
@@ -20,27 +21,77 @@
 #include <string.h>
 #include <strings.h>
 
-#define GH_M 72u                 // the left and right margin
-#define GH_HEAD_H 84u
-#define GH_CAPS_H 16u            // a caps label's line
-#define GH_COVER_W 232u          // the chosen cover
-#define GH_COVER_H 309u
-#define GH_COVER_SW 200u         // the others
-#define GH_COVER_SH 267u
-#define GH_COVER_GAP 40u
-#define GH_TILE 104u             // the row of apps
-#define GH_TILE_GAP 28u
-#define GH_ALL_W 184u
-#define GH_QUICK_H 64u
-#define GH_QUICK_GAP 22u
-#define GH_BIG 132u              // all the apps
-#define GH_GRID_X 96u
-#define GH_GRID_TOP 206u
+// The artemis's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
+// skin's "metrics artemis" when it has them (sl_skin_metrics_artemis).
+static struct {
+    uint32_t m;
+    uint32_t head_h;
+    uint32_t caps_h;
+    uint32_t cover_w;
+    uint32_t cover_h;
+    uint32_t cover_sw;
+    uint32_t cover_sh;
+    uint32_t cover_gap;
+    uint32_t tile;
+    uint32_t tile_gap;
+    uint32_t all_w;
+    uint32_t quick_h;
+    uint32_t quick_gap;
+    uint32_t big;
+    uint32_t grid_x;
+    uint32_t grid_top;
+    uint32_t grid_pitch;
+    uint32_t hint_bottom;
+    uint32_t btn;
+    uint32_t ring_pad;
+} g_m_artemis = { 72u, 84u, 16u, 232u, 309u, 200u, 267u, 40u, 104u, 28u, 184u, 64u, 22u, 132u, 96u, 206u, 208u, 30u, 30u, 7u };
+void sl_skin_metrics_artemis(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = {
+        { "m", &g_m_artemis.m, 72, 0 },
+        { "head_h", &g_m_artemis.head_h, 84, 0 },
+        { "caps_h", &g_m_artemis.caps_h, 16, 0 },
+        { "cover_w", &g_m_artemis.cover_w, 232, 0 },
+        { "cover_h", &g_m_artemis.cover_h, 309, 0 },
+        { "cover_sw", &g_m_artemis.cover_sw, 200, 0 },
+        { "cover_sh", &g_m_artemis.cover_sh, 267, 0 },
+        { "cover_gap", &g_m_artemis.cover_gap, 40, 0 },
+        { "tile_gap", &g_m_artemis.tile_gap, 28, 0 },
+        { "all_w", &g_m_artemis.all_w, 184, 0 },
+        { "quick_h", &g_m_artemis.quick_h, 64, 0 },
+        { "quick_gap", &g_m_artemis.quick_gap, 22, 0 },
+        { "grid_x", &g_m_artemis.grid_x, 96, 0 },
+        { "grid_top", &g_m_artemis.grid_top, 206, 0 },
+        { "grid_pitch", &g_m_artemis.grid_pitch, 208, 0 },
+        { "hint_bottom", &g_m_artemis.hint_bottom, 30, 0 },
+        { "btn", &g_m_artemis.btn, 30, 0 },
+        { "ring_pad", &g_m_artemis.ring_pad, 7, 0 },
+    };
+    sl_metrics_bind(skin, "artemis", b, sizeof(b) / sizeof(b[0]));
+    g_m_artemis.tile = sl_skin_shape_size(skin, "hub-blank", 0, 104u);
+    g_m_artemis.big = sl_skin_shape_size(skin, "hub-big-blank", 0, 132u);
+}
+
+#define GH_M g_m_artemis.m   // the left and right margin
+#define GH_HEAD_H g_m_artemis.head_h
+#define GH_CAPS_H g_m_artemis.caps_h   // a caps label's line
+#define GH_COVER_W g_m_artemis.cover_w   // the chosen cover
+#define GH_COVER_H g_m_artemis.cover_h
+#define GH_COVER_SW g_m_artemis.cover_sw   // the others
+#define GH_COVER_SH g_m_artemis.cover_sh
+#define GH_COVER_GAP g_m_artemis.cover_gap
+#define GH_TILE g_m_artemis.tile   // the row of apps
+#define GH_TILE_GAP g_m_artemis.tile_gap
+#define GH_ALL_W g_m_artemis.all_w
+#define GH_QUICK_H g_m_artemis.quick_h
+#define GH_QUICK_GAP g_m_artemis.quick_gap
+#define GH_BIG g_m_artemis.big   // all the apps
+#define GH_GRID_X g_m_artemis.grid_x
+#define GH_GRID_TOP g_m_artemis.grid_top
 #define GH_GRID_COLS 7u
-#define GH_GRID_PITCH 208u       // tile, label, gap
-#define GH_HINT_BOTTOM 30u
-#define GH_BTN 30u
-#define GH_RING_PAD 7u           // the design's outline-offset
+#define GH_GRID_PITCH g_m_artemis.grid_pitch   // tile, label, gap
+#define GH_HINT_BOTTOM g_m_artemis.hint_bottom
+#define GH_BTN g_m_artemis.btn
+#define GH_RING_PAD g_m_artemis.ring_pad   // the design's outline-offset
 #define GH_RECENT 8u
 #define GH_APPS 128u
 

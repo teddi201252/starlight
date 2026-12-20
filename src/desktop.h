@@ -44,6 +44,8 @@ void sl_desk_pill_render(sl_ctx_t *ctx);
 int sl_desk_cursor(uint32_t x, uint32_t y);
 
 // The top bar's height: the time at its right opens the notification centre.
-#define SL_DESK_BAR_HEIGHT 44u
+// The top bar's height: soft's 44, or the skin's "metrics bar h=" (phase 14).
+extern uint32_t g_sl_bar_h;
+#define SL_DESK_BAR_HEIGHT g_sl_bar_h
 // Where the time in the top bar starts (its left edge); 0 before it is drawn.
 uint32_t sl_desk_time_x(void);

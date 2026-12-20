@@ -1,3 +1,4 @@
+#include "render/skin_metrics.h"
 #include "context_menu_renderer.h"
 
 #include "render/pixels.h"
@@ -11,12 +12,34 @@
 // with 6 px inside it, rows 38 px tall with 14 px of margin, the key at the
 // right in JetBrains Mono 12, the secondary colour (release 0.18.0 plan,
 // points 1 and 2). Without the skin: the old 8x8 menu.
-#define SL_MENU_PAD 6u
-#define SL_MENU_ROW_H 38u
-#define SL_MENU_TEXT_X 14u
-#define SL_MENU_KEY_GAP 32u
-#define SL_MENU_RADIUS 18u
-#define SL_MENU_ROW_RADIUS 12u
+// The menu's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
+// skin's "metrics menu" when it has them (sl_skin_metrics_menu).
+static struct {
+    uint32_t pad;
+    uint32_t row_h;
+    uint32_t text_x;
+    uint32_t key_gap;
+    uint32_t radius;
+    uint32_t row_radius;
+} g_m_menu = { 6u, 38u, 14u, 32u, 18u, 12u };
+void sl_skin_metrics_menu(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = {
+        { "pad", &g_m_menu.pad, 6, 0 },
+        { "row_h", &g_m_menu.row_h, 38, 0 },
+        { "text_x", &g_m_menu.text_x, 14, 0 },
+        { "key_gap", &g_m_menu.key_gap, 32, 0 },
+        { "radius", &g_m_menu.radius, 18, 0 },
+        { "row_radius", &g_m_menu.row_radius, 12, 0 },
+    };
+    sl_metrics_bind(skin, "menu", b, sizeof(b) / sizeof(b[0]));
+}
+
+#define SL_MENU_PAD g_m_menu.pad
+#define SL_MENU_ROW_H g_m_menu.row_h
+#define SL_MENU_TEXT_X g_m_menu.text_x
+#define SL_MENU_KEY_GAP g_m_menu.key_gap
+#define SL_MENU_RADIUS g_m_menu.radius
+#define SL_MENU_ROW_RADIUS g_m_menu.row_radius
 
 static const slsk_font_t *sl_menu_key_face(sl_ctx_t *ctx) {
     if (!ctx || !ctx->skin_loaded) return NULL;

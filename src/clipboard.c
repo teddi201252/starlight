@@ -5,6 +5,7 @@
 // around the pointer while Caps is held, and the pill that flies from the
 // selection to the pointer when something is copied ("Copiato"), or shows
 // by the pointer when it is pasted ("Incollato").
+#include "render/skin_metrics.h"
 #include "clipboard.h"
 #include "starlight_internal.h"
 #include "i18n.h"
@@ -26,22 +27,60 @@
 #define SL_CLIPBOARD_PASTE_DURATION_MS 700u
 
 // The card (design/appunti).
-#define CB_W 600u
-#define CB_PAD 26u
-#define CB_PAD_B 22u
-#define CB_HEAD_H 52u
-#define CB_GAP 18u
-#define CB_ROW_H 64u
-#define CB_ROW_GAP 6u
-#define CB_FOOT_H 50u
-#define CB_EMPTY_H 150u
-#define CB_RADIUS 32u
-#define CB_SHADOW 34u          // the card's shadow, around it (damage)
-#define CB_SCROLL_W 8u
+// The clipboard's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
+// skin's "metrics clipboard" when it has them (sl_skin_metrics_clipboard).
+static struct {
+    uint32_t w;
+    uint32_t pad;
+    uint32_t pad_b;
+    uint32_t head_h;
+    uint32_t gap;
+    uint32_t row_h;
+    uint32_t row_gap;
+    uint32_t foot_h;
+    uint32_t empty_h;
+    uint32_t radius;
+    uint32_t shadow;
+    uint32_t scroll_w;
+    uint32_t ring;
+    uint32_t ring_thick;
+} g_m_clipboard = { 600u, 26u, 22u, 52u, 18u, 64u, 6u, 50u, 150u, 32u, 34u, 8u, 52u, 5u };
+void sl_skin_metrics_clipboard(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = {
+        { "w", &g_m_clipboard.w, 600, 0 },
+        { "pad", &g_m_clipboard.pad, 26, 0 },
+        { "pad_b", &g_m_clipboard.pad_b, 22, 0 },
+        { "head_h", &g_m_clipboard.head_h, 52, 0 },
+        { "gap", &g_m_clipboard.gap, 18, 0 },
+        { "row_h", &g_m_clipboard.row_h, 64, 0 },
+        { "row_gap", &g_m_clipboard.row_gap, 6, 0 },
+        { "foot_h", &g_m_clipboard.foot_h, 50, 0 },
+        { "empty_h", &g_m_clipboard.empty_h, 150, 0 },
+        { "radius", &g_m_clipboard.radius, 32, 0 },
+        { "shadow", &g_m_clipboard.shadow, 34, 0 },
+        { "scroll_w", &g_m_clipboard.scroll_w, 8, 0 },
+        { "ring", &g_m_clipboard.ring, 52, 0 },
+        { "ring_thick", &g_m_clipboard.ring_thick, 5, 0 },
+    };
+    sl_metrics_bind(skin, "clipboard", b, sizeof(b) / sizeof(b[0]));
+}
+
+#define CB_W g_m_clipboard.w
+#define CB_PAD g_m_clipboard.pad
+#define CB_PAD_B g_m_clipboard.pad_b
+#define CB_HEAD_H g_m_clipboard.head_h
+#define CB_GAP g_m_clipboard.gap
+#define CB_ROW_H g_m_clipboard.row_h
+#define CB_ROW_GAP g_m_clipboard.row_gap
+#define CB_FOOT_H g_m_clipboard.foot_h
+#define CB_EMPTY_H g_m_clipboard.empty_h
+#define CB_RADIUS g_m_clipboard.radius
+#define CB_SHADOW g_m_clipboard.shadow   // the card's shadow, around it (damage)
+#define CB_SCROLL_W g_m_clipboard.scroll_w
 
 // The ring around the pointer while Caps is held.
-#define RING_SIZE 52u
-#define RING_THICK 5u
+#define RING_SIZE g_m_clipboard.ring
+#define RING_THICK g_m_clipboard.ring_thick
 #define RING_SHOW_NS 120000000ull   // not for a quick Caps+letter
 
 #define NEON_R 0x59u

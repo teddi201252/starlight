@@ -364,6 +364,55 @@ static void sl_ui_controls_load(const sl_ui_ctx_t *ui) {
 static void sl_ui_surface_style(sl_ui_ctx_t *ui, const sl_surf_style_t *style, uint32_t x, uint32_t y, uint32_t w,
                                 uint32_t h, uint32_t r);
 
+// Starlight's own surfaces by name (phase 14): the skin's entry, kept by
+// the name's address (a literal) until the skin or the mode changes.
+#define SL_SKIN_STYLES_MAX 64u
+static const sl_skin_t *g_style_skin;
+static struct {
+    const char *name;
+    uint32_t version;   // the theme's + 1 (0: not looked up)
+    uint8_t night;
+    uint8_t have;
+    slsk_control_t c;
+} g_styles[SL_SKIN_STYLES_MAX];
+
+void sl_skin_style_init(const sl_skin_t *skin) {
+    g_style_skin = skin;
+    memset(g_styles, 0, sizeof(g_styles));
+}
+
+void sl_skin_style(const char *name, sl_surf_style_t *st) {
+    if (!g_style_skin || !name || !st) return;
+    uint32_t i = 0u;
+    while (i < SL_SKIN_STYLES_MAX && g_styles[i].name && g_styles[i].name != name) i++;
+    if (i == SL_SKIN_STYLES_MAX) return;   // more names than room: the code's look
+    uint32_t version = sl_ui_runtime_version() + 1u;
+    uint8_t night = sl_ui_runtime_night();
+    if (g_styles[i].name != name || g_styles[i].version != version || g_styles[i].night != night) {
+        g_styles[i].name = name;
+        g_styles[i].version = version;
+        g_styles[i].night = night;
+        char full[SLSK_NAME_MAX];
+        size_t pl = sizeof(SLSK_CONTROL_PREFIX) - 1u, nl = strlen(name);
+        const slsk_entry_t *e = NULL;
+        if (pl + nl + 2u < SLSK_NAME_MAX) {
+            memcpy(full, SLSK_CONTROL_PREFIX, pl);
+            memcpy(full + pl, name, nl);
+            memcpy(full + pl + nl, "-n", 3u);
+            if (night) e = sl_skin_find(g_style_skin, full);
+            if (!e) {
+                full[pl + nl] = '\0';
+                e = sl_skin_find(g_style_skin, full);
+            }
+        }
+        g_styles[i].have = (uint8_t)(e && e->kind == SLSK_KIND_CONTROL && e->size == sizeof(slsk_control_t));
+        if (g_styles[i].have) memcpy(&g_styles[i].c, sl_skin_data(g_style_skin, e), sizeof(slsk_control_t));
+    }
+    if (!g_styles[i].have) return;
+    if (!g_runtime_theme_initialized) (void)sl_ui_runtime_color(SL_UI_COLOR_BG_CANVAS);
+    sl_ctl_style(&g_styles[i].c, (const sl_ctl_color_t *)(const void *)g_runtime_theme.colors, st);
+}
+
 // Draw a soft UI surface at the exact size: rendered once per size and
 // theme, then copied from the cache.
 static void sl_ui_surface(sl_ui_ctx_t *ui, sl_ui_surf_kind_t kind, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
@@ -1018,6 +1067,7 @@ uint8_t sl_ui_menu_item_state(sl_ui_ctx_t *ui, uint32_t id, uint32_t kind, uint3
             sl_ui_style_add(&st, sl_ui_rgb_shadow(0, 0, SL_SURF_OUTLINE, SL_UI_NEON_RGB, 255u));
             sl_ui_style_add(&st, sl_ui_rgb_shadow(0, 0, SL_SURF_OUTLINE_IN, SL_UI_NEON_RGB, 128u));
             sl_ui_style_add(&st, sl_ui_rgb_shadow(0, 10, 0, SL_UI_NEON_RGB, 128u));
+            sl_skin_style("menu-open", &st);
             sl_ui_surface_style(ui, &st, x, y, w, h, r);
         }
     } else if (kind == SL_UI_MENU_SWITCH) {
@@ -1030,25 +1080,34 @@ uint8_t sl_ui_menu_item_state(sl_ui_ctx_t *ui, uint32_t id, uint32_t kind, uint3
             track = sl_ui_rgb_style(0x111626u);
             sl_ui_style_add(&track, sl_ui_rgb_shadow(3, 7, 0, 0xBCC1CBu, 255u));
             knob = sl_ui_rgb_style(SL_UI_NEON_RGB);
+            sl_skin_style("menu-switch-on", &track);
+            sl_skin_style("menu-knob-on", &knob);
         } else if (on) {
             track = sl_ui_rgb_style(SL_UI_NEON_RGB);
             sl_ui_style_add(&track, sl_ui_rgb_shadow(0, 8, 0, SL_UI_NEON_RGB, 153u));
             knob = sl_ui_rgb_style(0x0A0E1Au);
+            sl_skin_style("menu-switch-on", &track);
+            sl_skin_style("menu-knob-on", &knob);
         } else if (!night) {
             track = sl_ui_rgb_style(0xE3E6ECu);
             sl_ui_style_add(&track, sl_ui_rgb_shadow(2, 5, 1, 0xC2C6D0u, 255u));
             sl_ui_style_add(&track, sl_ui_rgb_shadow(-2, 5, 1, 0xFFFFFFu, 255u));
             knob = sl_ui_rgb_style(0xB9BEC9u);
+            sl_skin_style("menu-switch-off", &track);
+            sl_skin_style("menu-knob-off", &knob);
         } else {
             track = sl_ui_rgb_style(0x111626u);
             sl_ui_style_add(&track, sl_ui_rgb_shadow(2, 5, 1, 0x070A14u, 255u));
             knob = sl_ui_rgb_style(0x5A6584u);
+            sl_skin_style("menu-switch-off", &track);
+            sl_skin_style("menu-knob-off", &knob);
         }
         if (lit && (flags & SL_UI_MENU_CHOSEN)) {   // chosen with the keyboard: a neon ring around it
             sl_surf_style_t ring = sl_ui_rgb_style(SL_UI_NEON_RGB);
             sl_ui_style_add(&ring, sl_ui_rgb_shadow(0, 0, SL_SURF_CLEAR, 0u, 255u));
             sl_ui_style_add(&ring, sl_ui_rgb_shadow(0, 0, SL_SURF_OUTLINE, SL_UI_NEON_RGB, 255u));
             sl_ui_style_add(&ring, sl_ui_rgb_shadow(0, 0, SL_SURF_OUTLINE_IN, SL_UI_NEON_RGB, 128u));
+            sl_skin_style("menu-switch-ring", &ring);
             sl_ui_surface_style(ui, &ring, sx - 3u, sy - 3u, sw + 6u, sh + 6u, (sh + 6u) / 2u);
         }
         sl_ui_surface_style(ui, &track, sx, sy, sw, sh, sh / 2u);
@@ -1066,6 +1125,11 @@ uint8_t sl_ui_menu_item_state(sl_ui_ctx_t *ui, uint32_t id, uint32_t kind, uint3
                                              : kind == SL_UI_MENU_DANGER ? 0x111626u : 0x1C2440u);
         if (lit && !pressed) sl_ui_style_add(&st, sl_ui_rgb_shadow(0, 0, SL_SURF_OUTLINE, SL_UI_NEON_RGB, 89u));
         if (kind == SL_UI_MENU_ROUND) sl_ui_style_add(&st, sl_ui_rgb_shadow(3, 7, 0, 0x070A14u, 255u));
+        int hi = lit && !pressed;
+        sl_skin_style(kind == SL_UI_MENU_ROUND ? (hi ? "menu-round-hi" : "menu-round")
+                      : kind == SL_UI_MENU_DANGER ? (hi ? "menu-danger-hi" : "menu-danger")
+                                                  : (hi ? "menu-row-hi" : "menu-row"),
+                      &st);
         sl_ui_surface_style(ui, &st, x, y, w, h, r);
     }
     uint32_t ink = !enabled ? (night ? 0x5A6584u : 0x9AA0ACu) : night ? 0xEAF4FFu : 0x1A1D26u;

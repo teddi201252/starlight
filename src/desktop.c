@@ -1,3 +1,4 @@
+#include "render/skin_metrics.h"
 #include "desktop.h"
 
 #include "starlight_internal.h"
@@ -22,29 +23,75 @@
 #include <math.h>
 
 #define SL_DESK_BAR_H SL_DESK_BAR_HEIGHT
-#define SL_DESK_LEFT 172u            // widgets start right of the dock and its fin
-#define SL_DESK_CLOCK_W 300u
-#define SL_DESK_CLOCK_TOP 72u
-#define SL_DESK_CAL_W 330u
-#define SL_DESK_CAL_GAP 48u
+uint32_t g_sl_bar_h = 44u;
+void sl_skin_metrics_bar(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = { { "h", &g_sl_bar_h, 44, 0 } };
+    sl_metrics_bind(skin, "bar", b, 1u);
+}
+
+// The desk's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
+// skin's "metrics desk" when it has them (sl_skin_metrics_desk).
+static struct {
+    uint32_t left;
+    uint32_t clock_w;
+    uint32_t clock_top;
+    uint32_t cal_w;
+    uint32_t cal_gap;
+    uint32_t vol_w;
+    uint32_t vol_h;
+    uint32_t cpu_s;
+    uint32_t net_w;
+    uint32_t net_h;
+    int32_t shadow;
+    int32_t shadow_reach;
+    int32_t cal_pad;
+    int32_t cal_pad_br;
+    uint32_t cal_card_max_h;
+} g_m_desk = { 172u, 300u, 72u, 330u, 48u, 112u, 270u, 112u, 340u, 170u, 30, 50, 20, 40, 306u };
+void sl_skin_metrics_desk(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = {
+        { "left", &g_m_desk.left, 172, 0 },
+        { "clock_w", &g_m_desk.clock_w, 300, 0 },
+        { "clock_top", &g_m_desk.clock_top, 72, 0 },
+        { "cal_w", &g_m_desk.cal_w, 330, 0 },
+        { "cal_gap", &g_m_desk.cal_gap, 48, 0 },
+        { "vol_w", &g_m_desk.vol_w, 112, 0 },
+        { "vol_h", &g_m_desk.vol_h, 270, 0 },
+        { "cpu_s", &g_m_desk.cpu_s, 112, 0 },
+        { "net_w", &g_m_desk.net_w, 340, 0 },
+        { "net_h", &g_m_desk.net_h, 170, 0 },
+        { "shadow", &g_m_desk.shadow, 30, 1 },
+        { "shadow_reach", &g_m_desk.shadow_reach, 50, 1 },
+        { "cal_pad", &g_m_desk.cal_pad, 20, 1 },
+        { "cal_pad_br", &g_m_desk.cal_pad_br, 40, 1 },
+        { "cal_card_max_h", &g_m_desk.cal_card_max_h, 306, 0 },
+    };
+    sl_metrics_bind(skin, "desk", b, sizeof(b) / sizeof(b[0]));
+}
+
+#define SL_DESK_LEFT g_m_desk.left   // widgets start right of the dock and its fin
+#define SL_DESK_CLOCK_W g_m_desk.clock_w
+#define SL_DESK_CLOCK_TOP g_m_desk.clock_top
+#define SL_DESK_CAL_W g_m_desk.cal_w
+#define SL_DESK_CAL_GAP g_m_desk.cal_gap
 #define SL_DESK_POLL_MS 2000u
 // The widgets (tavola Desktop): the volume capsule and the CPU ring in a
 // column right of the clock, the network card near the calendar.
-#define SL_DESK_VOL_W 112u
-#define SL_DESK_VOL_H 270u
-#define SL_DESK_CPU_S 112u
-#define SL_DESK_NET_W 340u
-#define SL_DESK_NET_H 170u
-#define SL_DESK_SHADOW 30               // the room a widget needs past it to be shown
+#define SL_DESK_VOL_W g_m_desk.vol_w
+#define SL_DESK_VOL_H g_m_desk.vol_h
+#define SL_DESK_CPU_S g_m_desk.cpu_s
+#define SL_DESK_NET_W g_m_desk.net_w
+#define SL_DESK_NET_H g_m_desk.net_h
+#define SL_DESK_SHADOW g_m_desk.shadow   // the room a widget needs past it to be shown
 // What the shadows reach past a widget: under the mouse the light one goes
 // 12 + 37 px up and left, the dark one as far down and right (see
 // sl_desk_raised_style; reach = 3 box radii + 1, render/surface.c).
-#define SL_DESK_SHADOW_REACH 50
+#define SL_DESK_SHADOW_REACH g_m_desk.shadow_reach
 // Around the calendar's card: its shadows (sl_desk_night_card_style) reach
 // 20 px up and left, 36 down and right under the mouse.
-#define SL_DESK_CAL_PAD 20
-#define SL_DESK_CAL_PAD_BR 40
-#define SL_DESK_CAL_CARD_MAX_H 306u      // six weeks (sl_desk_draw_calendar)
+#define SL_DESK_CAL_PAD g_m_desk.cal_pad
+#define SL_DESK_CAL_PAD_BR g_m_desk.cal_pad_br
+#define SL_DESK_CAL_CARD_MAX_H g_m_desk.cal_card_max_h   // six weeks (sl_desk_draw_calendar)
 #define SL_DESK_NET_BARS 7u
 
 typedef struct { int32_t x, y; uint32_t w, h; } sl_desk_rect_t;
@@ -576,6 +623,7 @@ static uint8_t sl_desk_shade(uint8_t a) {
 static sl_surf_style_t sl_desk_night_card_style(int id) {
     if (g_desk.pressed == id) {
         sl_surf_style_t st = { 0x0D, 0x11, 0x1E, 1, { { 2, 2, 6, 0, 0x00, 0x00, 0x00, sl_desk_shade(90) } } };
+        sl_skin_style("desk-night-card-down", &st);
         return st;
     }
     if (g_desk.hot == id) {
@@ -583,9 +631,11 @@ static sl_surf_style_t sl_desk_night_card_style(int id) {
         sl_surf_style_t st = { 0x11, 0x16, 0x26, 2,
                                { { 0, 0, 14, 0, n->r, n->g, n->b, 120 },
                                  { 8, 8, 20, 0, 0x00, 0x00, 0x00, sl_desk_shade(120) } } };
+        sl_skin_style("desk-night-card-hi", &st);
         return st;
     }
     sl_surf_style_t st = { 0x11, 0x16, 0x26, 1, { { 6, 6, 18, 0, 0x00, 0x00, 0x00, sl_desk_shade(110) } } };
+    sl_skin_style("desk-night-card", &st);
     return st;
 }
 
@@ -625,6 +675,7 @@ static void sl_desk_draw_calendar(sl_ctx_t *ctx, const struct tm *now, const sl_
     }
     const sl_ui_color_t *n = sl_ui_runtime_color(SL_UI_COLOR_NEON);
     sl_surf_style_t today = { n->r, n->g, n->b, 1, { { 0, 0, 10, 0, n->r, n->g, n->b, 160 } } };
+    sl_skin_style("desk-today", &today);
     for (int d = 1; d <= days; d++) {
         int cell = lead + d - 1;
         int32_t cx = gx + (cell % 7) * cw + cw / 2;
@@ -666,7 +717,7 @@ static sl_desk_rect_t sl_desk_widget_area(const sl_desk_rect_t *r) {
 // sl_desk_night_style): only its value changed, so that is where its old
 // shadow was too. Pressed (a volume being dragged) it is nearly flat.
 static sl_desk_rect_t sl_desk_widget_area_now(const sl_desk_rect_t *r, int id) {
-    uint32_t reach = g_desk.pressed == id ? 14u : g_desk.hot == id ? SL_DESK_SHADOW_REACH : 38u;
+    uint32_t reach = g_desk.pressed == id ? 14u : g_desk.hot == id ? (uint32_t)SL_DESK_SHADOW_REACH : 38u;
     return sl_desk_widget_area_reach(r, reach);
 }
 
@@ -685,6 +736,7 @@ static sl_surf_style_t sl_desk_raised_style(int id) {
     const sl_ui_color_t *o = sl_ui_runtime_color(SL_UI_COLOR_OUTLINE);
     uint8_t a = sl_ui_outline_alpha(o, dk, lt);
     if (a) st.shadows[st.shadow_count++] = (sl_surf_shadow_t){ 0, 0, 0, SL_SURF_OUTLINE, o->r, o->g, o->b, a };
+    sl_skin_style(g_desk.pressed == id ? "desk-raised-down" : g_desk.hot == id ? "desk-raised-hi" : "desk-raised", &st);
     return st;
 }
 
@@ -694,6 +746,7 @@ static sl_surf_style_t sl_desk_night_style(int id) {
     const sl_ui_color_t *lt = sl_ui_runtime_color(SL_UI_COLOR_SHADOW_LIGHT);
     sl_surf_style_t st = { 0x11, 0x16, 0x26, 2,
                            { { 9, 9, 20, 0, dk->r, dk->g, dk->b, dk->a }, { -6, -6, 16, 0, lt->r, lt->g, lt->b, lt->a } } };
+    sl_skin_style("desk-night", &st);
     return st;
 }
 
@@ -766,9 +819,9 @@ static inline void sl_desk_put8(sl_ctx_t *ctx, int32_t x, int32_t y, const uint8
 
 // The widgets' shapes, worked out once: the inner capsule's coverage, and
 // the CPU ring's coverage and the angle of each of its pixels.
-#define SL_DESK_CAP_W 84
-#define SL_DESK_CAP_H 240
-#define SL_DESK_RING 88
+#define SL_DESK_CAP_W 84   // the masks of this size are made once (not from the skin)
+#define SL_DESK_CAP_H 240   // the masks of this size are made once (not from the skin)
+#define SL_DESK_RING 88   // the masks of this size are made once (not from the skin)
 static uint8_t g_cap_mask[SL_DESK_CAP_H][SL_DESK_CAP_W];
 static uint8_t g_ring_mask[SL_DESK_RING][SL_DESK_RING];
 static uint16_t g_ring_angle[SL_DESK_RING][SL_DESK_RING];   // 0..65535 for 0..2pi, clockwise from the top

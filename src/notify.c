@@ -6,6 +6,7 @@
 // the front. The last ones stay in the notification centre, opened from the
 // time in the top bar.
 
+#include "render/skin_metrics.h"
 #include "notify.h"
 
 #include "desktop.h"
@@ -30,17 +31,45 @@
 #define SL_NOTIFY_IN_NS 280000000ull        // sliding in
 #define SL_NOTIFY_OUT_NS 220000000ull       // and out
 #define SL_NOTIFY_ACCEPT_NS 2000000000ull   // a client that connects and never sends
-#define SL_NOTIFY_TOP 56u
-#define SL_NOTIFY_RIGHT 40u
+// The notify's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
+// skin's "metrics notify" when it has them (sl_skin_metrics_notify).
+static struct {
+    uint32_t top;
+    uint32_t right;
+    uint32_t h;
+    uint32_t line;
+    uint32_t pad;
+    uint32_t icon;
+    uint32_t gap;
+    uint32_t min_w;
+    uint32_t shadow;
+} g_m_notify = { 56u, 40u, 92u, 24u, 28u, 46u, 18u, 480u, 28u };
+void sl_skin_metrics_notify(const sl_skin_t *skin) {
+    static const sl_mbind_t b[] = {
+        { "top", &g_m_notify.top, 56, 0 },
+        { "right", &g_m_notify.right, 40, 0 },
+        { "h", &g_m_notify.h, 92, 0 },
+        { "line", &g_m_notify.line, 24, 0 },
+        { "pad", &g_m_notify.pad, 28, 0 },
+        { "icon", &g_m_notify.icon, 46, 0 },
+        { "gap", &g_m_notify.gap, 18, 0 },
+        { "min_w", &g_m_notify.min_w, 480, 0 },
+        { "shadow", &g_m_notify.shadow, 28, 0 },
+    };
+    sl_metrics_bind(skin, "notify", b, sizeof(b) / sizeof(b[0]));
+}
+
+#define SL_NOTIFY_TOP g_m_notify.top
+#define SL_NOTIFY_RIGHT g_m_notify.right
 // The card (tavola Finestre): 92 high, radius 46, 28 of padding, an icon in a
 // 46 px circle, 18 between them.
-#define SL_NOTIFY_H 92u
-#define SL_NOTIFY_LINE 24u   // a second line of text makes the card this much taller
-#define SL_NOTIFY_PAD 28u
-#define SL_NOTIFY_ICON 46u
-#define SL_NOTIFY_GAP 18u
-#define SL_NOTIFY_MIN_W 480u
-#define SL_NOTIFY_SHADOW 28u   // the card's shadow (k_night_card): 22 px + 6 down and right
+#define SL_NOTIFY_H g_m_notify.h
+#define SL_NOTIFY_LINE g_m_notify.line   // a second line of text makes the card this much taller
+#define SL_NOTIFY_PAD g_m_notify.pad
+#define SL_NOTIFY_ICON g_m_notify.icon
+#define SL_NOTIFY_GAP g_m_notify.gap
+#define SL_NOTIFY_MIN_W g_m_notify.min_w
+#define SL_NOTIFY_SHADOW g_m_notify.shadow   // the card's shadow (k_night_card): 22 px + 6 down and right
 // The centre: a night panel under the bar, the newest first.
 #define SL_CENTER_W 480u
 #define SL_CENTER_HEAD 70u
@@ -501,10 +530,18 @@ static void sl_note_surface(sl_target_t *t, const sl_surf_style_t *st, int32_t x
     sl_blit_sprite(t, &e, s->px, x - (int32_t)s->pad_l, y - (int32_t)s->pad_t, s->w, s->h);
 }
 
+// A surface by its name in the skin (phase 14), the code's look else.
+static void sl_note_named(sl_target_t *t, const char *name, const sl_surf_style_t *st, int32_t x, int32_t y, uint32_t w,
+                          uint32_t h, uint32_t r) {
+    sl_surf_style_t s = *st;
+    sl_skin_style(name, &s);
+    sl_note_surface(t, &s, x, y, w, h, r);
+}
+
 // The icon in its circle: a globe for the network, a bell for the rest.
 static void sl_note_icon(sl_ctx_t *ctx, sl_target_t *t, int32_t x, int32_t y, uint32_t size, const char *source) {
     static const sl_surf_style_t circle = { 0x1C, 0x24, 0x40, 0, { { 0 } } };
-    sl_note_surface(t, &circle, x, y, size, size, size / 2u);
+    sl_note_named(t, "notify-icon", &circle, x, y, size, size, size / 2u);
     const slsk_entry_t *m = sl_note_same(source, "netd") ? g_note.globe : g_note.bell;
     const sl_ui_color_t *n = sl_ui_runtime_color(SL_UI_COLOR_NEON);
     sl_blit_mask(t, sl_skin_data(&ctx->skin, m), m->width, m->height, m->width, x + (int32_t)(size - m->width) / 2,
@@ -531,7 +568,7 @@ static const sl_surf_style_t k_night_card = { 0x11, 0x16, 0x26, 1, { { 6, 6, 16,
 
 static void sl_note_draw_card(sl_ctx_t *ctx, sl_target_t *t, int32_t off) {
     int32_t x = (int32_t)g_note.card_x + off, y = (int32_t)SL_NOTIFY_TOP;
-    sl_note_surface(t, &k_night_card, x, y, g_note.card_w, g_note.card_h, SL_NOTIFY_H / 2u);
+    sl_note_named(t, "notify-card", &k_night_card, x, y, g_note.card_w, g_note.card_h, SL_NOTIFY_H / 2u);
     int32_t ix = x + (int32_t)SL_NOTIFY_PAD, iy = y + (int32_t)(g_note.card_h - SL_NOTIFY_ICON) / 2;
     sl_note_icon(ctx, t, ix, iy, SL_NOTIFY_ICON, g_note.shown.source);
     sl_note_lines(t, g_note.shown.source, g_note.line1, g_note.line2, ix + (int32_t)(SL_NOTIFY_ICON + SL_NOTIFY_GAP),
@@ -541,7 +578,7 @@ static void sl_note_draw_card(sl_ctx_t *ctx, sl_target_t *t, int32_t off) {
 static void sl_note_draw_center(sl_ctx_t *ctx, sl_target_t *t) {
     int32_t x = (int32_t)sl_center_x(ctx), y = (int32_t)SL_NOTIFY_TOP;
     uint32_t h = sl_center_h();
-    sl_note_surface(t, &k_night_card, x, y, SL_CENTER_W, h, 40u);
+    sl_note_named(t, "notify-card", &k_night_card, x, y, SL_CENTER_W, h, 40u);
     const sl_ui_color_t *n = sl_ui_runtime_color(SL_UI_COLOR_NEON);
     int32_t right = x + (int32_t)SL_CENTER_W - 30;
     sl_text_draw(t, g_note.title_f, x + 30, y + 44, sl_tr("notify.title"), 0xE8, 0xF4, 0xFF);
