@@ -17,27 +17,50 @@ typedef int (*sl_app_on_close_request_fn)(void *userdata);
 // shown again (SLUI SDK 1.0.29, "EVENT ACTIVE").
 typedef void (*sl_app_on_active_fn)(void *userdata, int active, int minimized);
 
-// Soft UI frame (design/starlight-soft-ui, tavola Finestre): a raised body
-// with radius 32, a 40 px title bar 18 px from the top, the app's body
-// below it with 22 px of pearl around.
-#define SL_WIN_RADIUS 32u
-#define SL_WIN_PAD_X 22u
-#define SL_WIN_PAD_TOP 18u
-#define SL_WIN_BAR_H 40u
-#define SL_WIN_BODY_TOP (SL_WIN_PAD_TOP + SL_WIN_BAR_H + 18u)
-#define SL_WIN_PAD_BOTTOM 22u
-// Inside this inset the window is opaque pearl whatever the corners do: it is
-// what the window cache keeps. Shadow and corners are drawn around it.
-#define SL_WIN_OPAQUE_INSET 10u
-// Title bar buttons: 28 px circles, 10 px apart, from the left padding.
-#define SL_WIN_BTN 28u
-#define SL_WIN_BTN_GAP 10u
+enum { SL_WIN_BTN_CLOSE = 0, SL_WIN_BTN_MIN = 1, SL_WIN_BTN_MAX = 2, SL_WIN_BTN_NONE = -1 };
+
+// The frame's measures, from the skin's "metrics window" (docs/
+// skin-colors-plan.md, phase 9); the system's skin gives the Soft UI frame
+// (design/starlight-soft-ui, tavola Finestre): a raised body with radius 32,
+// a 40 px title bar 18 px from the top, the app's body 18 px below it with
+// 22 px of pearl around, 28 px round buttons 10 px apart on the left, the
+// accent dot on the right, the title centred. Read when the skin changes
+// (sl_window_metrics_load), never per frame.
+enum { SL_WIN_INACTIVE_DOT = 0, SL_WIN_INACTIVE_BUTTONS = 1, SL_WIN_INACTIVE_NONE = 2 };
+typedef struct {
+    uint32_t radius, bar, pad_x, pad_top, pad_bottom, body_gap, btn, btn_gap;
+    uint32_t bar_x;              // the title bar sprite's inset from the sides (with "titlebar" in the skin)
+    uint8_t buttons_right;       // the buttons on the right, the accent dot on the left
+    uint8_t title_left;          // the title beside the buttons, not centred
+    uint8_t inactive;            // a window not in front: SL_WIN_INACTIVE_*
+    uint8_t accent_dot;          // the accent dot of the window in front
+    uint8_t btn_round;           // round buttons (their hit is a circle), else boxes
+    uint8_t nbtn;                // how many buttons, in order[]
+    int8_t order[3];             // SL_WIN_BTN_*, from the side they are on inwards
+    // From the body's sprite: inside this inset the window is opaque (the
+    // compositor draws nothing under it), and the inside (pearl, title bar,
+    // app) is what the window's cache keeps. see_through: the body itself
+    // is not opaque (a skin with transparent windows): nothing is opaque,
+    // the body is drawn whole under the inside, which is drawn again where
+    // what is under it changes.
+    uint32_t inset;
+    uint8_t see_through;
+} sl_win_metrics_t;
+extern sl_win_metrics_t g_sl_win;
+
+#define SL_WIN_RADIUS (g_sl_win.radius)
+#define SL_WIN_PAD_X (g_sl_win.pad_x)
+#define SL_WIN_PAD_TOP (g_sl_win.pad_top)
+#define SL_WIN_BAR_H (g_sl_win.bar)
+#define SL_WIN_BODY_TOP (g_sl_win.pad_top + g_sl_win.bar + g_sl_win.body_gap)
+#define SL_WIN_PAD_BOTTOM (g_sl_win.pad_bottom)
+#define SL_WIN_OPAQUE_INSET (g_sl_win.inset)
+#define SL_WIN_BTN (g_sl_win.btn)
+#define SL_WIN_BTN_GAP (g_sl_win.btn_gap)
 // What the frame adds around the body: a window asked for W x H by an app
 // gets this much more so that its body keeps W-4 x H-23 as before.
 #define SL_WIN_FRAME_EXTRA_W (2u * SL_WIN_PAD_X - 4u)
 #define SL_WIN_FRAME_EXTRA_H (SL_WIN_BODY_TOP + SL_WIN_PAD_BOTTOM - 23u)
-
-enum { SL_WIN_BTN_CLOSE = 0, SL_WIN_BTN_MIN = 1, SL_WIN_BTN_MAX = 2, SL_WIN_BTN_NONE = -1 };
 
 typedef struct {
     int32_t x, y;
@@ -146,6 +169,14 @@ void sl_window_dirty_inside(const sl_ctx_t *ctx, const sl_window_t *win);
 void sl_window_draw_veil(sl_ctx_t *ctx, const sl_window_t *win, uint8_t alpha);
 // Which title bar button is at (x, y), or SL_WIN_BTN_NONE.
 int sl_window_button_at(const sl_window_t *win, uint32_t x, uint32_t y);
+// The skin's frame measures again (g_sl_win): at the start and when the skin
+// changes (sl_windows_theme_changed).
+void sl_window_metrics_load(sl_ctx_t *ctx);
+// A skin's see-through window (g_sl_win.see_through), shown and framed.
+uint8_t sl_window_see_through(const sl_window_t *win);
+// After the damage is whole: 1 if something changed under a see-through
+// window that is not due yet (it is due now, whole).
+int sl_window_see_through_hit(sl_window_t *win);
 void sl_window_button_rect(const sl_window_t *win, int button, uint32_t *x, uint32_t *y);
 void sl_window_set_fps_profile(sl_window_t *win, uint16_t focused_fps, uint16_t unfocused_fps);
 void sl_window_mark_activity(sl_window_t *win, uint64_t now_ns);

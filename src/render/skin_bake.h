@@ -36,6 +36,7 @@ typedef struct {
     char name[SKB_NAME];
     int gradient;
     skb_rgb_t fill, grad_to;
+    float fill_alpha;           // fill=$NAME of a colour with alpha (a see-through body, phase 9); else 1
     float grad_deg, grad_stop;
     skb_shadow_t outer[SKB_MAX_SHADOWS];
     int outer_count;

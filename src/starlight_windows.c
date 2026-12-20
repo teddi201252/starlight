@@ -3653,12 +3653,33 @@ void sl_windows_tick_animations(sl_ctx_t *ctx) {
 }
 
 void sl_windows_theme_changed(sl_ctx_t *ctx) {
-    (void)ctx;
+    // The skin's frame may have other measures (docs/skin-colors-plan.md,
+    // phase 9): the open windows keep the size of what is in them, their
+    // frame grows or shrinks around it.
+    static uint32_t last_w, last_h;
+    static uint8_t known;
+    sl_window_metrics_load(ctx);
+    int32_t dw = (int32_t)SL_WIN_FRAME_EXTRA_W - (int32_t)last_w, dh = (int32_t)SL_WIN_FRAME_EXTRA_H - (int32_t)last_h;
+    if (!known) dw = dh = 0;
+    known = 1u;
+    last_w = SL_WIN_FRAME_EXTRA_W;
+    last_h = SL_WIN_FRAME_EXTRA_H;
     for (size_t i = 0u; g_windows && i < g_window_count; i++) {
-        g_windows[i].force_redraw = 1u;
-        g_windows[i].cache_valid = 0u;
-        g_windows[i].next_render_ns = 0ull;
+        sl_window_t *win = &g_windows[i];
+        if ((dw || dh) && !win->fullscreen && !win->maximized) {
+            win->width = (uint32_t)((int32_t)win->width + dw);
+            win->height = (uint32_t)((int32_t)win->height + dh);
+            if (win->min_w) win->min_w = (uint32_t)((int32_t)win->min_w + dw);
+            if (win->min_h) win->min_h = (uint32_t)((int32_t)win->min_h + dh);
+            if (win->max_w) win->max_w = (uint32_t)((int32_t)win->max_w + dw);
+            if (win->max_h) win->max_h = (uint32_t)((int32_t)win->max_h + dh);
+        }
+        win->top_bar_height = SL_WIN_PAD_TOP + SL_WIN_BAR_H;
+        win->force_redraw = 1u;
+        win->cache_valid = 0u;
+        win->next_render_ns = 0ull;
     }
+    if (dw || dh) printf("starlight: the skin's frame: windows %+d x %+d\n", (int)dw, (int)dh);
 }
 
 // The screen changed size (the interface scale): maximized windows fill it
@@ -3763,7 +3784,8 @@ int sl_windows_top_opaque_rect(const sl_ctx_t *ctx, uint32_t *x, uint32_t *y, ui
             return 1;
         }
         // A fading window blends with what is under it: that must be there.
-        if (win->anim_opacity < 255u || sl_window_is_closing(win)) return 0;
+        // A see-through one (a skin's) shows it.
+        if (win->anim_opacity < 255u || sl_window_is_closing(win) || sl_window_see_through(win)) return 0;
         if (win->width <= 2u * SL_WIN_OPAQUE_INSET || win->height <= 2u * SL_WIN_OPAQUE_INSET) return 0;
         uint64_t x1 = (uint64_t)win->x + win->width - SL_WIN_OPAQUE_INSET;
         uint64_t y1 = (uint64_t)win->y + win->height - SL_WIN_OPAQUE_INSET;
@@ -3788,7 +3810,10 @@ int sl_windows_prepare_render(sl_ctx_t *ctx) {
         sl_window_t *win = &g_windows[i];
         if (win->minimized) continue;
         int due = sl_window_prepare_render(win, now);
-        if (due == 2) {   // in part: only there
+        if (due && sl_window_see_through(win)) {
+            // see-through: composed again whole, over what is under it
+            sl_window_dirty_all(ctx, win);
+        } else if (due == 2) {   // in part: only there
             sl_dirty_add(ctx, win->part_x, win->part_y, win->part_w, win->part_h);
         } else if (due) {
             // Its inside is written whole: all that lies over it is composed again there.
@@ -3796,6 +3821,19 @@ int sl_windows_prepare_render(sl_ctx_t *ctx) {
         } else if (win->content_pending || win->pixels_pending) {
             waiting = 1;   // held back by its frame rate: a frame soon
         }
+    }
+    // A see-through window (a skin's, docs/skin-colors-plan.md, phase 9) with
+    // something changed under it is composed again whole; that may reach
+    // another one: until none is reached (at most once each).
+    for (size_t round = 0u; round < g_window_count; round++) {
+        int more = 0;
+        for (size_t i = 0; i < g_window_count; i++) {
+            if (sl_window_see_through_hit(&g_windows[i])) {
+                sl_window_dirty_all(ctx, &g_windows[i]);
+                more = 1;
+            }
+        }
+        if (!more) break;
     }
     return waiting;
 }

@@ -288,7 +288,7 @@ void skb_draw_surface(skb_canvas_t *c, const skb_style_t *st, float x, float y, 
 
     // Background.
     if (!st->gradient) {
-        skb_canvas_paint(c, shape, st->fill, 1.0f);
+        skb_canvas_paint(c, shape, st->fill, st->fill_alpha);
     } else {
         float rad = st->grad_deg * SKB_PI / 180.0f;
         float dx = sinf(rad), dy = -cosf(rad);
@@ -1035,10 +1035,11 @@ int skb_recipe_line(skb_t *s, char **tok, int n) {
         if (!st) st = &s->styles[s->style_count++];
         memset(st, 0, sizeof(*st));
         snprintf(st->name, sizeof(st->name), "%s", tok[1]);
+        st->fill_alpha = 1.0f;
         for (int i = 2; i < n; i++) {
             const char *t = tok[i];
             if (!strncmp(t, "fill=", 5)) {
-                if (skb_color(s, t + 5, &st->fill, NULL) != 0) return -1;
+                if (skb_color(s, t + 5, &st->fill, &st->fill_alpha) != 0) return -1;
             } else if (!strncmp(t, "grad=", 5)) {
                 char a[24], b[24];
                 float deg = 0, stop = 0;
