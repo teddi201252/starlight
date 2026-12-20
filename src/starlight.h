@@ -20,7 +20,6 @@ typedef struct {
     uint8_t hw_cursor;
     uint8_t cursor_saved_valid;
     uint8_t clip_enabled;
-    uint8_t cursor_theme;     // 1: the Soft UI set of the skin, 0: the single image cursor_path
     uint8_t hub_at_start;       // settings.cfg hub_at_start=1: Artemis once Starlight is up
     uint8_t cursor_hidden;    // the controller's cross in use: no pointer (gamepad.h)
     uint8_t pad_log_pos;      // the controller's stick just stopped: its position to the log
@@ -41,7 +40,10 @@ typedef struct {
     uint32_t clip_h;
     uint8_t clip_limit;       // sl_clip_limit: clips stay inside limit_*
     uint32_t limit_x, limit_y, limit_w, limit_h;
-    char cursor_path[160];
+    // Settings' cursors (cursors= in settings.cfg, phase 13): "" the skin's,
+    // "peos" PeOS's own, else an installed theme's set (Settings keeps its
+    // copy in /starlight/config/cursors).
+    char cursor_set[64];
     char background_path[160];
     // Settings' Font (font= in settings.cfg, phase 12): a font file of PeOS's
     // ("Inter.ttf", in /starlight/fonts or the skin's) for every ui face;

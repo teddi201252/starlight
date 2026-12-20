@@ -887,6 +887,99 @@ static int bake_cursor(skb_t *s, const char *name, NSVGimage *svg, int size, flo
     return 0;
 }
 
+// A cursor from a PNG (phase 13): the picture at its own size, STYLE's outer
+// shadows cast by its alpha under it, the hot spot in its pixels.
+static int bake_png_cursor(skb_t *s, const char *name, const char *file, int size, float hx, float hy,
+                           const skb_style_t *st) {
+    size_t len = 0;
+    uint8_t *png = s->read(s->read_user, file, &len), *rgba = NULL;
+    if (!png) {
+        fail(s, "cannot read", file);
+        return -1;
+    }
+    uint32_t pw = 0, ph = 0;
+    int r = peos_png_decode(png, len, 64u * 64u, &rgba, &pw, &ph);
+    free(png);
+    if (r != PEOS_PNG_OK) {
+        fail(s, r == PEOS_PNG_ERR_TOO_BIG ? "a cursor larger than 64x64" : "bad png", file);
+        return -1;
+    }
+    if ((int)(pw > ph ? pw : ph) != size) {   // drawn at its own size: say it
+        free(rgba);
+        fail(s, "a cursor's size is not its picture's", name);
+        return -1;
+    }
+    int pad[4];
+    skb_style_pads(st, pad);
+    int w = pad[0] + (int)pw + pad[2], h = pad[1] + (int)ph + pad[3];
+    size_t n = (size_t)w * h;
+    float *shape = calloc(n, sizeof(float)), *m = calloc(n, sizeof(float));
+    skb_canvas_t c = skb_canvas_new(w, h);
+    if (!shape || !m || !c.px) {
+        free(shape);
+        free(m);
+        free(c.px);
+        free(rgba);
+        fail(s, "out of memory", name);
+        return -1;
+    }
+    for (uint32_t y = 0; y < ph; y++) {
+        for (uint32_t x = 0; x < pw; x++)
+            shape[(size_t)(y + (uint32_t)pad[1]) * w + x + (uint32_t)pad[0]] = rgba[((size_t)y * pw + x) * 4u + 3u] / 255.0f;
+    }
+    for (int i = st->outer_count - 1; i >= 0; i--) {
+        const skb_shadow_t *sd = &st->outer[i];
+        if (sd->alpha <= 0.0f) continue;
+        int dx = roundi(sd->dx), dy = roundi(sd->dy);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int sx = x - dx, sy = y - dy;
+                m[(size_t)y * w + x] = (sx >= 0 && sy >= 0 && sx < w && sy < h) ? shape[(size_t)sy * w + sx] : 0.0f;
+            }
+        }
+        skb_blur(m, w, h, sd->blur * 0.5f);
+        skb_canvas_paint(&c, m, sd->color, sd->alpha);
+    }
+    for (uint32_t y = 0; y < ph; y++) {   // the picture over its shadow
+        for (uint32_t x = 0; x < pw; x++) {
+            const uint8_t *p = rgba + ((size_t)y * pw + x) * 4u;
+            float a = p[3] / 255.0f;
+            float *d = c.px + ((size_t)(y + (uint32_t)pad[1]) * w + x + (uint32_t)pad[0]) * 4u;
+            for (int k = 0; k < 3; k++) d[k] = p[k] / 255.0f * a + d[k] * (1.0f - a);
+            d[3] = a + d[3] * (1.0f - a);
+        }
+    }
+    free(m);
+    free(shape);
+    free(rgba);
+    skb_entry_t *en = skb_add_entry(s, name, SLSK_KIND_PREMUL);
+    if (!en) {
+        free(c.px);
+        return -1;
+    }
+    en->e.width = (uint16_t)w;
+    en->e.height = (uint16_t)h;
+    en->data = skb_canvas_bgra(&c);
+    en->e.size = (uint32_t)n * 4u;
+    free(c.px);
+    if (!en->data) {
+        fail(s, "out of memory", name);
+        return -1;
+    }
+    if (w > 64 || h > 64) {
+        fail(s, "a cursor larger than 64x64", name);
+        return -1;
+    }
+    // the hot spot in pad_l, pad_t (as the SVG ones)
+    en->e.pad_l = (uint16_t)(pad[0] + (int)lroundf(hx));
+    en->e.pad_t = (uint16_t)(pad[1] + (int)lroundf(hy));
+    if (en->e.pad_l >= en->e.width || en->e.pad_t >= en->e.height) {
+        fail(s, "a cursor's hot spot outside it", name);
+        return -1;
+    }
+    return 0;
+}
+
 // The lines that need files: icon, fileicon, tile, filetile, appicon,
 // shapemask, cursor, mask, font. 1 done, 0 not one of these, -1 wrong.
 static int image_line(skb_t *s, char **tok, int n);
@@ -992,6 +1085,9 @@ static int svg_font_line(skb_t *s, char **tok, int n) {
             fail(s, "bad cursor", tok[1]);
             return -1;
         }
+        size_t fl = strlen(tok[2]);
+        if (fl > 4u && !strcmp(tok[2] + fl - 4u, ".png"))   // a picture (phase 13)
+            return bake_png_cursor(s, name, tok[2], size, (float)atof(tok[4]), (float)atof(tok[5]), st) == 0 ? 1 : -1;
         NSVGimage *svg = svg_load(s, tok[2]);
         if (!svg) return -1;
         rc = bake_cursor(s, name, svg, size, (float)atof(tok[4]), (float)atof(tok[5]), st);

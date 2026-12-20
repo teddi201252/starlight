@@ -45,6 +45,10 @@
 #define RECIPE SL_RESOURCE_ROOT "/skin/skin.cfg"
 #define THEME_DIR SL_RESOURCE_ROOT "/config/skin"
 #define THEME_RECIPE THEME_DIR "/skin.cfg"
+// An installed theme's cursors Settings chose (phase 13): its lines, the
+// files as "cursors:NAME", the styles as "cursors-NAME".
+#define CURSORS_DIR SL_RESOURCE_ROOT "/config/cursors"
+#define CURSORS_RECIPE CURSORS_DIR "/cursors.cfg"
 #define CACHE_DIR SL_RESOURCE_ROOT "/cache"
 #define CACHE_LIST CACHE_DIR "/skins.cfg"
 #define SKINS_MAX 5u
@@ -108,6 +112,7 @@ static void overlay_retire(void) {
 static void skin_changed(sl_ctx_t *ctx) {
     sl_ui_runtime_touch();
     sl_windows_theme_changed(ctx);
+    sl_cursor_skin_changed(ctx);
     sl_desk_build(ctx);
     sl_dirty_mark_full();
 }
@@ -129,6 +134,26 @@ static uint64_t fnv(uint64_t h, const void *data, size_t n) {
 }
 
 static int path_len(const char *p) { return (int)strlen(p); }
+
+// A recipe without its "cursor" lines, in place: its new length.
+static size_t drop_cursor_lines(char *text, size_t n) {
+    size_t out = 0;
+    for (size_t at = 0; at < n;) {
+        size_t end = at;
+        while (end < n && text[end] != '\n') end++;
+        size_t ws = at;
+        while (ws < end && (text[ws] == ' ' || text[ws] == '\t')) ws++;
+        int cursor = end - ws >= 7u && !strncmp(text + ws, "cursor", 6) && (text[ws + 6] == ' ' || text[ws + 6] == '\t');
+        if (!cursor) {
+            memmove(text + out, text + at, end - at);
+            out += end - at;
+            if (end < n) text[out++] = '\n';
+        }
+        at = end + 1u;
+    }
+    text[out] = '\0';
+    return out;
+}
 
 // The recipe's own value of a "color" line, or -1 if it has none.
 static int recipe_color(const char *recipe, const char *name, uint8_t rgb[3]) {
@@ -202,6 +227,10 @@ static uint8_t *theme_read(void *user, const char *rel, size_t *len) {
     if (!strncmp(rel, "system:", 7)) {   // a font PeOS has (phase 12): /starlight/fonts, the skin's
         if (sl_glyphs_system_path(rel + 7, path, sizeof(path)) != 0) return NULL;
         max = SYSTEM_FONT_MAX;
+    } else if (!strncmp(rel, "cursors:", 8)) {   // a set of cursors Settings chose (phase 13)
+        const char *n = rel + 8;
+        if (!n[0] || n[0] == '.' || strchr(n, '/') || strchr(n, '\\') || strlen(n) > 63u) return NULL;
+        snprintf(path, sizeof(path), CURSORS_DIR "/%s", n);
     } else {
         if (!rel[0] || rel[0] == '.' || strchr(rel, '/') || strchr(rel, '\\') || strlen(rel) > 63u) return NULL;
         snprintf(path, sizeof(path), THEME_DIR "/%s", rel);
@@ -221,16 +250,16 @@ static uint8_t *theme_read(void *user, const char *rel, size_t *len) {
 
 // The theme skin's files in the print: their names, sizes and times (a file
 // changed by Settings has another time), without reading them.
-static uint64_t theme_files_print(uint64_t h) {
+static uint64_t theme_files_print(uint64_t h, const char *dir) {
     static char names[8192];
-    uint64_t r = peos_readdir(THEME_DIR, strlen(THEME_DIR), names, sizeof(names));
+    uint64_t r = peos_readdir(dir, strlen(dir), names, sizeof(names));
     if ((int64_t)r < 0) return h;
     for (char *l = names; *l;) {
         char *nl = strchr(l, '\n');
         if (nl) *nl = '\0';
         char path[128];
         peos_stat_t st;
-        snprintf(path, sizeof(path), THEME_DIR "/%s", l);
+        snprintf(path, sizeof(path), "%s/%s", dir, l);
         if (*l && peos_stat(path, strlen(path), &st, sizeof(st)) == 0) {
             h = fnv(h, l, strlen(l));
             h = fnv(h, &st.size, sizeof(st.size));
@@ -327,6 +356,22 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
     theme[has_theme ? tn : 0] = '\0';
     if (!has_theme) tn = 0u;
     int theme_file = has_theme;
+    // Settings' cursors (phase 13): PeOS's own (the theme's cursor lines
+    // out), or an installed theme's set (its lines in, the theme's out).
+    if (ctx->cursor_set[0]) {
+        tn = drop_cursor_lines(theme, tn);
+        if (strcmp(ctx->cursor_set, "peos") != 0) {
+            size_t cn = 0;
+            if (tn + 1u < sizeof(theme) &&
+                peos_read_file(CURSORS_RECIPE, (size_t)path_len(CURSORS_RECIPE), theme + tn + 1u,
+                               sizeof(theme) - tn - 2u, &cn) >= 0 && cn > 0u) {
+                theme[tn] = '\n';
+                tn += cn + 1u;
+                theme[tn] = '\0';
+                has_theme = 1;
+            }
+        }
+    }
     // Settings' Font (phase 12): its face for every ui role, over the skin's
     // and the theme's; the sizes of those roles are baked again from it.
     if (ctx->ui_face[0]) {
@@ -362,7 +407,8 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
     for (int i = 0; i < NCOLS; i++) print = fnv(print, &cols[i], sizeof(cols[i]));
     print = fnv(print, recipe, rn);
     if (has_theme) print = fnv(print, theme, tn);
-    if (theme_file) print = theme_files_print(print);
+    if (theme_file) print = theme_files_print(print, THEME_DIR);
+    if (ctx->cursor_set[0] && strcmp(ctx->cursor_set, "peos") != 0) print = theme_files_print(print, CURSORS_DIR);
     g_want = print;
     if (g_overlay_on && print == g_overlay_print) return;   // this one already
     // being baked: the thread writes the cache before it is done, and puts

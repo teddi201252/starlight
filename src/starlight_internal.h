@@ -53,6 +53,8 @@ void sl_cursor_init(sl_ctx_t *ctx);
 // Show this cursor (nothing to do if it shows already): a new image for the
 // hardware cursor, or the one the software cursor draws.
 void sl_cursor_set(sl_ctx_t *ctx, sl_cursor_kind_t kind);
+// The skin changed (a theme, a set of cursors): the cursor shown again from it.
+void sl_cursor_skin_changed(sl_ctx_t *ctx);
 // Once a frame: pick the cursor for what is under the mouse.
 void sl_cursor_update(sl_ctx_t *ctx);
 void sl_render_cursor(sl_ctx_t *ctx);

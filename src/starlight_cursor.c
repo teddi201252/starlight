@@ -155,45 +155,6 @@ static int sl_hw_cursor_set_default(sl_ctx_t *ctx) {
     return ok;
 }
 
-static int sl_hw_cursor_load_resource(sl_ctx_t *ctx, const char *path) {
-    if (!ctx || !path || !path[0]) return 0;
-
-    sl_image_t img;
-    if (!sl_decode_image_file(path, &img)) return 0;
-
-    uint8_t *scaled_rgba = (uint8_t *)malloc(SL_HW_CURSOR_MAX_SIDE * SL_HW_CURSOR_MAX_SIDE * 4u);
-    if (!scaled_rgba) {
-        sl_image_free(&img);
-        return 0;
-    }
-    uint32_t out_w = 0;
-    uint32_t out_h = 0;
-    int ok = 0;
-    if (img.data &&
-        img.channels == 4u &&
-        img.width > 0u && img.height > 0u &&
-        img.stride >= (img.width * 4u)) {
-        uint32_t effective_scale = sl_cursor_effective_scale_pct(img.width, img.height,
-                                                                 ctx->hw_cursor_scale_pct);
-        if (effective_scale == 0u) {
-            free(scaled_rgba);
-            sl_image_free(&img);
-            return 0;
-        }
-        if (sl_cursor_scale_rgba_nn(img.data,
-                                    img.width, img.height, img.stride,
-                                    effective_scale,
-                                    scaled_rgba,
-                                    &out_w, &out_h)) {
-            ok = sl_hw_cursor_apply(ctx, scaled_rgba, out_w, out_h, 0u, 0u);
-        }
-    }
-
-    free(scaled_rgba);
-    sl_image_free(&img);
-    return ok;
-}
-
 // ------------------------------------------------------------- the set
 
 static const char *const k_cursor_names[SL_CUR_COUNT] = {
@@ -298,23 +259,24 @@ void sl_cursor_init(sl_ctx_t *ctx) {
     // With an interface scale the cursor is drawn in the logical frame, so it
     // grows with everything else (a hardware one would stay small).
     bool scaled = ctx->upscaled != 0u;
-    if (ctx->cursor_theme && ctx->skin_loaded && sl_skin_find(&ctx->skin, k_cursor_names[SL_CUR_ARROW])) {
+    // The skin's set (a theme's skin may bring its own, or Settings' choice
+    // of an installed one: docs/skin-colors-plan.md, phase 13).
+    if (ctx->skin_loaded && sl_skin_find(&ctx->skin, k_cursor_names[SL_CUR_ARROW])) {
         g_cur.ready = 1u;
         ctx->hw_cursor = scaled ? 0u : 1u;   // try it first
         sl_cursor_set(ctx, SL_CUR_ARROW);
         if (!scaled && (g_cur.kind < 0 || !sl_cursor_apply_hw(ctx))) ctx->hw_cursor = 0u;
         return;
     }
-    // One image of the user's (cursor= in settings.cfg).
-    if (scaled) {
-        ctx->hw_cursor = 0u;
-    } else if (!sl_hw_cursor_load_resource(ctx, ctx->cursor_path)) {
-        (void)sl_hw_cursor_set_default(ctx);
-    }
-    if (!ctx->hw_cursor && ctx->skin_loaded && sl_skin_find(&ctx->skin, k_cursor_names[SL_CUR_ARROW])) {
-        g_cur.ready = 1u;   // no hardware cursor: draw the arrow at least
-        sl_cursor_set(ctx, SL_CUR_ARROW);
-    }
+    // No skin: the arrow made here.
+    if (!scaled) (void)sl_hw_cursor_set_default(ctx);
+}
+
+void sl_cursor_skin_changed(sl_ctx_t *ctx) {
+    if (!ctx || !g_cur.ready || g_cur.kind < 0) return;
+    int kind = g_cur.kind;
+    g_cur.kind = -1;   // the same kind again: its picture from the skin of now
+    sl_cursor_set(ctx, (sl_cursor_kind_t)kind);
 }
 
 void sl_hw_cursor_sync_pos(sl_ctx_t *ctx) {

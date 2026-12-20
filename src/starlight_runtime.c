@@ -645,8 +645,7 @@ static void sl_write_default_starlight_config(void) {
     if (!f) return;
     (void)fprintf(f, "# Starlight desktop config\n");
     (void)fprintf(f, "background=%s\n", SL_RESOURCE_BACKGROUND_ALT);
-    (void)fprintf(f, "cursor_theme=soft\n");
-    (void)fprintf(f, "cursor=%s\n", SL_RESOURCE_CURSOR);
+    (void)fprintf(f, "cursors=\n");   // the skin's (phase 13)
     (void)fprintf(f, "cursor_scale=100\n");
     (void)fprintf(f, "font=\n");   // the skin's own (phase 12)
     (void)fprintf(f, "animations_enabled=1\n");
@@ -739,12 +738,11 @@ static void sl_load_display_config(sl_ctx_t *ctx) {
 static void sl_load_starlight_config(sl_ctx_t *ctx) {
     if (!ctx) return;
     sl_copy_text(ctx->background_path, sizeof(ctx->background_path), SL_RESOURCE_BACKGROUND_ALT);
-    sl_copy_text(ctx->cursor_path, sizeof(ctx->cursor_path), SL_RESOURCE_CURSOR);
+    ctx->cursor_set[0] = '\0';
     ctx->ui_face[0] = '\0';
     sl_copy_text(ctx->keyboard_layout_path, sizeof(ctx->keyboard_layout_path), "us");
     ctx->hw_cursor_scale_pct = SL_HW_CURSOR_SCALE_DEFAULT;
     ctx->ui_scale_pct = 100u;
-    ctx->cursor_theme = 1u;   // the Soft UI set, unless cursor_theme=image
     ctx->animations_enabled = SL_ANIMATIONS_ENABLED_DEFAULT;
     ctx->animation_speed_pct = SL_ANIMATION_SPEED_DEFAULT;
     ctx->double_click_ms = SL_DOUBLE_CLICK_MS_DEFAULT;
@@ -792,10 +790,8 @@ static void sl_load_starlight_config(sl_ctx_t *ctx) {
                 char *val = sl_trim(eq + 1);
                 if (strcmp(key, "background") == 0 && val[0]) {
                     sl_copy_text(ctx->background_path, sizeof(ctx->background_path), val);
-                } else if (strcmp(key, "cursor") == 0 && val[0]) {
-                    sl_copy_text(ctx->cursor_path, sizeof(ctx->cursor_path), val);
-                } else if (strcmp(key, "cursor_theme") == 0) {
-                    ctx->cursor_theme = strcmp(val, "image") == 0 ? 0u : 1u;
+                } else if (strcmp(key, "cursors") == 0) {   // cursor= and cursor_theme= of before: ignored
+                    sl_copy_text(ctx->cursor_set, sizeof(ctx->cursor_set), val);
                 } else if (strcmp(key, "font") == 0) {
                     // a .ttf or .otf by name (a path: its last part); anything
                     // else (the .font manifests before phase 12): the skin's
