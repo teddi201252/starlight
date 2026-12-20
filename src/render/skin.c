@@ -42,7 +42,30 @@ static int name_ok(const char *name) {
     return 0;
 }
 
-static int entry_check(const slsk_entry_t *e, const uint8_t *buf, size_t len, uint64_t table_end) {
+// A metrics entry: whole records, keys and words ended and of their letters.
+static int metric_text_ok(const char *t, uint32_t cap, int word) {
+    for (uint32_t i = 0; i < cap; i++) {
+        char c = t[i];
+        if (c == '\0') return word || i > 0;
+        int ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' ||
+                 (word && (c == ',' || c == '.' || c == '-'));
+        if (!ok) return 0;
+    }
+    return 0;
+}
+
+static int metrics_ok(const slsk_entry_t *e, const uint8_t *data) {
+    if (e->width || e->height || e->size == 0 || e->size % sizeof(slsk_metric_t)) return 0;
+    if (strncmp(e->name, SLSK_METRICS_PREFIX, sizeof(SLSK_METRICS_PREFIX) - 1u) != 0) return 0;
+    const slsk_metric_t *m = (const slsk_metric_t *)(const void *)data;
+    for (uint32_t i = 0; i < e->size / sizeof(slsk_metric_t); i++) {
+        if (!metric_text_ok(m[i].key, SLSK_METRIC_KEY_MAX, 0) || !metric_text_ok(m[i].word, SLSK_METRIC_WORD_MAX, 1))
+            return 0;
+    }
+    return 1;
+}
+
+static int entry_check(const slsk_entry_t *e, const uint8_t *buf, size_t len, uint64_t table_end, uint32_t version) {
     if (!name_ok(e->name)) return SL_SKIN_ERR_NAME;
     if (e->offset < table_end || (e->offset & 15u)) return SL_SKIN_ERR_OFFSET;
     if (!span_ok(e->offset, e->size, len)) return SL_SKIN_ERR_DATA;
@@ -64,6 +87,9 @@ static int entry_check(const slsk_entry_t *e, const uint8_t *buf, size_t len, ui
     }
     case SLSK_KIND_FONT:
         return font_ok(buf + e->offset, e->size) ? SL_SKIN_OK : SL_SKIN_ERR_FONT;
+    case SLSK_KIND_METRICS:
+        if (version < 2u) return SL_SKIN_ERR_KIND;
+        return metrics_ok(e, buf + e->offset) ? SL_SKIN_OK : SL_SKIN_ERR_METRICS;
     default:
         return SL_SKIN_ERR_KIND;
     }
@@ -75,7 +101,7 @@ int sl_skin_check(const uint8_t *buf, size_t len, uint32_t *bad_entry) {
     if ((uintptr_t)buf & 15u) return SL_SKIN_ERR_ALIGN;
     const slsk_header_t *h = (const slsk_header_t *)(const void *)buf;
     if (h->magic != SLSK_MAGIC) return SL_SKIN_ERR_MAGIC;
-    if (h->version != SLSK_VERSION) return SL_SKIN_ERR_VERSION;
+    if (h->version < SLSK_VERSION_MIN || h->version > SLSK_VERSION) return SL_SKIN_ERR_VERSION;
     if (h->file_size != len) return SL_SKIN_ERR_SIZE;
     uint64_t table_end = sizeof(slsk_header_t) + (uint64_t)h->entry_count * sizeof(slsk_entry_t);
     if (h->entry_count == 0) return SL_SKIN_ERR_EMPTY;
@@ -83,7 +109,7 @@ int sl_skin_check(const uint8_t *buf, size_t len, uint32_t *bad_entry) {
 
     const slsk_entry_t *entries = (const slsk_entry_t *)(const void *)(buf + sizeof(slsk_header_t));
     for (uint32_t i = 0; i < h->entry_count; i++) {
-        int r = entry_check(&entries[i], buf, len, table_end);
+        int r = entry_check(&entries[i], buf, len, table_end, h->version);
         if (r != SL_SKIN_OK) {
             if (bad_entry) *bad_entry = i;
             return r;
@@ -124,6 +150,42 @@ const slsk_entry_t *sl_skin_find(const sl_skin_t *skin, const char *name) {
         if (strcmp(skin->entries[i].name, name) == 0) return &skin->entries[i];
     }
     return NULL;
+}
+
+// One key of a group in one skin, or NULL.
+static const slsk_metric_t *metric_in(const sl_skin_t *skin, const char *group, const char *key) {
+    char name[SLSK_NAME_MAX];
+    size_t pl = sizeof(SLSK_METRICS_PREFIX) - 1u, gl = strlen(group);
+    if (pl + gl >= SLSK_NAME_MAX) return NULL;
+    memcpy(name, SLSK_METRICS_PREFIX, pl);
+    memcpy(name + pl, group, gl + 1u);
+    for (uint32_t i = 0; i < skin->count; i++) {
+        const slsk_entry_t *e = &skin->entries[i];
+        if (e->kind != SLSK_KIND_METRICS || strcmp(e->name, name) != 0) continue;
+        const slsk_metric_t *m = (const slsk_metric_t *)(const void *)(skin->buf + e->offset);
+        for (uint32_t k = 0; k < e->size / sizeof(slsk_metric_t); k++) {
+            if (strcmp(m[k].key, key) == 0) return &m[k];
+        }
+        return NULL;
+    }
+    return NULL;
+}
+
+const slsk_metric_t *sl_skin_metric(const sl_skin_t *skin, const char *group, const char *key) {
+    if (!skin || !group || !key) return NULL;
+    const sl_skin_t *o = g_sl_skin_overlay;
+    const slsk_metric_t *m = (o && o != skin) ? metric_in(o, group, key) : NULL;
+    return m ? m : metric_in(skin, group, key);
+}
+
+int32_t sl_skin_metric_int(const sl_skin_t *skin, const char *group, const char *key, int32_t def) {
+    const slsk_metric_t *m = sl_skin_metric(skin, group, key);
+    return (m && m->word[0] == '\0') ? m->value : def;
+}
+
+const char *sl_skin_metric_word(const sl_skin_t *skin, const char *group, const char *key, const char *def) {
+    const slsk_metric_t *m = sl_skin_metric(skin, group, key);
+    return (m && m->word[0]) ? m->word : def;
 }
 
 int sl_skin_glyph_index(const slsk_font_t *font, uint32_t codepoint) {

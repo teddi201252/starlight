@@ -91,9 +91,9 @@ int skb_var_set(skb_t *s, const char *name, skb_rgb_t rgb, float alpha, int over
 // "RRGGBB", "$name" or "$name~K": 0, or -1 with s->error.
 int skb_color(skb_t *s, const char *text, skb_rgb_t *out, float *alpha);
 
-// One recipe line already split in tokens, if it is one of the lines that
-// are about colours: color, ground, style, surface, tilebase, shape (with
-// s->mask). 1 done, 0 not
+// One recipe line already split in tokens, if it is one of the shared
+// lines: color, ground, style, surface, tilebase, shape (with s->mask),
+// metrics. 1 done, 0 not
 // one of these (the caller's), -1 wrong (s->error).
 int skb_recipe_line(skb_t *s, char **tok, int n);
 const skb_style_t *skb_find_style(const skb_t *s, const char *name);
@@ -122,6 +122,15 @@ int skb_tile(skb_t *s, const char *name, const skb_style_t *st, int size, int ra
 // premultiplied.
 enum { SKB_OPEN_LEFT = 1, SKB_OPEN_RIGHT = 2, SKB_OPEN_TOP = 4, SKB_OPEN_BOTTOM = 8 };
 int skb_shape(skb_t *s, const char *name, const skb_style_t *st, const uint8_t *cov, int sw, int sh, int open);
+
+// A metric of GROUP (the recipe's "metrics GROUP key=value ..."): a number
+// or a word ([a-z0-9_,.-]), in the entry SLSK_METRICS_PREFIX GROUP; a key
+// given again takes the later value. 0, or -1 with s->error.
+#define SKB_MAX_METRICS 128
+int skb_metric(skb_t *s, const char *group, const char *key, const char *value);
+// The version the file is written as: 2 with metrics, else 1 (the same
+// bytes as before them).
+uint32_t skb_version(const skb_t *s);
 
 // The whole file (header, table, data) in one malloc'd buffer: its size, 0
 // when there is no memory.

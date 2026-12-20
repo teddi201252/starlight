@@ -744,7 +744,112 @@ int skb_recipe_line(skb_t *s, char **tok, int n) {
         snprintf(name, sizeof(name), "%s-blank", tok[1]);
         return skb_tile(s, name, st, atoi(tok[3]), atoi(tok[4]), n == 6, NULL, NULL) == 0 ? 1 : -1;
     }
+    if (!strcmp(tok[0], "metrics") && n >= 3) {
+        for (int i = 2; i < n; i++) {
+            const char *eq = strchr(tok[i], '=');
+            char key[SLSK_METRIC_KEY_MAX + 1];
+            size_t kl = eq ? (size_t)(eq - tok[i]) : 0u;
+            if (!eq || kl == 0 || kl >= SLSK_METRIC_KEY_MAX) {
+                fail(s, "bad metric", tok[i]);
+                return -1;
+            }
+            memcpy(key, tok[i], kl);
+            key[kl] = '\0';
+            if (skb_metric(s, tok[1], key, eq + 1) != 0) return -1;
+        }
+        return 1;
+    }
     return 0;
+}
+
+// ---------------------------------------------------------------- metrics
+
+static int metric_chars(const char *t, int word) {
+    for (; *t; t++) {
+        char c = *t;
+        int ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' ||
+                 (word && (c == ',' || c == '.' || c == '-'));
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+// A number: an optional minus, digits, within int32.
+static int metric_number(const char *t, int32_t *out) {
+    const char *p = t;
+    int neg = *p == '-';
+    if (neg) p++;
+    if (!*p) return 0;
+    int64_t v = 0;
+    for (; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+        v = v * 10 + (*p - '0');
+        if (v > 2147483647LL) return 0;
+    }
+    *out = (int32_t)(neg ? -v : v);
+    return 1;
+}
+
+int skb_metric(skb_t *s, const char *group, const char *key, const char *value) {
+    char name[SLSK_NAME_MAX];
+    size_t pl = strlen(SLSK_METRICS_PREFIX), gl = strlen(group);
+    if (gl == 0 || pl + gl >= SLSK_NAME_MAX || !metric_chars(group, 0)) {
+        fail(s, "bad metrics group", group);
+        return -1;
+    }
+    if (!key[0] || strlen(key) >= SLSK_METRIC_KEY_MAX || !metric_chars(key, 0)) {
+        fail(s, "bad metric key", key);
+        return -1;
+    }
+    slsk_metric_t m;
+    memset(&m, 0, sizeof(m));
+    memcpy(m.key, key, strlen(key));
+    if (!metric_number(value, &m.value)) {
+        // a word starts with a letter: digits that are no number are wrong
+        if (!(value[0] >= 'a' && value[0] <= 'z') || strlen(value) >= SLSK_METRIC_WORD_MAX || !metric_chars(value, 1)) {
+            fail(s, "bad metric value", value);
+            return -1;
+        }
+        memcpy(m.word, value, strlen(value));
+    }
+    memcpy(name, SLSK_METRICS_PREFIX, pl);
+    memcpy(name + pl, group, gl + 1u);
+    skb_entry_t *en = NULL;
+    for (int i = 0; i < s->entry_count; i++) {
+        if (s->entries[i].e.kind == SLSK_KIND_METRICS && !strcmp(s->entries[i].e.name, name)) en = &s->entries[i];
+    }
+    if (en) {   // a key again: the later wins
+        slsk_metric_t *have = (slsk_metric_t *)(void *)en->data;
+        for (uint32_t k = 0; k < en->e.size / sizeof(slsk_metric_t); k++) {
+            if (!strcmp(have[k].key, key)) {
+                have[k] = m;
+                return 0;
+            }
+        }
+    } else {
+        en = skb_add_entry(s, name, SLSK_KIND_METRICS);
+        if (!en) return -1;
+    }
+    if (en->e.size / sizeof(slsk_metric_t) >= SKB_MAX_METRICS) {
+        fail(s, "too many metrics", group);
+        return -1;
+    }
+    uint8_t *grown = realloc(en->data, en->e.size + sizeof(slsk_metric_t));
+    if (!grown) {
+        fail(s, "out of memory", group);
+        return -1;
+    }
+    memcpy(grown + en->e.size, &m, sizeof(m));
+    en->data = grown;
+    en->e.size += (uint32_t)sizeof(slsk_metric_t);
+    return 0;
+}
+
+uint32_t skb_version(const skb_t *s) {
+    for (int i = 0; i < s->entry_count; i++) {
+        if (s->entries[i].e.kind == SLSK_KIND_METRICS) return SLSK_VERSION;
+    }
+    return SLSK_VERSION_MIN;   // as before: the same bytes
 }
 
 // ---------------------------------------------------------------- the file
@@ -764,7 +869,7 @@ size_t skb_write(const skb_t *s, uint8_t **out) {
         free(at);
         return 0;
     }
-    slsk_header_t h = { SLSK_MAGIC, SLSK_VERSION, (uint32_t)s->entry_count, off };
+    slsk_header_t h = { SLSK_MAGIC, skb_version(s), (uint32_t)s->entry_count, off };
     memcpy(buf, &h, sizeof(h));
     for (int i = 0; i < s->entry_count; i++) {
         slsk_entry_t e = s->entries[i].e;

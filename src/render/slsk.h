@@ -9,7 +9,11 @@
 #include <stdint.h>
 
 #define SLSK_MAGIC   0x4B534C53u   // "SLSK"
-#define SLSK_VERSION 1u
+// Version 2 adds SLSK_KIND_METRICS (docs/skin-colors-plan.md, phase 7). A
+// skin without metrics is still written as version 1, byte for byte as
+// before; readers take both.
+#define SLSK_VERSION 2u
+#define SLSK_VERSION_MIN 1u
 #define SLSK_NAME_MAX 32u
 
 enum {
@@ -17,7 +21,21 @@ enum {
     SLSK_KIND_PREMUL = 2,   // BGRA32, premultiplied alpha: blend
     SLSK_KIND_MASK   = 3,   // 8-bit coverage, tinted when drawn
     SLSK_KIND_FONT   = 4,   // slsk_font_t, glyph table, 8-bit atlas
+    SLSK_KIND_METRICS = 5,  // slsk_metric_t[size / 64]: a group of numbers (version 2)
 };
+
+// The metrics of a group ("metrics GROUP key=value ..." in skin.cfg): the
+// entry is named SLSK_METRICS_PREFIX GROUP, width and height 0. A value is a
+// number (word empty) or a word (value 0): left, right, close,min,max...
+#define SLSK_METRICS_PREFIX "metrics-"
+#define SLSK_METRIC_KEY_MAX 24u
+#define SLSK_METRIC_WORD_MAX 36u
+
+typedef struct {
+    char key[SLSK_METRIC_KEY_MAX];     // [a-z0-9_], NUL-terminated
+    int32_t value;
+    char word[SLSK_METRIC_WORD_MAX];   // [a-z0-9_,.-], NUL-terminated; "" for a number
+} slsk_metric_t;
 
 typedef struct {
     uint32_t magic;
@@ -78,3 +96,4 @@ _Static_assert(sizeof(slsk_entry_t) == 64, "slsk entry");
 _Static_assert(sizeof(slsk_font_t) == 28, "slsk font");
 _Static_assert(sizeof(slsk_glyph_t) == 20, "slsk glyph");
 _Static_assert(sizeof(slsk_kern_t) == 8, "slsk kern");
+_Static_assert(sizeof(slsk_metric_t) == 64, "slsk metric");

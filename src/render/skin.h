@@ -34,6 +34,7 @@ enum {
     SL_SKIN_ERR_PADS,       // shadow margins leave no shape
     SL_SKIN_ERR_FONT,       // a font's tables
     SL_SKIN_ERR_KIND,       // an entry of an unknown kind
+    SL_SKIN_ERR_METRICS,    // a metrics entry's records (version 2)
 };
 // The checks of sl_skin_parse, saying which failed; *bad_entry the entry's
 // index for the entries' faults.
@@ -66,6 +67,16 @@ static inline const uint8_t *sl_skin_data(const sl_skin_t *skin, const slsk_entr
     if (o && e >= o->entries && e < o->entries + o->count) return o->buf + e->offset;
     return skin->buf + e->offset;
 }
+
+// The skin's metrics (docs/skin-colors-plan.md, phase 7): "metrics GROUP
+// key=value" in skin.cfg. The overlay's key first, then the main skin's, so
+// a theme's skin changes only the keys it has. Meant for when the skin
+// changes: callers keep the values (never per frame).
+const slsk_metric_t *sl_skin_metric(const sl_skin_t *skin, const char *group, const char *key);
+// A number, or def when the key is missing or is a word.
+int32_t sl_skin_metric_int(const sl_skin_t *skin, const char *group, const char *key, int32_t def);
+// A word (left, right, close,min,max...), or def when missing or a number.
+const char *sl_skin_metric_word(const sl_skin_t *skin, const char *group, const char *key, const char *def);
 
 // Font tables of a SLSK_KIND_FONT entry.
 static inline const slsk_font_t *sl_skin_font(const sl_skin_t *skin, const slsk_entry_t *e) {
