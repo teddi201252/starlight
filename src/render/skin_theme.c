@@ -73,7 +73,8 @@ static int is_colour_sprite(const char *k) {
 // The lines whose second token names what they bake, for the modes.
 static int is_named_sprite(const char *k) {
     return is_colour_sprite(k) || !strcmp(k, "tile") || !strcmp(k, "filetile") || !strcmp(k, "appicon") ||
-           !strcmp(k, "mask") || !strcmp(k, "shapemask") || !strcmp(k, "cursor") || !strcmp(k, "font");
+           !strcmp(k, "mask") || !strcmp(k, "shapemask") || !strcmp(k, "cursor") || !strcmp(k, "font") ||
+           !strcmp(k, "control");
 }
 
 static int ends_n(const char *name) {

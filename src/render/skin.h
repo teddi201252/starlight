@@ -35,6 +35,7 @@ enum {
     SL_SKIN_ERR_FONT,       // a font's tables
     SL_SKIN_ERR_KIND,       // an entry of an unknown kind
     SL_SKIN_ERR_METRICS,    // a metrics entry's records (version 2)
+    SL_SKIN_ERR_CONTROL,    // a control entry (version 3): size, colours, shadows
 };
 // The checks of sl_skin_parse, saying which failed; *bad_entry the entry's
 // index for the entries' faults.

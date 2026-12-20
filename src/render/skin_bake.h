@@ -163,6 +163,8 @@ int skb_font(skb_t *s, const char *name, const uint8_t *ttf, size_t ttf_len, int
 // given again takes the later value. 0, or -1 with s->error.
 #define SKB_MAX_METRICS 128
 int skb_metric(skb_t *s, const char *group, const char *key, const char *value);
+// "control KIND ITEM...": the entry SLSK_CONTROL_PREFIX KIND (phase 10).
+int skb_control(skb_t *s, const char *kind, char **items, int n);
 // The version the file is written as: 2 with metrics, else 1 (the same
 // bytes as before them).
 uint32_t skb_version(const skb_t *s);

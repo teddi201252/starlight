@@ -65,6 +65,29 @@ static int metrics_ok(const slsk_entry_t *e, const uint8_t *data) {
     return 1;
 }
 
+static int ccolor_ok(const slsk_ccolor_t *c, int need) {
+    if (!c->kind && !need) return 1;
+    if (c->kind != SLSK_CC_RGB && c->kind != SLSK_CC_TOKEN) return 0;
+    if (c->kind == SLSK_CC_TOKEN && c->token >= SLSK_TOK_COUNT) return 0;
+    if (!c->to_kind) return 1;
+    if (c->to_kind != SLSK_CC_RGB && c->to_kind != SLSK_CC_TOKEN) return 0;
+    if (c->to_kind == SLSK_CC_TOKEN && c->to_token >= SLSK_TOK_COUNT) return 0;
+    return c->pct <= 100u;
+}
+
+static int control_ok(const slsk_entry_t *e, const uint8_t *data) {
+    if (e->size != sizeof(slsk_control_t) || e->width || e->height) return 0;
+    const slsk_control_t *c = (const slsk_control_t *)(const void *)data;
+    if (!ccolor_ok(&c->fill, 1) || c->count > SLSK_CONTROL_SHADOWS) return 0;
+    for (uint32_t i = 0; i < c->count; i++) {
+        const slsk_cshadow_t *sh = &c->shadows[i];
+        if (sh->type > SLSK_CS_OUTLINE_AUTO) return 0;
+        // a clear and the automatic outline need no colour
+        if (!ccolor_ok(&sh->color, sh->type != SLSK_CS_CLEAR && sh->type != SLSK_CS_OUTLINE_AUTO)) return 0;
+    }
+    return 1;
+}
+
 static int entry_check(const slsk_entry_t *e, const uint8_t *buf, size_t len, uint64_t table_end, uint32_t version) {
     if (!name_ok(e->name)) return SL_SKIN_ERR_NAME;
     if (e->offset < table_end || (e->offset & 15u)) return SL_SKIN_ERR_OFFSET;
@@ -90,6 +113,9 @@ static int entry_check(const slsk_entry_t *e, const uint8_t *buf, size_t len, ui
     case SLSK_KIND_METRICS:
         if (version < 2u) return SL_SKIN_ERR_KIND;
         return metrics_ok(e, buf + e->offset) ? SL_SKIN_OK : SL_SKIN_ERR_METRICS;
+    case SLSK_KIND_CONTROL:
+        if (version < 3u) return SL_SKIN_ERR_KIND;
+        return control_ok(e, buf + e->offset) ? SL_SKIN_OK : SL_SKIN_ERR_CONTROL;
     default:
         return SL_SKIN_ERR_KIND;
     }

@@ -9,10 +9,11 @@
 #include <stdint.h>
 
 #define SLSK_MAGIC   0x4B534C53u   // "SLSK"
-// Version 2 adds SLSK_KIND_METRICS (docs/skin-colors-plan.md, phase 7). A
-// skin without metrics is still written as version 1, byte for byte as
-// before; readers take both.
-#define SLSK_VERSION 2u
+// Version 2 adds SLSK_KIND_METRICS (docs/skin-colors-plan.md, phase 7),
+// version 3 SLSK_KIND_CONTROL (phase 10). A skin is written with the lowest
+// version that has its kinds: one without metrics and controls is still
+// version 1, byte for byte as before; readers take all three.
+#define SLSK_VERSION 3u
 #define SLSK_VERSION_MIN 1u
 #define SLSK_NAME_MAX 32u
 
@@ -22,6 +23,7 @@ enum {
     SLSK_KIND_MASK   = 3,   // 8-bit coverage, tinted when drawn
     SLSK_KIND_FONT   = 4,   // slsk_font_t, glyph table, 8-bit atlas
     SLSK_KIND_METRICS = 5,  // slsk_metric_t[size / 64]: a group of numbers (version 2)
+    SLSK_KIND_CONTROL = 6,  // slsk_control_t: a surface of the apps' controls (version 3)
 };
 
 // slsk_entry_t.flags. THEME: baked from a theme's own skin
@@ -42,6 +44,66 @@ typedef struct {
     int32_t value;
     char word[SLSK_METRIC_WORD_MAX];   // [a-z0-9_,.-], NUL-terminated; "" for a number
 } slsk_metric_t;
+
+// A surface of the apps' controls ("control KIND ..." in skin.cfg,
+// docs/skin-colors-plan.md, phase 10): the entry is named
+// SLSK_CONTROL_PREFIX KIND (raised, raised-hi, inset... and their -n night
+// versions), width and height 0. Its colours are the theme's, by name:
+// Starlight renders the surface at each size it is asked for
+// (render/surface.c) with the theme of the moment.
+#define SLSK_CONTROL_PREFIX "control-"
+#define SLSK_CONTROL_SHADOWS 4u
+
+// The theme's colours a control names, in the order of Starlight's
+// sl_ui_color_token_t (theme.cfg's keys).
+enum {
+    SLSK_TOK_BG_CANVAS = 0, SLSK_TOK_BG_PANEL, SLSK_TOK_BG_CONTROL, SLSK_TOK_BG_CONTROL_HOVER,
+    SLSK_TOK_BG_CONTROL_ACTIVE, SLSK_TOK_BORDER, SLSK_TOK_BORDER_FOCUS, SLSK_TOK_TEXT_PRIMARY,
+    SLSK_TOK_TEXT_SECONDARY, SLSK_TOK_TEXT_DISABLED, SLSK_TOK_ACCENT, SLSK_TOK_ACCENT_HOVER,
+    SLSK_TOK_ACCENT_ACTIVE, SLSK_TOK_DANGER, SLSK_TOK_SUCCESS, SLSK_TOK_WARNING, SLSK_TOK_SHADOW_DARK,
+    SLSK_TOK_SHADOW_LIGHT, SLSK_TOK_NEON, SLSK_TOK_OUTLINE,
+    SLSK_TOK_COUNT
+};
+
+#define SLSK_CC_RGB 1u     // slsk_ccolor_t.kind: r, g, b
+#define SLSK_CC_TOKEN 2u   // the theme's colour "token"
+
+// A colour: fixed or the theme's, maybe moved pct% toward another one.
+typedef struct {
+    uint8_t kind;              // SLSK_CC_RGB, SLSK_CC_TOKEN
+    uint8_t token;
+    uint8_t r, g, b;
+    uint8_t to_kind;           // 0: not moved
+    uint8_t to_token;
+    uint8_t pct;               // 0..100
+    uint8_t to_r, to_g, to_b;
+    uint8_t reserved;
+} slsk_ccolor_t;
+
+// slsk_cshadow_t.type: the values of render/surface.h (sl_surf_shadow_t.inset)
+// and one more.
+#define SLSK_CS_SHADOW 0u
+#define SLSK_CS_INSET 1u
+#define SLSK_CS_OUTLINE 2u        // a line, not a shadow
+#define SLSK_CS_OUTLINE_IN 3u     // the same one pixel further in
+#define SLSK_CS_CLEAR 4u          // the fill see-through: alpha left of it
+#define SLSK_CS_OUTLINE_AUTO 5u   // the theme's outline, as strong as its shadows are faint
+
+typedef struct {
+    int8_t dx, dy;
+    uint8_t blur;
+    uint8_t type;              // SLSK_CS_*
+    uint8_t alpha;             // 0..255, times the colour's own
+    uint8_t reserved[3];
+    slsk_ccolor_t color;
+} slsk_cshadow_t;
+
+typedef struct {
+    slsk_ccolor_t fill;
+    uint8_t count;             // shadows, the first on top
+    uint8_t reserved[3];
+    slsk_cshadow_t shadows[SLSK_CONTROL_SHADOWS];
+} slsk_control_t;
 
 typedef struct {
     uint32_t magic;
@@ -103,3 +165,6 @@ _Static_assert(sizeof(slsk_font_t) == 28, "slsk font");
 _Static_assert(sizeof(slsk_glyph_t) == 20, "slsk glyph");
 _Static_assert(sizeof(slsk_kern_t) == 8, "slsk kern");
 _Static_assert(sizeof(slsk_metric_t) == 64, "slsk metric");
+_Static_assert(sizeof(slsk_ccolor_t) == 12, "slsk control colour");
+_Static_assert(sizeof(slsk_cshadow_t) == 20, "slsk control shadow");
+_Static_assert(sizeof(slsk_control_t) == 96, "slsk control");

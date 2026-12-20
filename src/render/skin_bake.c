@@ -1135,7 +1135,180 @@ int skb_recipe_line(skb_t *s, char **tok, int n) {
         }
         return 1;
     }
+    if (!strcmp(tok[0], "control") && n >= 3) return skb_control(s, tok[1], tok + 2, n - 2) == 0 ? 1 : -1;
     if (s->read) return svg_font_line(s, tok, n);
+    return 0;
+}
+
+// ---------------------------------------------------------------- controls
+
+static int metric_chars(const char *t, int word);
+
+// theme.cfg's keys, in the order of SLSK_TOK_*
+static const char *const k_tokens[SLSK_TOK_COUNT] = {
+    "bg_canvas", "bg_panel", "bg_control", "bg_control_hover", "bg_control_active", "border", "border_focus",
+    "text_primary", "text_secondary", "text_disabled", "accent", "accent_hover", "accent_active", "danger",
+    "success", "warning", "shadow_dark", "shadow_light", "neon", "outline",
+};
+
+// RRGGBB or a theme colour's name, into *kind, *token, rgb. len: its bytes.
+static int ccolor_one(const char *t, size_t len, uint8_t *kind, uint8_t *token, uint8_t *r, uint8_t *g, uint8_t *b) {
+    if (len == 6u) {
+        uint32_t v = 0;
+        size_t i = 0;
+        for (; i < 6u; i++) {
+            char c = t[i];
+            int d = (c >= '0' && c <= '9') ? c - '0' : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
+            if (d < 0) break;
+            v = v * 16u + (uint32_t)d;
+        }
+        if (i == 6u) {
+            *kind = SLSK_CC_RGB;
+            *r = (uint8_t)(v >> 16), *g = (uint8_t)(v >> 8), *b = (uint8_t)v;
+            return 1;
+        }
+    }
+    for (uint8_t k = 0; k < SLSK_TOK_COUNT; k++) {
+        if (strlen(k_tokens[k]) == len && !strncmp(k_tokens[k], t, len)) {
+            *kind = SLSK_CC_TOKEN;
+            *token = k;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// COLOR, or COLOR>COLOR:PCT (moved PCT% toward the second).
+static int ccolor(const char *t, size_t len, slsk_ccolor_t *c) {
+    memset(c, 0, sizeof(*c));
+    const char *gt = memchr(t, '>', len);
+    if (!gt) return ccolor_one(t, len, &c->kind, &c->token, &c->r, &c->g, &c->b);
+    const char *colon = memchr(gt, ':', len - (size_t)(gt - t));
+    if (!colon || !ccolor_one(t, (size_t)(gt - t), &c->kind, &c->token, &c->r, &c->g, &c->b) ||
+        !ccolor_one(gt + 1, (size_t)(colon - gt - 1), &c->to_kind, &c->to_token, &c->to_r, &c->to_g, &c->to_b))
+        return 0;
+    int pct = 0;
+    const char *p = colon + 1, *end = t + len;
+    if (p == end) return 0;
+    for (; p < end; p++) {
+        if (*p < '0' || *p > '9' || (pct = pct * 10 + (*p - '0')) > 100) return 0;
+    }
+    c->pct = (uint8_t)pct;
+    return 1;
+}
+
+// Comma-separated integers of [lo, hi] from *p, up to n of them; the rest of
+// the item (a colour, maybe an alpha) left at *p.
+static int cints(const char **p, int *out, int n, int lo, int hi) {
+    for (int i = 0; i < n; i++) {
+        const char *q = *p;
+        int neg = *q == '-';
+        if (neg) q++;
+        if (*q < '0' || *q > '9') return 0;
+        int v = 0;
+        while (*q >= '0' && *q <= '9') {
+            v = v * 10 + (*q++ - '0');
+            if (v > 1000) return 0;
+        }
+        if (neg) v = -v;
+        if (v < lo || v > hi || *q != ',') return 0;
+        out[i] = v;
+        *p = q + 1;
+    }
+    return 1;
+}
+
+// COLOR[,ALPHA] at the end of an item.
+static int ccolor_alpha(const char *p, slsk_ccolor_t *c, uint8_t *alpha) {
+    const char *comma = strrchr(p, ',');
+    size_t len = comma ? (size_t)(comma - p) : strlen(p);
+    *alpha = 255u;
+    if (comma) {
+        const char *q = comma + 1;
+        int v = 0;
+        if (!*q) return 0;
+        for (; *q; q++) {
+            if (*q < '0' || *q > '9' || (v = v * 10 + (*q - '0')) > 255) return 0;
+        }
+        *alpha = (uint8_t)v;
+    }
+    return ccolor(p, len, c);
+}
+
+int skb_control(skb_t *s, const char *kind, char **items, int n) {
+    char name[SLSK_NAME_MAX];
+    size_t pl = strlen(SLSK_CONTROL_PREFIX), kl = strlen(kind);
+    if (kl == 0 || pl + kl >= SLSK_NAME_MAX || !metric_chars(kind, 1)) {
+        fail(s, "bad control", kind);
+        return -1;
+    }
+    slsk_control_t c;
+    memset(&c, 0, sizeof(c));
+    for (int i = 0; i < n; i++) {
+        const char *it = items[i];
+        const char *eq = strchr(it, '=');
+        if (!eq) {
+            fail(s, "bad control item", it);
+            return -1;
+        }
+        size_t key = (size_t)(eq - it);
+        const char *v = eq + 1;
+        if (key == 4u && !strncmp(it, "fill", 4)) {
+            if (!ccolor(v, strlen(v), &c.fill)) {
+                fail(s, "bad control colour", it);
+                return -1;
+            }
+            continue;
+        }
+        if (c.count >= SLSK_CONTROL_SHADOWS) {
+            fail(s, "too many control shadows", it);
+            return -1;
+        }
+        slsk_cshadow_t *sh = &c.shadows[c.count];
+        int ok = 0;
+        if ((key == 6u && !strncmp(it, "shadow", 6)) || (key == 5u && !strncmp(it, "inset", 5))) {
+            int d[3];
+            sh->type = key == 5u ? SLSK_CS_INSET : SLSK_CS_SHADOW;
+            ok = cints(&v, d, 3, -127, 127) && d[2] >= 0 && ccolor_alpha(v, &sh->color, &sh->alpha);
+            if (ok) sh->dx = (int8_t)d[0], sh->dy = (int8_t)d[1], sh->blur = (uint8_t)d[2];
+        } else if (key == 7u && !strncmp(it, "outline", 7) && !strcmp(v, "auto")) {
+            sh->type = SLSK_CS_OUTLINE_AUTO;
+            sh->alpha = 255u;
+            ok = 1;
+        } else if ((key == 7u && !strncmp(it, "outline", 7)) || (key == 10u && !strncmp(it, "outline-in", 10))) {
+            sh->type = key == 7u ? SLSK_CS_OUTLINE : SLSK_CS_OUTLINE_IN;
+            ok = ccolor_alpha(v, &sh->color, &sh->alpha);
+        } else if (key == 5u && !strncmp(it, "clear", 5)) {
+            int a = 0;
+            sh->type = SLSK_CS_CLEAR;
+            ok = *v != '\0';
+            for (const char *q = v; ok && *q; q++) ok = *q >= '0' && *q <= '9' && (a = a * 10 + (*q - '0')) <= 255;
+            sh->alpha = (uint8_t)a;
+        } else {
+            fail(s, "bad control item", it);
+            return -1;
+        }
+        if (!ok) {
+            fail(s, "bad control value", it);
+            return -1;
+        }
+        c.count++;
+    }
+    if (!c.fill.kind) {
+        fail(s, "control without fill", kind);
+        return -1;
+    }
+    memcpy(name, SLSK_CONTROL_PREFIX, pl);
+    memcpy(name + pl, kind, kl + 1u);
+    skb_entry_t *en = skb_add_entry(s, name, SLSK_KIND_CONTROL);
+    if (!en) return -1;
+    en->data = malloc(sizeof(c));
+    if (!en->data) {
+        fail(s, "out of memory", kind);
+        return -1;
+    }
+    memcpy(en->data, &c, sizeof(c));
+    en->e.size = (uint32_t)sizeof(c);
     return 0;
 }
 
@@ -1223,10 +1396,12 @@ int skb_metric(skb_t *s, const char *group, const char *key, const char *value) 
 }
 
 uint32_t skb_version(const skb_t *s) {
+    uint32_t v = SLSK_VERSION_MIN;   // as before: the same bytes
     for (int i = 0; i < s->entry_count; i++) {
-        if (s->entries[i].e.kind == SLSK_KIND_METRICS) return SLSK_VERSION;
+        if (s->entries[i].e.kind == SLSK_KIND_CONTROL) return 3u;
+        if (s->entries[i].e.kind == SLSK_KIND_METRICS) v = 2u;
     }
-    return SLSK_VERSION_MIN;   // as before: the same bytes
+    return v;
 }
 
 // ---------------------------------------------------------------- the file

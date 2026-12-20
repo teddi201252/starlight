@@ -6,6 +6,7 @@
 #include "peos/text_undo.h"
 
 #include "keyboard_layout.h"
+#include "render/control.h"
 #include "render/surface.h"
 #include "starlight_internal.h"   // sl_frame_time_ns
 
@@ -291,22 +292,64 @@ static uint32_t sl_ui_text_center_y(const sl_ui_ctx_t *ui, uint32_t y, uint32_t 
 // ----------------------------------------------------------- soft UI surfaces
 
 
-static sl_surf_shadow_t sl_ui_shadow(const sl_ui_ctx_t *ui, int8_t d, uint8_t blur, uint8_t inset,
-                                     sl_ui_color_token_t token, uint8_t a) {
-    const sl_ui_color_t *c = sl_ui_theme_color(ui, token);
-    // the theme colour's own alpha too: a transparent shadow_dark or
-    // shadow_light takes the shadow away (docs/skin-colors-plan.md)
-    uint8_t alpha = (uint8_t)(((uint32_t)a * c->a + 127u) / 255u);
-    sl_surf_shadow_t sh = { d, d, blur, inset, c->r, c->g, c->b, alpha };
-    return sh;
-}
-
 // The outline's alpha: the theme's outline as strong as the shadows are
 // weak (both shadows opaque: none; both transparent: all of it), times its
 // own alpha (docs/skin-colors-plan.md, phase 4).
 uint8_t sl_ui_outline_alpha(const sl_ui_color_t *outline, const sl_ui_color_t *dark, const sl_ui_color_t *light) {
-    uint32_t sh = dark->a > light->a ? dark->a : light->a;
-    return (uint8_t)(((255u - sh) * outline->a + 127u) / 255u);
+    return sl_ctl_outline_alpha((const sl_ctl_color_t *)(const void *)outline, (const sl_ctl_color_t *)(const void *)dark,
+                                (const sl_ctl_color_t *)(const void *)light);
+}
+
+static void sl_ui_surface_style(sl_ui_ctx_t *ui, const sl_surf_style_t *style, uint32_t x, uint32_t y, uint32_t w,
+                                uint32_t h, uint32_t r);
+
+// The controls' surfaces come from the skin ("control KIND ..." lines,
+// docs/skin-colors-plan.md, phase 10): read in a table when the skin or the
+// mode changes, their colours taken from the theme at each draw. The kinds
+// in the order of sl_ui_surf_kind_t, then SL_UI_SURF_PANEL and PANEL_WELL.
+_Static_assert(SLSK_TOK_OUTLINE == (int)SL_UI_COLOR_OUTLINE && SLSK_TOK_COUNT == (int)SL_UI_COLOR_COUNT,
+               "the skin's colour names are the theme's tokens");
+_Static_assert(sizeof(sl_ctl_color_t) == sizeof(sl_ui_color_t), "a theme colour, the same bytes");
+#define SL_UI_CTL_KINDS (SL_UI_SURF_PANEL_WELL + 1u)
+static const char *const k_ui_ctl_names[SL_UI_CTL_KINDS] = {
+    "raised", "raised-hi", "inset", "flat", "night", "night-glow", "neon-dot", "night-flat",
+    "neon-hi", "neon-flat", "drop-edge", "drop-fill", "band", "panel", "panel-well",
+};
+
+static struct {
+    uint8_t loaded;
+    uint8_t night;
+    uint32_t seen;
+    int32_t radius;                     // -1: what the app asks
+    uint8_t have[SL_UI_CTL_KINDS];
+    slsk_control_t c[SL_UI_CTL_KINDS];  // copies: the skin they came from may go
+} g_ui_ctl;
+
+static void sl_ui_controls_load(const sl_ui_ctx_t *ui) {
+    uint8_t night = sl_ui_runtime_night();
+    int stale = sl_skin_stale(&g_ui_ctl.seen);
+    if (g_ui_ctl.loaded && !stale && g_ui_ctl.night == night) return;
+    g_ui_ctl.loaded = 1u;
+    g_ui_ctl.night = night;
+    const sl_skin_t *skin = &ui->ctx->skin;
+    for (uint32_t k = 0; k < SL_UI_CTL_KINDS; k++) {
+        // "control-KIND-n", the night's own, else "control-KIND" that serves both
+        char name[SLSK_NAME_MAX];
+        size_t pl = sizeof(SLSK_CONTROL_PREFIX) - 1u, kl = strlen(k_ui_ctl_names[k]);
+        memcpy(name, SLSK_CONTROL_PREFIX, pl);
+        memcpy(name + pl, k_ui_ctl_names[k], kl);
+        memcpy(name + pl + kl, "-n", 3u);
+        const slsk_entry_t *e = night ? sl_skin_find(skin, name) : NULL;
+        if (!e) {
+            name[pl + kl] = '\0';
+            e = sl_skin_find(skin, name);
+        }
+        g_ui_ctl.have[k] = (uint8_t)(e && e->kind == SLSK_KIND_CONTROL && e->size == sizeof(slsk_control_t));
+        if (g_ui_ctl.have[k]) memcpy(&g_ui_ctl.c[k], sl_skin_data(skin, e), sizeof(slsk_control_t));
+    }
+    const char *w = sl_skin_metric_word(skin, "controls", "radius", NULL);
+    int32_t r = sl_skin_metric_int(skin, "controls", "radius", -1);
+    g_ui_ctl.radius = (w || r < 0) ? -1 : r;
 }
 
 static void sl_ui_surface_style(sl_ui_ctx_t *ui, const sl_surf_style_t *style, uint32_t x, uint32_t y, uint32_t w,
@@ -316,111 +359,18 @@ static void sl_ui_surface_style(sl_ui_ctx_t *ui, const sl_surf_style_t *style, u
 // theme, then copied from the cache.
 static void sl_ui_surface(sl_ui_ctx_t *ui, sl_ui_surf_kind_t kind, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                           uint32_t r) {
-    if (!ui || !ui->ctx || w == 0u || h == 0u) return;
-    if (!ui->ctx->skin_loaded) {   // no skin: the flat look of before
+    if (!ui || !ui->ctx || w == 0u || h == 0u || (uint32_t)kind >= SL_UI_CTL_KINDS) return;
+    if (ui->ctx->skin_loaded) sl_ui_controls_load(ui);
+    if (!ui->ctx->skin_loaded || !g_ui_ctl.have[kind]) {   // no skin: the flat look of before
         sl_ui_fill_tok(ui, x, y, w, h, kind >= SL_UI_SURF_NIGHT ? SL_UI_COLOR_ACCENT : SL_UI_COLOR_BG_CONTROL);
         return;
     }
+    if (g_ui_ctl.radius >= 0) {   // a skin's own corners (sharp ones: 0)
+        uint32_t m = (w < h ? w : h) / 2u;
+        r = (uint32_t)g_ui_ctl.radius < m ? (uint32_t)g_ui_ctl.radius : m;
+    }
     sl_surf_style_t st;
-    memset(&st, 0, sizeof(st));
-    // At night a higher shadow does not show on the navy ground (1-3 levels
-    // of colour): the surface under the mouse is also a little lighter, the
-    // theme's bg_control_hover (docs/system-apps-ux-plan.md, phase 5).
-    sl_ui_color_token_t fill_tok = (kind == SL_UI_SURF_NEON_DOT || kind == SL_UI_SURF_NEON_HI || kind == SL_UI_SURF_NEON_FLAT) ? SL_UI_COLOR_NEON
-                                   : kind >= SL_UI_SURF_NIGHT ? SL_UI_COLOR_ACCENT
-                                   : kind == SL_UI_SURF_INSET ? SL_UI_COLOR_BG_CANVAS
-                                   : (kind == SL_UI_SURF_RAISED_HI && sl_ui_runtime_night()) ? SL_UI_COLOR_BG_CONTROL_HOVER
-                                                                                            : SL_UI_COLOR_BG_CONTROL;
-    const sl_ui_color_t *fill = sl_ui_theme_color(ui, fill_tok);
-    st.fill_r = fill->r;
-    st.fill_g = fill->g;
-    st.fill_b = fill->b;
-    if (kind == SL_UI_SURF_BAND) {   // design/curiosity/, "Scegliere con un rettangolo"
-        const sl_ui_color_t *ne = sl_ui_theme_color(ui, SL_UI_COLOR_NEON);
-        st.fill_r = ne->r, st.fill_g = ne->g, st.fill_b = ne->b;
-    } else if (kind == SL_UI_SURF_DROP_EDGE) {   // design/curiosity/, "Trascinare dentro Curiosity"
-        const sl_ui_color_t *ne = sl_ui_theme_color(ui, SL_UI_COLOR_NEON);
-        st.fill_r = ne->r, st.fill_g = ne->g, st.fill_b = ne->b;
-    } else if (kind == SL_UI_SURF_DROP_FILL) {
-        if (!sl_ui_runtime_night()) {
-            st.fill_r = 0xEAu, st.fill_g = 0xF7u, st.fill_b = 0xFFu;
-        } else {
-            const sl_ui_color_t *ne = sl_ui_theme_color(ui, SL_UI_COLOR_NEON);
-            const sl_ui_color_t *bg = sl_ui_theme_color(ui, SL_UI_COLOR_BG_CONTROL);
-            st.fill_r = (uint8_t)((bg->r * 85u + ne->r * 15u) / 100u);
-            st.fill_g = (uint8_t)((bg->g * 85u + ne->g * 15u) / 100u);
-            st.fill_b = (uint8_t)((bg->b * 85u + ne->b * 15u) / 100u);
-        }
-    }
-    if (kind == SL_UI_SURF_NEON_HI) {   // the neon under the mouse: a fifth whiter, a wider glow
-        st.fill_r = (uint8_t)(fill->r + (255u - fill->r) / 5u);
-        st.fill_g = (uint8_t)(fill->g + (255u - fill->g) / 5u);
-        st.fill_b = (uint8_t)(fill->b + (255u - fill->b) / 5u);
-    }
-    switch (kind) {
-    case SL_UI_SURF_RAISED:
-        st.shadow_count = 2;
-        st.shadows[0] = sl_ui_shadow(ui, 3, 7, 0, SL_UI_COLOR_SHADOW_DARK, 255u);
-        st.shadows[1] = sl_ui_shadow(ui, -3, 7, 0, SL_UI_COLOR_SHADOW_LIGHT, 255u);
-        break;
-    case SL_UI_SURF_RAISED_HI:
-        st.shadow_count = 2;
-        st.shadows[0] = sl_ui_shadow(ui, 4, 10, 0, SL_UI_COLOR_SHADOW_DARK, 255u);
-        st.shadows[1] = sl_ui_shadow(ui, -4, 10, 0, SL_UI_COLOR_SHADOW_LIGHT, 255u);
-        break;
-    case SL_UI_SURF_INSET:
-        st.shadow_count = 2;
-        st.shadows[0] = sl_ui_shadow(ui, 3, 6, 1, SL_UI_COLOR_SHADOW_DARK, 255u);
-        st.shadows[1] = sl_ui_shadow(ui, -3, 6, 1, SL_UI_COLOR_SHADOW_LIGHT, 255u);
-        break;
-    case SL_UI_SURF_FLAT:
-        st.shadow_count = 2;
-        st.shadows[0] = sl_ui_shadow(ui, 2, 4, 0, SL_UI_COLOR_SHADOW_DARK, 150u);
-        st.shadows[1] = sl_ui_shadow(ui, -2, 4, 0, SL_UI_COLOR_SHADOW_LIGHT, 150u);
-        break;
-    case SL_UI_SURF_NIGHT:
-        st.shadow_count = 1;
-        st.shadows[0] = sl_ui_shadow(ui, 3, 7, 0, SL_UI_COLOR_SHADOW_DARK, 255u);
-        break;
-    case SL_UI_SURF_NIGHT_GLOW:
-        st.shadow_count = 1;
-        st.shadows[0] = sl_ui_shadow(ui, 0, 7, 0, SL_UI_COLOR_NEON, 255u);
-        break;
-    case SL_UI_SURF_NEON_DOT:
-        st.shadow_count = 1;
-        st.shadows[0] = sl_ui_shadow(ui, 0, 8, 0, SL_UI_COLOR_NEON, 200u);
-        break;
-    case SL_UI_SURF_NEON_HI:
-        st.shadow_count = 1;
-        st.shadows[0] = sl_ui_shadow(ui, 0, 12, 0, SL_UI_COLOR_NEON, 255u);
-        break;
-    case SL_UI_SURF_DROP_EDGE:   // 0 0 16px rgba(89, 208, 255, 0.45)
-        st.shadow_count = 1;
-        st.shadows[0] = sl_ui_shadow(ui, 0, 16, 0, SL_UI_COLOR_NEON, 115u);
-        break;
-    case SL_UI_SURF_BAND: {   // border 1.5px #59D0FF, 0 0 10px rgba(89, 208, 255, 0.35)
-        const sl_ui_color_t *ne = sl_ui_theme_color(ui, SL_UI_COLOR_NEON);
-        st.shadow_count = 4;
-        st.shadows[3] = (sl_surf_shadow_t){ 0, 0, 0, SL_SURF_CLEAR, 0, 0, 0, 219u };   // rgba(89, 208, 255, 0.14)
-        st.shadows[0] = (sl_surf_shadow_t){ 0, 0, 0, SL_SURF_OUTLINE, ne->r, ne->g, ne->b, 255u };
-        st.shadows[1] = (sl_surf_shadow_t){ 0, 0, 0, SL_SURF_OUTLINE_IN, ne->r, ne->g, ne->b, 128u };
-        st.shadows[2] = sl_ui_shadow(ui, 0, 10, 0, SL_UI_COLOR_NEON, 89u);
-        break;
-    }
-    case SL_UI_SURF_NIGHT_FLAT:
-    case SL_UI_SURF_NEON_FLAT:
-    case SL_UI_SURF_DROP_FILL:
-        break;
-    }
-    if (kind == SL_UI_SURF_RAISED || kind == SL_UI_SURF_RAISED_HI || kind == SL_UI_SURF_INSET ||
-        kind == SL_UI_SURF_FLAT) {   // the pearl ones: without shadows they would vanish
-        const sl_ui_color_t *o = sl_ui_theme_color(ui, SL_UI_COLOR_OUTLINE);
-        uint8_t a = sl_ui_outline_alpha(o, sl_ui_theme_color(ui, SL_UI_COLOR_SHADOW_DARK),
-                                        sl_ui_theme_color(ui, SL_UI_COLOR_SHADOW_LIGHT));
-        if (a && st.shadow_count < SL_SURF_MAX_SHADOWS) {
-            st.shadows[st.shadow_count++] = (sl_surf_shadow_t){ 0, 0, 0, SL_SURF_OUTLINE, o->r, o->g, o->b, a };
-        }
-    }
+    sl_ctl_style(&g_ui_ctl.c[kind], (const sl_ctl_color_t *)(const void *)ui->theme.colors, &st);
     sl_ui_surface_style(ui, &st, x, y, w, h, r);
 }
 
@@ -1009,32 +959,6 @@ static void sl_ui_style_add(sl_surf_style_t *st, sl_surf_shadow_t sh) {
 }
 
 #define SL_UI_NEON_RGB 0x59D0FFu
-
-// The panel itself: by day 9 9 20 #B9BEC9 and -9 -9 20 #FFFFFF; at night
-// #111626, a neon hairline at 22%, 9 9 24 #070A14. A group in it: by day
-// inset, at night #1C2440.
-static void sl_ui_panel_surface(sl_ui_ctx_t *ui, uint32_t kind, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                                uint32_t r) {
-    uint8_t night = sl_ui_runtime_night();
-    if (kind == SL_UI_SURF_PANEL_WELL) {
-        if (!night) {
-            sl_ui_surface(ui, SL_UI_SURF_INSET, x, y, w, h, r);
-            return;
-        }
-        sl_surf_style_t st = sl_ui_rgb_style(0x1C2440u);
-        sl_ui_surface_style(ui, &st, x, y, w, h, r);
-        return;
-    }
-    sl_surf_style_t st = sl_ui_rgb_style(night ? 0x111626u : 0xE3E6ECu);
-    if (night) {
-        sl_ui_style_add(&st, sl_ui_rgb_shadow(0, 0, SL_SURF_OUTLINE, SL_UI_NEON_RGB, 56u));
-        sl_ui_style_add(&st, sl_ui_rgb_shadow(9, 24, 0, 0x070A14u, 255u));
-    } else {
-        sl_ui_style_add(&st, sl_ui_rgb_shadow(9, 20, 0, 0xB9BEC9u, 255u));
-        sl_ui_style_add(&st, sl_ui_rgb_shadow(-9, 20, 0, 0xFFFFFFu, 255u));
-    }
-    sl_ui_surface_style(ui, &st, x, y, w, h, r);
-}
 
 // A named font of the skin ("ui-15", "mono-12"); NULL without it.
 static const slsk_font_t *sl_ui_named_face(const sl_ui_ctx_t *ui, const char *name) {
@@ -3455,10 +3379,8 @@ uint8_t sl_ui_grid_next(sl_ui_grid_t *grid,
 
 void sl_ui_soft_surface(sl_ui_ctx_t *ui, uint32_t kind, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t r) {
     if (!ui || kind > SL_UI_SURF_PANEL_WELL) return;
-    if (kind >= SL_UI_SURF_PANEL) {   // SLUI SDK 1.0.31: a menu's panel, and a group in it
-        sl_ui_panel_surface(ui, kind, x, y, w, h, r);
-        return;
-    }
+    // past the 13 kinds, SLUI SDK 1.0.31's menu panel and a group in it:
+    // the skin's control-panel and control-panel-well too (phase 10)
     sl_ui_surface(ui, (sl_ui_surf_kind_t)kind, x, y, w, h, r);
 }
 
