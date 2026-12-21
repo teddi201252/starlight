@@ -1081,6 +1081,7 @@ static struct {
     uint8_t ready;
     uint32_t theme_version;          // the sprites below are this theme's
     const slsk_entry_t *panel, *pill, *fin, *chev_open, *chev_close;
+    const slsk_entry_t *cap_top, *cap_bottom;   // the skin's ornaments in the middle of the panel's ends (phase 17)
     const slsk_entry_t *hi_pad_ref;   // a dock-hi tile, for its shadow margins
     const slsk_entry_t *ring, *ring_big;   // the accent ring of dock-hi, manager-hi
     const slsk_entry_t *search_icon;       // the app manager's magnifier
@@ -1121,6 +1122,10 @@ static int sl_dock_ready(const sl_ctx_t *ctx) {
     const slsk_entry_t *f4 = sl_skin_find(s, "ui-30-light");
     g_dock.panel = sl_skin_find(s, night ? "dock-n-a" : "dock-a");
     g_dock.pill = sl_skin_find(s, night ? "pill-n-a" : "pill-a");
+    g_dock.cap_top = sl_skin_find(s, night ? "dock-cap-top-n-a" : "dock-cap-top-a");
+    if (!g_dock.cap_top && night) g_dock.cap_top = sl_skin_find(s, "dock-cap-top-a");
+    g_dock.cap_bottom = sl_skin_find(s, night ? "dock-cap-bottom-n-a" : "dock-cap-bottom-a");
+    if (!g_dock.cap_bottom && night) g_dock.cap_bottom = sl_skin_find(s, "dock-cap-bottom-a");
     g_dock.fin = sl_skin_find(s, night ? "fin-n" : "fin");
     g_dock.chev_open = sl_skin_find(s, "chev-right");
     g_dock.chev_close = sl_skin_find(s, "chev-left");
@@ -3134,9 +3139,10 @@ uint8_t sl_windows_launching(void) {
 // The edges a press at x,y would move: a band a little outside and inside
 // the frame, wider at the corners.
 enum { SL_EDGE_L = 1, SL_EDGE_R = 2, SL_EDGE_T = 4, SL_EDGE_B = 8 };
-#define SL_RESIZE_OUT 6
-#define SL_RESIZE_IN 8
-#define SL_RESIZE_CORNER 26
+// the skin's (metrics window resize=, resize_out=, resize_corner=: 8, 6, 26)
+#define SL_RESIZE_OUT ((int64_t)g_sl_win.resize_out)
+#define SL_RESIZE_IN ((int64_t)g_sl_win.resize_in)
+#define SL_RESIZE_CORNER ((int64_t)g_sl_win.resize_corner)
 
 static uint32_t sl_window_resize_edges(const sl_window_t *w, uint32_t px, uint32_t py) {
     if (!w->resizable || w->maximized || w->minimized || sl_window_is_closing(w)) return 0u;
@@ -3887,10 +3893,10 @@ int sl_windows_prepare_render(sl_ctx_t *ctx) {
         sl_window_t *win = &g_windows[i];
         if (win->minimized) continue;
         int due = sl_window_prepare_render(win, now);
-        if (due && sl_window_see_through(win)) {
+        if (due == 1 && sl_window_see_through(win)) {
             // see-through: composed again whole, over what is under it
             sl_window_dirty_all(ctx, win);
-        } else if (due == 2) {   // in part: only there
+        } else if (due == 2) {   // a see-through one too: what is under the part is composed again there   // in part: only there
             sl_dirty_add(ctx, win->part_x, win->part_y, win->part_w, win->part_h);
         } else if (due) {
             // Its inside is written whole: all that lies over it is composed again there.
@@ -3905,10 +3911,11 @@ int sl_windows_prepare_render(sl_ctx_t *ctx) {
     for (size_t round = 0u; round < g_window_count; round++) {
         int more = 0;
         for (size_t i = 0; i < g_window_count; i++) {
-            if (sl_window_see_through_hit(&g_windows[i])) {
-                sl_window_dirty_all(ctx, &g_windows[i]);
-                more = 1;
-            }
+            int hit = sl_window_see_through_hit(&g_windows[i]);
+            if (hit == 1) sl_window_dirty_all(ctx, &g_windows[i]);
+            else if (hit == 2) sl_dirty_add(ctx, g_windows[i].part_x, g_windows[i].part_y, g_windows[i].part_w,
+                                            g_windows[i].part_h);
+            if (hit) more = 1;
         }
         if (!more) break;
     }
@@ -5051,6 +5058,16 @@ static void sl_dock_draw(sl_ctx_t *ctx) {
     uint32_t prog = g_launcher_extra_width;
 
     sl_draw_skin(ctx, g_dock.panel, (int32_t)L.cx, (int32_t)L.cy, L.cw, L.ch);
+    // the skin's ornaments in the middle of its top and bottom (Acciaio's
+    // screws): their own size, so they do not stretch when it grows
+    for (int k = 0; k < 2; k++) {
+        const slsk_entry_t *cap = k ? g_dock.cap_bottom : g_dock.cap_top;
+        if (!cap) continue;
+        int32_t cw = (int32_t)cap->width - cap->pad_l - cap->pad_r, ch = (int32_t)cap->height - cap->pad_t - cap->pad_b;
+        int32_t cx = (int32_t)L.cx + ((int32_t)L.cw - cw) / 2;
+        int32_t cy = k ? (int32_t)(L.cy + L.ch) - ch : (int32_t)L.cy;
+        sl_blit_sprite(&t, cap, sl_skin_data(&ctx->skin, cap), cx - cap->pad_l, cy - cap->pad_t, cap->width, cap->height);
+    }
     if (L.has_sep) {
         sl_fill_rect(ctx, L.px + (SL_DOCK_W - SL_DOCK_SEP_W) / 2u, L.sep_y, SL_DOCK_SEP_W, 2u, SL_DOCK_LINE);
     }
@@ -5303,9 +5320,13 @@ void sl_dock_label_render(sl_ctx_t *ctx) {
                                    sl_dock_label_draw_rect, &d);
 }
 
+// How high a window may go: its clear margin may be under the top bar, its
+// title bar never (a skin whose bar starts nearer the edge than its opaque
+// inset, a see-through one: phase 17 of docs/skin-colors-plan.md).
 uint32_t sl_windows_top(const sl_ctx_t *ctx) {
     (void)ctx;
-    return SL_DESK_BAR_HEIGHT - SL_WIN_OPAQUE_INSET;
+    uint32_t under = SL_WIN_OPAQUE_INSET < SL_WIN_PAD_TOP ? SL_WIN_OPAQUE_INSET : SL_WIN_PAD_TOP;
+    return SL_DESK_BAR_HEIGHT > under ? SL_DESK_BAR_HEIGHT - under : 0u;
 }
 
 void sl_windows_close_task(sl_ctx_t *ctx, const app_instance_t *task) {

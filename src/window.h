@@ -35,6 +35,9 @@ typedef struct {
     uint32_t btn_h;              // a box button's height (btn is its width); a round one is btn x btn
     uint32_t btn_x;              // the outermost button's distance from its side (pad_x if not said)
     uint32_t title_x;            // with title=left and no dot opposite: the title's distance from that side
+    uint8_t title_caps;          // the title in capitals (title_caps=yes, phase 17)
+    uint32_t resize_in, resize_out, resize_corner;   // the band that resizes: inside, outside the frame, at the corners
+    uint32_t title_track;        // px more between its letters (title_track=)
     uint32_t bar_x;              // the title bar sprite's inset from the sides (with "titlebar" in the skin)
     uint8_t buttons_right;       // the buttons on the right, the accent dot on the left
     uint8_t title_left;          // the title beside the buttons, not centred
@@ -185,8 +188,9 @@ int sl_window_button_at(const sl_window_t *win, uint32_t x, uint32_t y);
 void sl_window_metrics_load(sl_ctx_t *ctx);
 // A skin's see-through window (g_sl_win.see_through), shown and framed.
 uint8_t sl_window_see_through(const sl_window_t *win);
-// After the damage is whole: 1 if something changed under a see-through
-// window that is not due yet (it is due now, whole).
+// After the damage is whole: something changed under a see-through window.
+// 2: it is due in part_x .. part_h only (the box of the change, with its own
+// part), which the caller makes dirty; 1: due whole (fading); 0: nothing.
 int sl_window_see_through_hit(sl_window_t *win);
 void sl_window_button_rect(const sl_window_t *win, int button, uint32_t *x, uint32_t *y);
 void sl_window_set_fps_profile(sl_window_t *win, uint16_t focused_fps, uint16_t unfocused_fps);

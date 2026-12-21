@@ -10,6 +10,7 @@
 #include "render/surface.h"
 #include "starlight_internal.h"   // sl_frame_time_ns
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -357,6 +358,7 @@ static struct {
     int32_t radius;                     // -1: what the app asks
     uint8_t have[SL_UI_CTL_KINDS];
     slsk_control_t c[SL_UI_CTL_KINDS];  // copies: the skin they came from may go
+    const slsk_entry_t *img[SL_UI_CTL_KINDS];   // a picture instead (ctl-KIND-a), looked up again when the skin changes
 } g_ui_ctl;
 
 static void sl_ui_controls_load(const sl_ui_ctx_t *ui) {
@@ -380,6 +382,16 @@ static void sl_ui_controls_load(const sl_ui_ctx_t *ui) {
         }
         g_ui_ctl.have[k] = (uint8_t)(e && e->kind == SLSK_KIND_CONTROL && e->size == sizeof(slsk_control_t));
         if (g_ui_ctl.have[k]) memcpy(&g_ui_ctl.c[k], sl_skin_data(skin, e), sizeof(slsk_control_t));
+        // a picture of the skin for it (phase 17): "surface ctl-KIND-a image=..."
+        // ("ctl-KIND-n-a" at night first), drawn in nine slices at each size
+        char pic[SLSK_NAME_MAX];
+        snprintf(pic, sizeof(pic), "ctl-%s%s-a", k_ui_ctl_names[k], night ? "-n" : "");
+        const slsk_entry_t *im = sl_skin_find(skin, pic);
+        if (!im && night) {
+            snprintf(pic, sizeof(pic), "ctl-%s-a", k_ui_ctl_names[k]);
+            im = sl_skin_find(skin, pic);
+        }
+        g_ui_ctl.img[k] = (im && (im->kind == SLSK_KIND_PREMUL || im->kind == SLSK_KIND_OPAQUE)) ? im : NULL;
     }
     const char *w = sl_skin_metric_word(skin, "controls", "radius", NULL);
     int32_t r = sl_skin_metric_int(skin, "controls", "radius", -1);
@@ -406,11 +418,11 @@ void sl_skin_style_init(const sl_skin_t *skin) {
     memset(g_styles, 0, sizeof(g_styles));
 }
 
-void sl_skin_style(const char *name, sl_surf_style_t *st) {
-    if (!g_style_skin || !name || !st) return;
+int sl_skin_style(const char *name, sl_surf_style_t *st) {
+    if (!g_style_skin || !name || !st) return 0;
     uint32_t i = 0u;
     while (i < SL_SKIN_STYLES_MAX && g_styles[i].name && g_styles[i].name != name) i++;
-    if (i == SL_SKIN_STYLES_MAX) return;   // more names than room: the code's look
+    if (i == SL_SKIN_STYLES_MAX) return 0;   // more names than room: the code's look
     uint32_t version = sl_ui_runtime_version() + 1u;
     uint8_t night = sl_ui_runtime_night();
     if (g_styles[i].name != name || g_styles[i].version != version || g_styles[i].night != night) {
@@ -433,9 +445,16 @@ void sl_skin_style(const char *name, sl_surf_style_t *st) {
         g_styles[i].have = (uint8_t)(e && e->kind == SLSK_KIND_CONTROL && e->size == sizeof(slsk_control_t));
         if (g_styles[i].have) memcpy(&g_styles[i].c, sl_skin_data(g_style_skin, e), sizeof(slsk_control_t));
     }
-    if (!g_styles[i].have) return;
+    if (!g_styles[i].have) return 0;
     if (!g_runtime_theme_initialized) (void)sl_ui_runtime_color(SL_UI_COLOR_BG_CANVAS);
     sl_ctl_style(&g_styles[i].c, (const sl_ctl_color_t *)(const void *)g_runtime_theme.colors, st);
+    return 1;
+}
+
+void sl_skin_ink(const char *name, uint8_t rgb[3]) {
+    sl_surf_style_t st;
+    if (!rgb || !sl_skin_style(name, &st)) return;
+    rgb[0] = st.fill_r, rgb[1] = st.fill_g, rgb[2] = st.fill_b;
 }
 
 // Draw a soft UI surface at the exact size: rendered once per size and
@@ -444,6 +463,11 @@ static void sl_ui_surface(sl_ui_ctx_t *ui, sl_ui_surf_kind_t kind, uint32_t x, u
                           uint32_t r) {
     if (!ui || !ui->ctx || w == 0u || h == 0u || (uint32_t)kind >= SL_UI_CTL_KINDS) return;
     if (ui->ctx->skin_loaded) sl_ui_controls_load(ui);
+    if (ui->ctx->skin_loaded && g_ui_ctl.img[kind]) {   // the skin's picture, in nine slices
+        const slsk_entry_t *e = g_ui_ctl.img[kind];
+        sl_draw_skin(ui->ctx, e, (int32_t)x, (int32_t)y, w, h);
+        return;
+    }
     if (!ui->ctx->skin_loaded || !g_ui_ctl.have[kind]) {   // no skin: the flat look of before
         sl_ui_fill_tok(ui, x, y, w, h, kind >= SL_UI_SURF_NIGHT ? SL_UI_COLOR_ACCENT : SL_UI_COLOR_BG_CONTROL);
         return;
@@ -454,6 +478,25 @@ static void sl_ui_surface(sl_ui_ctx_t *ui, sl_ui_surf_kind_t kind, uint32_t x, u
     }
     sl_surf_style_t st;
     sl_ctl_style(&g_ui_ctl.c[kind], (const sl_ctl_color_t *)(const void *)ui->theme.colors, &st);
+    sl_ui_surface_style(ui, &st, x, y, w, h, r);
+}
+
+// A surface the skin may give a name of its own (docs/skin-colors-plan.md,
+// phase 17): "pressed" (a button held down, apart from a field's inset),
+// "switch-on" (the track of a switch that is on), "switch-knob-on" (its
+// knob). Without the line, the kind of before.
+static void sl_ui_surface_as(sl_ui_ctx_t *ui, const char *name, sl_ui_surf_kind_t kind, uint32_t x, uint32_t y,
+                             uint32_t w, uint32_t h, uint32_t r) {
+    sl_surf_style_t st;
+    if (!name || !ui || !ui->ctx || !ui->ctx->skin_loaded || !sl_skin_style(name, &st)) {
+        sl_ui_surface(ui, kind, x, y, w, h, r);
+        return;
+    }
+    sl_ui_controls_load(ui);
+    if (g_ui_ctl.radius >= 0) {   // the skin's own corners, as the controls'
+        uint32_t m = (w < h ? w : h) / 2u;
+        r = (uint32_t)g_ui_ctl.radius < m ? (uint32_t)g_ui_ctl.radius : m;
+    }
     sl_ui_surface_style(ui, &st, x, y, w, h, r);
 }
 
@@ -829,7 +872,7 @@ uint8_t sl_ui_button_state(sl_ui_ctx_t *ui, uint32_t id,
     if (state == SL_UI_STATE_DISABLED) kind = SL_UI_SURF_FLAT;
     else if (state == SL_UI_STATE_ACTIVE) kind = SL_UI_SURF_INSET;
     else if (state == SL_UI_STATE_HOVER) kind = SL_UI_SURF_RAISED_HI;
-    sl_ui_surface(ui, kind, x, y, w, h, sl_ui_pill_r(h, 14u));
+    sl_ui_surface_as(ui, kind == SL_UI_SURF_INSET ? "pressed" : NULL, kind, x, y, w, h, sl_ui_pill_r(h, 14u));
     {
         uint32_t tw = sl_ui_text_width(ui, text);
         uint32_t tx = (tw + 12u < w) ? x + (w - tw) / 2u : x + 6u;
@@ -1140,9 +1183,10 @@ uint8_t sl_ui_menu_item_state(sl_ui_ctx_t *ui, uint32_t id, uint32_t kind, uint3
         sl_ui_face_text(ui, sl_ui_named_face(ui, "ui-15"), x, y, h, 0u, text, night ? 0xEAF4FFu : 0x1A1D26u);
     } else if (!night) {
         // By day: raised as the buttons, higher under the mouse, pressed in.
-        sl_ui_surface(ui, !enabled ? SL_UI_SURF_FLAT : pressed ? SL_UI_SURF_INSET : lit ? SL_UI_SURF_RAISED_HI
-                                                                                    : SL_UI_SURF_RAISED,
-                      x, y, w, h, r);
+        sl_ui_surface_as(ui, enabled && pressed ? "pressed" : NULL,
+                         !enabled ? SL_UI_SURF_FLAT : pressed ? SL_UI_SURF_INSET : lit ? SL_UI_SURF_RAISED_HI
+                                                                                       : SL_UI_SURF_RAISED,
+                         x, y, w, h, r);
     } else {
         // At night: #1C2440 (the danger row the panel's #111626, the round
         // ones with a shadow), under the mouse #26305A with a neon hairline.
@@ -1191,7 +1235,7 @@ uint8_t sl_ui_swatch_state(sl_ui_ctx_t *ui, uint32_t id, uint32_t x, uint32_t y,
     sl_ui_surf_kind_t kind = !enabled ? SL_UI_SURF_FLAT
                              : (active && ui->mouse_down) ? SL_UI_SURF_INSET
                              : hovered ? SL_UI_SURF_RAISED_HI : SL_UI_SURF_RAISED;
-    sl_ui_surface(ui, kind, x, y, size, size, size / 2u);
+    sl_ui_surface_as(ui, kind == SL_UI_SURF_INSET ? "pressed" : NULL, kind, x, y, size, size, size / 2u);
     // The dot (tavola Finestre: 22 on 44, chosen 26 with a glow of its colour).
     uint32_t d = chosen ? (size * 13u) / 22u : size / 2u;
     if (ui->ctx->skin_loaded) {
@@ -1450,12 +1494,15 @@ uint8_t sl_ui_toggle_state(sl_ui_ctx_t *ui, uint32_t id,
     uint32_t sw_y = y + ((h > sw_h) ? ((h - sw_h) / 2u) : 0u);
 
     // An inset pill; the knob raised when off, night lit with neon when on.
-    sl_ui_surface(ui, SL_UI_SURF_INSET, sw_x, sw_y, sw_w, sw_h, sw_h / 2u);
+    // A skin may give the track and the knob of a switch that is on their own
+    // look (switch-on, switch-knob-on: Acciaio's night track, its red knob).
+    sl_ui_surface_as(ui, enabled && *value ? "switch-on" : NULL, SL_UI_SURF_INSET, sw_x, sw_y, sw_w, sw_h, sw_h / 2u);
     uint32_t knob = (sw_h > 6u) ? (sw_h - 6u) : sw_h;
     uint32_t knob_x = *value ? (sw_x + sw_w - knob - 3u) : (sw_x + 3u);
-    sl_ui_surface(ui, !enabled ? SL_UI_SURF_FLAT : (*value ? SL_UI_SURF_NIGHT_GLOW
-                                                    : (state == SL_UI_STATE_HOVER ? SL_UI_SURF_RAISED_HI : SL_UI_SURF_RAISED)),
-                  knob_x, sw_y + 3u, knob, knob, knob / 2u);
+    sl_ui_surface_as(ui, enabled && *value ? "switch-knob-on" : NULL,
+                     !enabled ? SL_UI_SURF_FLAT : (*value ? SL_UI_SURF_NIGHT_GLOW
+                                                  : (state == SL_UI_STATE_HOVER ? SL_UI_SURF_RAISED_HI : SL_UI_SURF_RAISED)),
+                     knob_x, sw_y + 3u, knob, knob, knob / 2u);
 
     if (text[0]) {
         uint32_t text_x = x + 6u;
@@ -1614,10 +1661,11 @@ uint8_t sl_ui_select_cycle_state_ex(sl_ui_ctx_t *ui, uint32_t id,
     if (!enabled) state = SL_UI_STATE_DISABLED;
     else if (open || (active && ui->mouse_down)) state = SL_UI_STATE_ACTIVE;
     else if (hovered) state = SL_UI_STATE_HOVER;
-    sl_ui_surface(ui, state == SL_UI_STATE_DISABLED ? SL_UI_SURF_FLAT
-                      : (state == SL_UI_STATE_ACTIVE ? SL_UI_SURF_INSET
-                         : (state == SL_UI_STATE_HOVER ? SL_UI_SURF_RAISED_HI : SL_UI_SURF_RAISED)),
-                  x, y, w, h, sl_ui_pill_r(h, 14u));
+    sl_ui_surface_as(ui, state == SL_UI_STATE_ACTIVE ? "pressed" : NULL,
+                     state == SL_UI_STATE_DISABLED ? SL_UI_SURF_FLAT
+                     : (state == SL_UI_STATE_ACTIVE ? SL_UI_SURF_INSET
+                        : (state == SL_UI_STATE_HOVER ? SL_UI_SURF_RAISED_HI : SL_UI_SURF_RAISED)),
+                     x, y, w, h, sl_ui_pill_r(h, 14u));
 
     uint32_t text_y = sl_ui_text_center_y(ui, y, h);
     sl_ui_text_tok(ui, x + 12u, text_y, current_text,

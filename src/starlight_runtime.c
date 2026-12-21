@@ -1769,6 +1769,7 @@ static int sl_present_scaled(sl_ctx_t *ctx, peos_fb_rect_t *rects, size_t rect_c
         rects[out].height = h;
         out++;
     }
+    sl_cursor_draw_screen(ctx, dst, dst_stride, rects, out);   // the cursor at the screen's own size
     uint64_t copy_ns = peos_time_ns() - copy_start_ns;
     uint64_t flush_start_ns = peos_time_ns();
     int64_t r = ctx->fb_direct

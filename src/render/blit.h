@@ -46,6 +46,12 @@ int32_t sl_text_draw(const sl_target_t *t, const slsk_font_t *font, int32_t x, i
                      const char *utf8, uint8_t r, uint8_t g, uint8_t b);
 // Advance of the text in pixels (rounded), as sl_text_draw would move the pen.
 uint32_t sl_text_width(const slsk_font_t *font, const char *utf8);
+// The same as a skin asks for it (docs/skin-colors-plan.md, phase 17): in
+// capitals (the Latin-1 letters too) when caps, `track` px more between two
+// letters. With neither, sl_text_draw and sl_text_width.
+int32_t sl_text_draw_ex(const sl_target_t *t, const slsk_font_t *font, int32_t x, int32_t baseline, const char *utf8,
+                        uint8_t r, uint8_t g, uint8_t b, int caps, int32_t track);
+uint32_t sl_text_width_ex(const slsk_font_t *font, const char *utf8, int caps, int32_t track);
 
 // One codepoint from *s, advancing it; 0xFFFD for a broken sequence.
 uint32_t sl_utf8_next(const char **s);

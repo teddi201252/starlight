@@ -105,6 +105,8 @@ static struct {
     const slsk_font_t *bar, *bar_bold, *digits, *day, *date, *cal_title, *cal, *cal_bold;
     const slsk_entry_t *logo, *wifi, *volume, *globe;
     const slsk_entry_t *topbar;   // the skin's own top bar ("topbar-a", "topbar-n-a"), or none: the wallpaper
+    uint8_t bar_caps;             // metrics bar caps=yes: its texts in capitals (phase 17)
+    int32_t bar_track;            // metrics bar track=: px more between their letters
     // the network in the top bar (design: "La rete nella barra in alto")
     const slsk_entry_t *wifi_off, *cable, *cable_off;
     const slsk_entry_t *battery[5], *battery_charge;   // bar-battery-0..4 (empty .. full), charging
@@ -342,6 +344,9 @@ static int sl_desk_ready(sl_ctx_t *ctx) {
     if (!g_desk.bar_bold) g_desk.bar_bold = sl_desk_font(ctx, "ui-15-mid");
     g_desk.topbar = sl_skin_find(&ctx->skin, sl_ui_runtime_night() ? "topbar-n-a" : "topbar-a");
     if (!g_desk.topbar && sl_ui_runtime_night()) g_desk.topbar = sl_skin_find(&ctx->skin, "topbar-a");
+    g_desk.bar_caps = !strcmp(sl_skin_metric_word(&ctx->skin, "bar", "caps", "no"), "yes");
+    g_desk.bar_track = sl_skin_metric_int(&ctx->skin, "bar", "track", 0);
+    if (g_desk.bar_track < 0 || g_desk.bar_track > 8) g_desk.bar_track = 0;
     g_desk.digits = sl_desk_font(ctx, "clock-136");
     g_desk.day = sl_desk_font(ctx, "mono-32");
     g_desk.date = sl_desk_font(ctx, "mono-30-light");
@@ -495,6 +500,8 @@ static void sl_desk_draw_bar(sl_ctx_t *ctx, const struct tm *now) {
     } else {
         sl_desk_colors(g_desk.dark_bar, ink, muted);
     }
+    sl_skin_ink("bar-ink", ink);   // the skin's, if it says (phase 17)
+    sl_skin_ink("bar-muted", muted);
     int32_t cy = (int32_t)SL_DESK_BAR_H / 2;
     int32_t text_base = cy + 5;
 
@@ -502,15 +509,15 @@ static void sl_desk_draw_bar(sl_ctx_t *ctx, const struct tm *now) {
     // the dock reaches up into the bar.
     int32_t x = ctx->fb.height < 800u ? (int32_t)SL_DESK_LEFT : 40;
     x = sl_desk_mask(ctx, &t, g_desk.logo, x, cy, ink) + 14;
-    x = sl_text_draw(&t, g_desk.bar_bold, x, text_base, "STARLIGHT", ink[0], ink[1], ink[2]) + 14;
-    if (g_desk.focus_title[0]) sl_text_draw(&t, g_desk.bar, x, text_base, g_desk.focus_title, muted[0], muted[1], muted[2]);
+    x = sl_text_draw_ex(&t, g_desk.bar_bold, x, text_base, "STARLIGHT", ink[0], ink[1], ink[2], g_desk.bar_caps, g_desk.bar_track) + 14;
+    if (g_desk.focus_title[0]) sl_text_draw_ex(&t, g_desk.bar, x, text_base, g_desk.focus_title, muted[0], muted[1], muted[2], g_desk.bar_caps, g_desk.bar_track);
 
     // Right, from the edge leftwards: the time, the volume, the address.
     char clock[8], vol[8], ip[20];
     snprintf(clock, sizeof(clock), "%02d:%02d", now->tm_hour, now->tm_min);
     int32_t r = (int32_t)ctx->fb.width - 40;
-    r -= (int32_t)sl_text_width(g_desk.bar_bold, clock);
-    sl_text_draw(&t, g_desk.bar_bold, r, text_base, clock, ink[0], ink[1], ink[2]);
+    r -= (int32_t)sl_text_width_ex(g_desk.bar_bold, clock, g_desk.bar_caps, g_desk.bar_track);
+    sl_text_draw_ex(&t, g_desk.bar_bold, r, text_base, clock, ink[0], ink[1], ink[2], g_desk.bar_caps, g_desk.bar_track);
     g_desk_time_x = r > 0 ? (uint32_t)r : 0u;
     uint8_t addr[4] = { 0, 0, 0, 0 }, has_ip = 0u;
     int32_t volume = -1;
@@ -521,8 +528,8 @@ static void sl_desk_draw_bar(sl_ctx_t *ctx, const struct tm *now) {
     if (battery >= 0) {   // a laptop: the battery left of the time
         char pct[8];
         snprintf(pct, sizeof(pct), "%d%%", (int)battery);
-        r -= 22 + (int32_t)sl_text_width(g_desk.bar, pct);
-        sl_text_draw(&t, g_desk.bar, r, text_base, pct, ink[0], ink[1], ink[2]);
+        r -= 22 + (int32_t)sl_text_width_ex(g_desk.bar, pct, g_desk.bar_caps, g_desk.bar_track);
+        sl_text_draw_ex(&t, g_desk.bar, r, text_base, pct, ink[0], ink[1], ink[2], g_desk.bar_caps, g_desk.bar_track);
         // the charger's icon whenever it is plugged in (a full battery, or one
         // the Mac holds near full, is not charging: 2026-11-16, the MacBook at
         // 97% with the charger showed the plain icon); neon while charging
@@ -549,8 +556,8 @@ static void sl_desk_draw_bar(sl_ctx_t *ctx, const struct tm *now) {
     }
     if (volume >= 0) {
         snprintf(vol, sizeof(vol), "%d", (int)volume);
-        r -= 22 + (int32_t)sl_text_width(g_desk.bar, vol);
-        sl_text_draw(&t, g_desk.bar, r, text_base, vol, ink[0], ink[1], ink[2]);
+        r -= 22 + (int32_t)sl_text_width_ex(g_desk.bar, vol, g_desk.bar_caps, g_desk.bar_track);
+        sl_text_draw_ex(&t, g_desk.bar, r, text_base, vol, ink[0], ink[1], ink[2], g_desk.bar_caps, g_desk.bar_track);
         r -= 8 + (int32_t)g_desk.volume->width;
         (void)sl_desk_mask(ctx, &t, g_desk.volume, r, cy, ink);
     }
@@ -574,8 +581,8 @@ static void sl_desk_draw_bar(sl_ctx_t *ctx, const struct tm *now) {
     uint8_t grey[3] = { muted[0], muted[1], muted[2] };
     if (g_desk.dark_bar) grey[0] = 0x9F, grey[1] = 0xB4, grey[2] = 0xD8;
     const uint8_t *net_ink = has_ip ? ink : grey;
-    r -= 22 + (int32_t)sl_text_width(g_desk.bar, ip);
-    sl_text_draw(&t, g_desk.bar, r, text_base, ip, net_ink[0], net_ink[1], net_ink[2]);
+    r -= 22 + (int32_t)sl_text_width_ex(g_desk.bar, ip, g_desk.bar_caps, g_desk.bar_track);
+    sl_text_draw_ex(&t, g_desk.bar, r, text_base, ip, net_ink[0], net_ink[1], net_ink[2], g_desk.bar_caps, g_desk.bar_track);
     r -= 8 + (int32_t)net_icon->width;
     (void)sl_desk_mask(ctx, &t, net_icon, r, cy, net_ink);
     // What plays (design/orfeus): a pill left of the network; a click opens the mini player.
@@ -589,6 +596,8 @@ static void sl_desk_draw_clock(sl_ctx_t *ctx, const struct tm *now) {
     sl_target_t t = sl_desk_target(ctx, &g_desk.clock_r);
     uint8_t ink[3], muted[3];
     sl_desk_colors(g_desk.dark_clock, ink, muted);
+    sl_skin_ink("clock-ink", ink);
+    sl_skin_ink("clock-muted", muted);
     int32_t right = g_desk.clock_r.x + (int32_t)SL_DESK_CLOCK_W;
     char hh[4], mm[4], date[8];
     snprintf(hh, sizeof(hh), "%02d", now->tm_hour);
@@ -674,7 +683,9 @@ static void sl_desk_draw_calendar(sl_ctx_t *ctx, const struct tm *now, const sl_
     sl_surf_style_t card = sl_desk_night_card_style(SL_DW_CAL);
     sl_desk_surface(ctx, &t, &card, x0, y0, SL_DESK_CAL_W, h, 34u);
 
-    static const uint8_t text[3] = { 0xE8, 0xF4, 0xFF }, head[3] = { 0x9F, 0xB4, 0xD8 };
+    uint8_t text[3] = { 0xE8, 0xF4, 0xFF }, head[3] = { 0x9F, 0xB4, 0xD8 };
+    sl_skin_ink("desk-card-ink", text);   // the night cards' texts: the skin's, if it says
+    sl_skin_ink("desk-card-muted", head);
     const char *title = sl_desk_month(month);
     int32_t base = y0 + 24 + 22;
     sl_text_draw(&t, g_desk.cal_title, x0 + ((int32_t)SL_DESK_CAL_W - (int32_t)sl_text_width(g_desk.cal_title, title)) / 2,
@@ -978,7 +989,9 @@ static void sl_desk_draw_net(sl_ctx_t *ctx, const sl_desk_widgets_feed_t *f, con
     sl_desk_surface(ctx, &t, &night, r->x, r->y, r->w, r->h, 40u);
 
     const sl_ui_color_t *n = sl_ui_runtime_color(SL_UI_COLOR_NEON);
-    static const uint8_t head[3] = { 0x9F, 0xB4, 0xD8 }, text[3] = { 0xE8, 0xF4, 0xFF };
+    uint8_t head[3] = { 0x9F, 0xB4, 0xD8 }, text[3] = { 0xE8, 0xF4, 0xFF };
+    sl_skin_ink("desk-card-ink", text);
+    sl_skin_ink("desk-card-muted", head);
     int32_t x0 = r->x + 30, y0 = r->y + 24;
     const slsk_entry_t *g = g_desk.globe;
     sl_blit_mask(&t, sl_skin_data(&ctx->skin, g), g->width, g->height, g->width, x0, y0, n->r, n->g, n->b, 255u);
@@ -1456,7 +1469,9 @@ static void sl_desk_pill_draw_rect(uint32_t cx, uint32_t cy, uint32_t cw, uint32
     uint32_t x, y;
     sl_desk_pill_rect(ctx, &x, &y);
     sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT, x, y, SL_PILL_W, SL_PILL_H, SL_PILL_H / 2u);
-    static const uint8_t ink[3] = { 0xE8, 0xF4, 0xFF }, muted[3] = { 0x9F, 0xB4, 0xD8 };
+    uint8_t ink[3] = { 0xE8, 0xF4, 0xFF }, muted[3] = { 0x9F, 0xB4, 0xD8 };
+    sl_skin_ink("pill-ink", ink);
+    sl_skin_ink("pill-muted", muted);
     const sl_ui_color_t *n = sl_ui_runtime_color(SL_UI_COLOR_NEON);
     const slsk_font_t *f = g_desk.bar;
     int32_t base = (int32_t)(y + SL_PILL_H / 2u) + (f->ascent - f->descent) / 2;

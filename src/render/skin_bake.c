@@ -868,13 +868,13 @@ static int bake_coverage(skb_t *s, const char *name, NSVGimage *svg, int w, int 
 // premultiplied, at most 64 x 64 (the hardware cursor's limit). Its pad_l
 // and pad_t hold the hot spot (hx, hy in the SVG's units), pad_r and pad_b
 // are 0: a cursor is drawn at its own size, its hot spot on the mouse.
-static int bake_cursor(skb_t *s, const char *name, NSVGimage *svg, int size, float hx, float hy,
-                       const skb_style_t *st) {
+static int bake_cursor_max(skb_t *s, const char *name, NSVGimage *svg, int size, float hx, float hy,
+                           const skb_style_t *st, int max) {
     float scale = (float)size / svg->width;
     skb_entry_t *en = bake_shape_scaled(s, name, svg, st, scale);
     if (!en) return -1;
-    if (en->e.width > 64 || en->e.height > 64) {
-        fail(s, "a cursor larger than 64x64", name);
+    if (en->e.width > max || en->e.height > max) {
+        fail(s, max > 64 ? "a cursor at twice its size larger than 128x128" : "a cursor larger than 64x64", name);
         return -1;
     }
     en->e.pad_l = (uint16_t)(en->e.pad_l + (int)lroundf(hx * scale));
@@ -885,6 +885,31 @@ static int bake_cursor(skb_t *s, const char *name, NSVGimage *svg, int size, flo
         return -1;
     }
     return 0;
+}
+
+static int bake_cursor(skb_t *s, const char *name, NSVGimage *svg, int size, float hx, float hy,
+                       const skb_style_t *st) {
+    return bake_cursor_max(s, name, svg, size, hx, hy, st, 64);
+}
+
+// The same cursor at twice its size, its shadow too: "NAME-2x" (phase 17),
+// for a screen with the interface at 2x, where Starlight draws the cursor on
+// the screen itself (starlight_cursor.c), up to 128 x 128.
+static int bake_cursor_2x(skb_t *s, const char *name, NSVGimage *svg, int size, float hx, float hy,
+                          const skb_style_t *st) {
+    char name2[SLSK_NAME_MAX];
+    size_t n = strlen(name);
+    if (n + 4u > sizeof(name2)) return 0;   // no room for the name: the cursor grows as before
+    memcpy(name2, name, n);
+    memcpy(name2 + n, "-2x", 4u);
+    skb_style_t st2 = *st;
+    for (int i = 0; i < st2.outer_count; i++) {
+        st2.outer[i].dx *= 2.0f;
+        st2.outer[i].dy *= 2.0f;
+        st2.outer[i].blur *= 2.0f;
+        st2.outer[i].spread *= 2.0f;
+    }
+    return bake_cursor_max(s, name2, svg, size * 2, hx, hy, &st2, 128);
 }
 
 // A cursor from a PNG (phase 13): the picture at its own size, STYLE's outer
@@ -1091,6 +1116,7 @@ static int svg_font_line(skb_t *s, char **tok, int n) {
         NSVGimage *svg = svg_load(s, tok[2]);
         if (!svg) return -1;
         rc = bake_cursor(s, name, svg, size, (float)atof(tok[4]), (float)atof(tok[5]), st);
+        if (rc == 0) rc = bake_cursor_2x(s, name, svg, size, (float)atof(tok[4]), (float)atof(tok[5]), st);
         nsvgDelete(svg);
         return rc == 0 ? 1 : -1;
     }

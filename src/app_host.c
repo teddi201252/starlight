@@ -888,7 +888,7 @@ static void orbit_send_host_lang(orbit_shell_t *shell) {
 static void orbit_send_host_hello(orbit_shell_t *shell) {
     if (!shell || shell->child_stdin_fd < 0) return;
     const char *msg =
-        "@SLUI HOST HELLO 1 CAPS LABEL BUTTON SLIDER IMAGE_FILE TOGGLE SELECT TEXT_INPUT TEXT_AREA SCROLL_V CLIP SEPARATOR LIST_ITEM DISABLED_STATE RECT RECT_ALPHA EVENT_BUTTON EVENT_SLIDER EVENT_TOGGLE EVENT_SELECT EVENT_TEXT_INPUT EVENT_TEXT_AREA EVENT_SCROLL_V EVENT_KEYBOARD THEME_TOKENS GRADIENT_2D PANEL_INPUT FONT_SIZE EVENT_DOUBLE_CLICK CONTEXT_MENU EVENT_CONTEXT_MENU FOCUS SOFT_CONTROLS\n";
+        "@SLUI HOST HELLO 1 CAPS LABEL BUTTON SLIDER IMAGE_FILE TOGGLE SELECT TEXT_INPUT TEXT_AREA SCROLL_V CLIP SEPARATOR LIST_ITEM DISABLED_STATE RECT RECT_ALPHA EVENT_BUTTON EVENT_SLIDER EVENT_TOGGLE EVENT_SELECT EVENT_TEXT_INPUT EVENT_TEXT_AREA EVENT_SCROLL_V EVENT_KEYBOARD THEME_TOKENS GRADIENT_2D PANEL_INPUT FONT_SIZE EVENT_DOUBLE_CLICK CONTEXT_MENU EVENT_CONTEXT_MENU FOCUS SOFT_CONTROLS LABELW\n";
     (void)peos_fwrite((uint64_t)shell->child_stdin_fd, msg, peos_strlen(msg));
     shell->ui.host_hello_sent = 1u;
 }
@@ -2162,6 +2162,38 @@ static uint8_t orbit_ui_cmd_same(const orbit_ui_cmd_t *a, const orbit_ui_cmd_t *
     return strcmp(a->text ? a->text : "", b->text ? b->text : "") == 0;
 }
 
+// A label where it goes: its left edge (x is where the app aligned it, or a
+// LABELW's box), and its text, cut with an ellipsis to the box's width.
+static const char *orbit_label_place(sl_ui_ctx_t *ui, const orbit_ui_cmd_t *cmd, int64_t x, int64_t *left,
+                                     char *buf, size_t cap) {
+    const char *text = cmd->text ? cmd->text : "";
+    uint32_t tw = sl_ui_label_width(ui, text);
+    if (cmd->w) {   // a box: cut to it, then aligned in it
+        if (tw > cmd->w) {
+            static const char dots[] = "\xe2\x80\xa6";
+            size_t n = strlen(text);
+            if (n + sizeof(dots) > cap) n = cap - sizeof(dots);
+            memcpy(buf, text, n);
+            for (;;) {
+                memcpy(buf + n, dots, sizeof(dots));
+                tw = sl_ui_label_width(ui, buf);
+                if (tw <= cmd->w || n == 0u) break;
+                do { n--; } while (n > 0u && ((uint8_t)buf[n] & 0xC0u) == 0x80u);
+            }
+            text = buf;
+        }
+        uint32_t room = cmd->w > tw ? cmd->w - tw : 0u;
+        *left = x + (cmd->align == 1u ? room / 2u : cmd->align == 2u ? room : 0u);
+        return text;
+    }
+    if (cmd->align) {
+        uint32_t half = cmd->align == 1u ? tw / 2u : tw;
+        x = x > (int64_t)half ? x - half : 0;
+    }
+    *left = x;
+    return text;
+}
+
 // Where a command draws, from the body's corner, its shadow included. 0 if
 // that is not its own box: it changes how the ones after it draw (a clip, a
 // font, the veil) or draws a popup.
@@ -2173,11 +2205,11 @@ static uint8_t orbit_ui_cmd_reach(sl_ui_ctx_t *ui, const orbit_ui_cmd_t *cmd, in
     case ORBIT_UI_CMD_LABEL_THEME: {   // as drawn in sl_app_host_render
         uint32_t w = 0u, h = 0u;
         int32_t top = 0;
-        sl_ui_label_box(ui, cmd->text ? cmd->text : "", &w, &top, &h);
-        if (cmd->align) {
-            uint32_t tw = cmd->align == 1u ? w / 2u : w;
-            x = (uint32_t)x > tw ? x - tw : 0;
-        }
+        char cut[256];
+        int64_t lx = x;
+        const char *t = orbit_label_place(ui, cmd, x, &lx, cut, sizeof(cut));
+        sl_ui_label_box(ui, t, &w, &top, &h);
+        x = lx;
         r[0] = x - 2, r[1] = y + top - 2, r[2] = x + w + 2, r[3] = y + top + h + 2;
         return 1u;
     }
@@ -2883,13 +2915,20 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
     }
 
     // LABELA x y align r g b text / LABELAT x y align token text: a label
-    // aligned on x (0 left, 1 centre, 2 right).
-    if (orbit_token_is(cmd_tok, cmd_len, "LABELA") || orbit_token_is(cmd_tok, cmd_len, "LABELAT")) {
-        uint8_t themed = orbit_token_is(cmd_tok, cmd_len, "LABELAT") ? 1u : 0u;
+    // aligned on x (0 left, 1 centre, 2 right). LABELW x y w align r g b text
+    // / LABELWT x y w align token text (SLUI SDK 1.0.40, slui_label_in): in
+    // the box x .. x + w, cut with "..." where it does not fit (the font is
+    // Starlight's to measure, the app cannot: phase 17 of
+    // docs/skin-colors-plan.md, a wider font of a theme).
+    if (orbit_token_is(cmd_tok, cmd_len, "LABELA") || orbit_token_is(cmd_tok, cmd_len, "LABELAT") ||
+        orbit_token_is(cmd_tok, cmd_len, "LABELW") || orbit_token_is(cmd_tok, cmd_len, "LABELWT")) {
+        uint8_t themed = orbit_token_is(cmd_tok, cmd_len, "LABELAT") || orbit_token_is(cmd_tok, cmd_len, "LABELWT");
+        uint8_t boxed = orbit_token_is(cmd_tok, cmd_len, "LABELW") || orbit_token_is(cmd_tok, cmd_len, "LABELWT");
         orbit_ui_cmd_t *cmd = orbit_ui_next_cmd(shell, themed ? ORBIT_UI_CMD_LABEL_THEME : ORBIT_UI_CMD_LABEL);
         if (!cmd) return 1;
         uint32_t align = 0u, rv = 0u, gv = 0u, bv = 0u;
-        int ok = orbit_parse_u32(&p, &cmd->x) && orbit_parse_u32(&p, &cmd->y) && orbit_parse_u32(&p, &align);
+        int ok = orbit_parse_u32(&p, &cmd->x) && orbit_parse_u32(&p, &cmd->y) &&
+                 (!boxed || (orbit_parse_u32(&p, &cmd->w) && cmd->w > 0u)) && orbit_parse_u32(&p, &align);
         if (ok && themed) ok = orbit_parse_u32(&p, &cmd->value) && cmd->value < SL_UI_COLOR_COUNT;
         if (ok && !themed) ok = orbit_parse_u32(&p, &rv) && orbit_parse_u32(&p, &gv) && orbit_parse_u32(&p, &bv);
         if (!ok || align > 2u) {
@@ -6335,14 +6374,12 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
             } else if (cmd->type == ORBIT_UI_CMD_FONT_SIZE) {
                 sl_ui_set_font_px(&shell->ui.ui, cmd->value);
             } else if (cmd->type == ORBIT_UI_CMD_LABEL || cmd->type == ORBIT_UI_CMD_LABEL_THEME) {
-                uint32_t lx = x;
-                if (cmd->align && cmd->text) {
-                    uint32_t tw = sl_ui_label_width(&shell->ui.ui, cmd->text);
-                    if (cmd->align == 1u) tw /= 2u;
-                    lx = x > tw ? x - tw : 0u;
-                }
-                if (cmd->type == ORBIT_UI_CMD_LABEL) sl_ui_label_rgb(&shell->ui.ui, lx, y, cmd->text, cmd->r, cmd->g, cmd->b);
-                else sl_ui_label(&shell->ui.ui, lx, y, cmd->text, (sl_ui_color_token_t)cmd->value);
+                char cut[256];
+                int64_t left = x;
+                const char *t = orbit_label_place(&shell->ui.ui, cmd, x, &left, cut, sizeof(cut));
+                uint32_t lx = left > 0 ? (uint32_t)left : 0u;
+                if (cmd->type == ORBIT_UI_CMD_LABEL) sl_ui_label_rgb(&shell->ui.ui, lx, y, t, cmd->r, cmd->g, cmd->b);
+                else sl_ui_label(&shell->ui.ui, lx, y, t, (sl_ui_color_token_t)cmd->value);
             } else if (cmd->type == ORBIT_UI_CMD_PIXELS) {
                 orbit_pixels_t *px = &shell->pixels;
                 uint32_t sx = cmd->min_v, sy = cmd->max_v;

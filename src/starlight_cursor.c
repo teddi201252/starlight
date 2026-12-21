@@ -5,37 +5,45 @@
 #include "render/skin.h"
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #define SL_HW_CURSOR_MAX_SIDE 64u
+// The cursor Starlight draws on the screen itself, with the interface scaled
+// (phase 17 of docs/skin-colors-plan.md): its picture at twice the size.
+#define SL_SW_CURSOR_MAX_SIDE 128u
 
-static uint8_t sl_cursor_scale_fits_hw(uint32_t src_w, uint32_t src_h, uint32_t scale_pct) {
+static uint8_t sl_cursor_scale_fits_max(uint32_t src_w, uint32_t src_h, uint32_t scale_pct, uint32_t max) {
     if (src_w == 0u || src_h == 0u || scale_pct == 0u) return 0u;
     uint64_t dst_w64 = (((uint64_t)src_w * (uint64_t)scale_pct) + 50u) / 100u;
     uint64_t dst_h64 = (((uint64_t)src_h * (uint64_t)scale_pct) + 50u) / 100u;
     if (dst_w64 == 0u || dst_h64 == 0u) return 0u;
-    if (dst_w64 > SL_HW_CURSOR_MAX_SIDE || dst_h64 > SL_HW_CURSOR_MAX_SIDE) return 0u;
+    if (dst_w64 > max || dst_h64 > max) return 0u;
     return 1u;
 }
 
-static uint32_t sl_cursor_effective_scale_pct(uint32_t src_w, uint32_t src_h, uint32_t requested_pct) {
+static uint32_t sl_cursor_scale_pct_max(uint32_t src_w, uint32_t src_h, uint32_t requested_pct, uint32_t max) {
     if (src_w == 0u || src_h == 0u) return 0u;
     if (requested_pct == 0u) requested_pct = 1u;
 
-    if (sl_cursor_scale_fits_hw(src_w, src_h, requested_pct)) return requested_pct;
+    if (sl_cursor_scale_fits_max(src_w, src_h, requested_pct, max)) return requested_pct;
 
-    uint64_t by_w = ((uint64_t)SL_HW_CURSOR_MAX_SIDE * 100u) / (uint64_t)src_w;
-    uint64_t by_h = ((uint64_t)SL_HW_CURSOR_MAX_SIDE * 100u) / (uint64_t)src_h;
+    uint64_t by_w = ((uint64_t)max * 100u) / (uint64_t)src_w;
+    uint64_t by_h = ((uint64_t)max * 100u) / (uint64_t)src_h;
     uint64_t fit64 = by_w < by_h ? by_w : by_h;
     if (fit64 == 0u) fit64 = 1u;
     if (fit64 > requested_pct) fit64 = requested_pct;
 
     uint32_t fit = (uint32_t)fit64;
-    while (fit > 1u && !sl_cursor_scale_fits_hw(src_w, src_h, fit)) {
+    while (fit > 1u && !sl_cursor_scale_fits_max(src_w, src_h, fit, max)) {
         fit--;
     }
-    if (!sl_cursor_scale_fits_hw(src_w, src_h, fit)) return 0u;
+    if (!sl_cursor_scale_fits_max(src_w, src_h, fit, max)) return 0u;
     return fit;
+}
+
+static uint32_t sl_cursor_effective_scale_pct(uint32_t src_w, uint32_t src_h, uint32_t requested_pct) {
+    return sl_cursor_scale_pct_max(src_w, src_h, requested_pct, SL_HW_CURSOR_MAX_SIDE);
 }
 
 static void sl_build_default_cursor_rgba(uint8_t *dst, uint32_t w, uint32_t h) {
@@ -93,7 +101,7 @@ static int sl_cursor_scale_rgba_nn(const uint8_t *src_rgba,
     uint64_t dst_w64 = (((uint64_t)src_w * (uint64_t)scale_pct) + 50u) / 100u;
     uint64_t dst_h64 = (((uint64_t)src_h * (uint64_t)scale_pct) + 50u) / 100u;
     if (dst_w64 == 0 || dst_h64 == 0) return 0;
-    if (dst_w64 > SL_HW_CURSOR_MAX_SIDE || dst_h64 > SL_HW_CURSOR_MAX_SIDE) return 0;
+    if (dst_w64 > SL_SW_CURSOR_MAX_SIDE || dst_h64 > SL_SW_CURSOR_MAX_SIDE) return 0;
 
     uint32_t dst_w = (uint32_t)dst_w64;
     uint32_t dst_h = (uint32_t)dst_h64;
@@ -168,10 +176,14 @@ static const char *const k_cursor_names[SL_CUR_COUNT] = {
 static struct {
     uint8_t ready;                 // the set is in the skin and in use
     int kind;                      // showing, -1 none yet
-    uint8_t px[SL_HW_CURSOR_MAX_SIDE * SL_HW_CURSOR_MAX_SIDE * 4u];
+    uint8_t px[SL_SW_CURSOR_MAX_SIDE * SL_SW_CURSOR_MAX_SIDE * 4u];
     uint32_t w, h, hx, hy;
     uint32_t crop_x, crop_y;       // columns and rows cut off the hardware image (screen edge)
-    uint8_t saved[SL_HW_CURSOR_MAX_SIDE * SL_HW_CURSOR_MAX_SIDE * 4u];
+    uint8_t saved[SL_SW_CURSOR_MAX_SIDE * SL_SW_CURSOR_MAX_SIDE * 4u];
+    // With the interface scaled: the picture is the screen's (w, h, hx, hy in
+    // screen pixels, from the skin's "-2x" one), drawn on the screen after the
+    // frame is enlarged (sl_cursor_draw_screen); on_screen: drawn this frame.
+    uint8_t screen, on_screen;
 } g_cur = { .kind = -1 };
 
 // The hot spot is Starlight's to place, not the host's: the hardware
@@ -226,8 +238,40 @@ void sl_cursor_set(sl_ctx_t *ctx, sl_cursor_kind_t kind) {
         return;
     }
     const slsk_entry_t *e = sl_skin_find(&ctx->skin, k_cursor_names[kind]);
-    if (!e) e = sl_skin_find(&ctx->skin, k_cursor_names[SL_CUR_ARROW]);
+    if (!e) {
+        kind = SL_CUR_ARROW;
+        e = sl_skin_find(&ctx->skin, k_cursor_names[SL_CUR_ARROW]);
+    }
     if (!e) return;
+    if (ctx->upscaled && ctx->upscale.lw && !ctx->hw_cursor) {
+        // On the screen itself (phase 17): the screen's pixels per logical one
+        // times the cursor's size; from the picture at twice the size when it
+        // is there and the cursor is bigger than 1.5 times, else as before.
+        uint32_t want = (uint32_t)(((uint64_t)ctx->upscale.pw * ctx->hw_cursor_scale_pct) / ctx->upscale.lw);
+        char name2[48];
+        snprintf(name2, sizeof(name2), "%s-2x", k_cursor_names[kind]);
+        const slsk_entry_t *e2 = sl_skin_find(&ctx->skin, name2);
+        const slsk_entry_t *src = e;
+        if (e2 && want >= 150u) {
+            src = e2;
+            want = (want + 1u) / 2u;
+        }
+        uint32_t sc = sl_cursor_scale_pct_max(src->width, src->height, want, SL_SW_CURSOR_MAX_SIDE);
+        uint32_t sw = 0u, sh = 0u;
+        if (sc && sl_cursor_scale_rgba_nn(sl_skin_data(&ctx->skin, src), src->width, src->height, src->width * 4u, sc,
+                                          g_cur.px, &sw, &sh)) {
+            g_cur.kind = (int)kind;
+            g_cur.w = sw;
+            g_cur.h = sh;
+            g_cur.hx = (src->pad_l * sc + 50u) / 100u;
+            g_cur.hy = (src->pad_t * sc + 50u) / 100u;
+            if (g_cur.hx >= sw) g_cur.hx = sw - 1u;
+            if (g_cur.hy >= sh) g_cur.hy = sh - 1u;
+            g_cur.screen = 1u;
+            return;
+        }
+    }
+    g_cur.screen = 0u;
     uint32_t scale = sl_cursor_effective_scale_pct(e->width, e->height, ctx->hw_cursor_scale_pct);
     uint32_t w = 0u, h = 0u;
     if (scale == 0u || !sl_cursor_scale_rgba_nn(sl_skin_data(&ctx->skin, e), e->width, e->height, e->width * 4u, scale,
@@ -299,11 +343,25 @@ void sl_hw_cursor_sync_pos(sl_ctx_t *ctx) {
 // ------------------------------------------------------ the software cursor
 
 // Where the software cursor is drawn now, clipped to the screen.
+// Where the cursor drawn on the screen is, for a logical position.
+static void sl_cursor_screen_pos(const sl_ctx_t *ctx, uint32_t x, uint32_t y, int64_t *sx, int64_t *sy) {
+    *sx = (int64_t)x * ctx->upscale.pw / ctx->upscale.lw - g_cur.hx;
+    *sy = (int64_t)y * ctx->upscale.ph / ctx->upscale.lh - g_cur.hy;
+}
+
 static int sl_sw_cursor_rect(const sl_ctx_t *ctx, uint32_t x, uint32_t y, uint32_t *rx, uint32_t *ry,
                              uint32_t *rw, uint32_t *rh) {
     if (!ctx || g_cur.kind < 0 || x >= ctx->fb.width || y >= ctx->fb.height) return 0;
     int64_t x0 = (int64_t)x - g_cur.hx, y0 = (int64_t)y - g_cur.hy;
     int64_t x1 = x0 + g_cur.w, y1 = y0 + g_cur.h;
+    if (g_cur.screen && ctx->upscale.pw && ctx->upscale.ph) {   // the logical rect under the screen's cursor
+        int64_t sx, sy;
+        sl_cursor_screen_pos(ctx, x, y, &sx, &sy);
+        x0 = sx * ctx->upscale.lw / ctx->upscale.pw - 1;
+        y0 = sy * ctx->upscale.lh / ctx->upscale.ph - 1;
+        x1 = (sx + g_cur.w) * ctx->upscale.lw / ctx->upscale.pw + 2;
+        y1 = (sy + g_cur.h) * ctx->upscale.lh / ctx->upscale.ph + 2;
+    }
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > (int64_t)ctx->fb.width) x1 = ctx->fb.width;
@@ -318,6 +376,10 @@ static int sl_sw_cursor_rect(const sl_ctx_t *ctx, uint32_t x, uint32_t y, uint32
 
 void sl_render_cursor(sl_ctx_t *ctx) {
     if (!ctx || !ctx->frame || g_cur.kind < 0) return;
+    if (g_cur.screen) {   // drawn on the screen after the frame is enlarged
+        g_cur.on_screen = 1u;
+        return;
+    }
     slsk_entry_t e;
     peos_memset(&e, 0, sizeof(e));
     e.kind = SLSK_KIND_PREMUL;
@@ -343,7 +405,7 @@ void sl_sw_cursor_capture(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
         ctx->cursor_saved_valid = 0u;
         return;
     }
-    const size_t save_stride = (size_t)SL_HW_CURSOR_MAX_SIDE * 4u;
+    const size_t save_stride = (size_t)SL_SW_CURSOR_MAX_SIDE * 4u;
     const size_t row_bytes = (size_t)w * (size_t)ctx->bytespp;
     for (uint32_t j = 0; j < h; j++) {
         const uint8_t *src = ctx->frame + ((size_t)(ry + j) * ctx->row_stride) + ((size_t)rx * (size_t)ctx->bytespp);
@@ -356,10 +418,32 @@ void sl_sw_cursor_capture(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     ctx->cursor_saved_valid = 1u;
 }
 
+// The cursor on the screen (the interface scaled): over the rects just
+// enlarged onto it, which hold the frame without it.
+void sl_cursor_draw_screen(const sl_ctx_t *ctx, uint8_t *dst, size_t stride, const peos_fb_rect_t *rects, size_t n) {
+    if (!ctx || !dst || !g_cur.screen || !g_cur.on_screen || g_cur.kind < 0) return;
+    slsk_entry_t e;
+    peos_memset(&e, 0, sizeof(e));
+    e.kind = SLSK_KIND_PREMUL;
+    e.width = (uint16_t)g_cur.w;
+    e.height = (uint16_t)g_cur.h;
+    int64_t sx, sy;
+    sl_cursor_screen_pos(ctx, ctx->cursor_x, ctx->cursor_y, &sx, &sy);
+    for (size_t i = 0; i < n; i++) {
+        sl_target_t t = { dst, stride, (uint8_t)ctx->bytespp, (int32_t)rects[i].x, (int32_t)rects[i].y,
+                          (int32_t)(rects[i].x + rects[i].width), (int32_t)(rects[i].y + rects[i].height) };
+        if (t.clip_x1 > (int32_t)ctx->upscale.pw) t.clip_x1 = (int32_t)ctx->upscale.pw;
+        if (t.clip_y1 > (int32_t)ctx->upscale.ph) t.clip_y1 = (int32_t)ctx->upscale.ph;
+        if (sx >= t.clip_x1 || sy >= t.clip_y1 || sx + g_cur.w <= t.clip_x0 || sy + g_cur.h <= t.clip_y0) continue;
+        sl_blit_sprite(&t, &e, g_cur.px, (int32_t)sx, (int32_t)sy, g_cur.w, g_cur.h);
+    }
+}
+
 void sl_sw_cursor_restore(sl_ctx_t *ctx) {
+    g_cur.on_screen = 0u;
     if (!ctx || !ctx->frame || !ctx->cursor_saved_valid) return;
     uint32_t x = ctx->cursor_saved_x, y = ctx->cursor_saved_y, w = ctx->cursor_saved_w, h = ctx->cursor_saved_h;
-    const size_t save_stride = (size_t)SL_HW_CURSOR_MAX_SIDE * 4u;
+    const size_t save_stride = (size_t)SL_SW_CURSOR_MAX_SIDE * 4u;
     const size_t row_bytes = (size_t)w * (size_t)ctx->bytespp;
     for (uint32_t j = 0; j < h; j++) {
         uint8_t *dst = ctx->frame + ((size_t)(y + j) * ctx->row_stride) + ((size_t)x * (size_t)ctx->bytespp);

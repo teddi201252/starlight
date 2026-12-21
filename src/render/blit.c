@@ -274,3 +274,63 @@ uint32_t sl_text_width(const slsk_font_t *font, const char *utf8) {
     int32_t end = text_walk(NULL, font, 0, 0, utf8, 0, 0, 0);
     return end > 0 ? (uint32_t)end : 0u;
 }
+
+// ---- capitals and tracking (phase 17)
+
+static uint32_t upper_cp(uint32_t c) {
+    if (c >= 'a' && c <= 'z') return c - 32u;
+    if (c >= 0xE0u && c <= 0xFEu && c != 0xF7u) return c - 0x20u;   // the accented ones: à -> À
+    return c;
+}
+
+static size_t utf8_put(char *o, uint32_t c) {
+    if (c < 0x80u) {
+        o[0] = (char)c;
+        return 1u;
+    }
+    if (c < 0x800u) {
+        o[0] = (char)(0xC0u | (c >> 6));
+        o[1] = (char)(0x80u | (c & 0x3Fu));
+        return 2u;
+    }
+    if (c < 0x10000u) {
+        o[0] = (char)(0xE0u | (c >> 12));
+        o[1] = (char)(0x80u | ((c >> 6) & 0x3Fu));
+        o[2] = (char)(0x80u | (c & 0x3Fu));
+        return 3u;
+    }
+    o[0] = (char)(0xF0u | (c >> 18));
+    o[1] = (char)(0x80u | ((c >> 12) & 0x3Fu));
+    o[2] = (char)(0x80u | ((c >> 6) & 0x3Fu));
+    o[3] = (char)(0x80u | (c & 0x3Fu));
+    return 4u;
+}
+
+static int32_t text_walk_ex(const sl_target_t *t, const slsk_font_t *font, int32_t x, int32_t baseline,
+                            const char *utf8, uint8_t r, uint8_t g, uint8_t b, int caps, int32_t track) {
+    if (!caps && !track) return text_walk(t, font, x, baseline, utf8, r, g, b);
+    const char *s = utf8;
+    int32_t pen = x;
+    int first = 1;
+    while (s && *s) {
+        uint32_t c = sl_utf8_next(&s);
+        if (caps) c = upper_cp(c);
+        char one[5];
+        one[utf8_put(one, c)] = '\0';
+        if (!first) pen += track;
+        first = 0;
+        pen = text_walk(t, font, pen, baseline, one, r, g, b);
+    }
+    return pen;
+}
+
+int32_t sl_text_draw_ex(const sl_target_t *t, const slsk_font_t *font, int32_t x, int32_t baseline, const char *utf8,
+                        uint8_t r, uint8_t g, uint8_t b, int caps, int32_t track) {
+    if (!t || !t->px) return x;
+    return text_walk_ex(t, font, x, baseline, utf8, r, g, b, caps, track);
+}
+
+uint32_t sl_text_width_ex(const slsk_font_t *font, const char *utf8, int caps, int32_t track) {
+    int32_t end = text_walk_ex(NULL, font, 0, 0, utf8, 0, 0, 0, caps, track);
+    return end > 0 ? (uint32_t)end : 0u;
+}

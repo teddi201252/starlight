@@ -250,7 +250,12 @@ static inline int sl_skin_stale(uint32_t *seen) {
 // 14): when the skin has "control NAME" (NAME-n at night first), *st becomes
 // it with the theme's colours; else *st (the code's, soft's) stays.
 void sl_skin_style_init(const sl_skin_t *skin);
-void sl_skin_style(const char *name, sl_surf_style_t *st);
+// 1 if the skin had it.
+int sl_skin_style(const char *name, sl_surf_style_t *st);
+// A colour of Starlight's own texts by name (phase 17): the fill of the
+// skin's "control NAME" (NAME-n at night first) into rgb, else rgb stays
+// (the code's). NAME a string literal, as sl_skin_style's.
+void sl_skin_ink(const char *name, uint8_t rgb[3]);
 void sl_ui_theme_apply(sl_ui_ctx_t *ui, const sl_ui_theme_t *theme);
 void sl_ui_theme_reset(sl_ui_ctx_t *ui);
 void sl_ui_theme_set_accent(sl_ui_ctx_t *ui, uint8_t r, uint8_t g, uint8_t b);

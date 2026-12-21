@@ -122,6 +122,33 @@ static const char *line_style(const line_t *ln, int *opaque) {
     return NULL;
 }
 
+// A colour of the bake by name, or NULL.
+static const skb_var_t *var_of(const skb_t *s, const char *name) {
+    for (int i = 0; i < s->var_count; i++) {
+        if (!strcmp(s->vars[i].name, name)) return &s->vars[i];
+    }
+    return NULL;
+}
+
+// The system's "image NAME" line a "surface X image=NAME" uses, if its tint
+// is a colour of the theme ("tint=$accent") that comes out other than the
+// system's alone (phase 17): then both are baked again.
+static const line_t *tinted_image(const lines_t *ls, const line_t *surf, const skb_t *s, const skb_t *ref) {
+    const char *img = surf->tok[2] + 6;
+    for (int i = 0; i < ls->n; i++) {
+        const line_t *ln = &ls->v[i];
+        if (ln->theme || ln->n < 3 || strcmp(ln->tok[0], "image") || strcmp(ln->tok[1], img)) continue;
+        for (int k = 3; k < ln->n; k++) {
+            if (strncmp(ln->tok[k], "tint=$", 6)) continue;
+            const skb_var_t *a = var_of(s, ln->tok[k] + 6), *b = var_of(ref, ln->tok[k] + 6);
+            if (!a || !b) return NULL;
+            if (memcmp(&a->rgb, &b->rgb, sizeof(a->rgb)) || a->alpha != b->alpha) return ln;
+        }
+        return NULL;
+    }
+    return NULL;
+}
+
 // The theme's own masks first (its shapemask lines), then the main skin's.
 typedef struct {
     skb_t *s;
@@ -208,7 +235,16 @@ uint8_t *skt_bake(const skt_job_t *job, size_t *len, skt_result_t *res) {
         if (ln->theme || !is_colour_sprite(ln->tok[0]) || !for_mode(&ls, ln, job->night)) continue;
         int opaque = 0;
         const char *name = line_style(ln, &opaque);
-        if (!name && !strcmp(ln->tok[0], "surface")) continue;   // a picture (phase 11): no colours of the theme
+        if (!name && !strcmp(ln->tok[0], "surface")) {
+            // a picture (phase 11): again only if it is tinted with a colour of
+            // the theme that comes out other (phase 17)
+            const line_t *im = tinted_image(&ls, ln, &s, &ref);
+            if (!im) continue;
+            int before = s.entry_count;
+            if (run(&s, im, res) != 0 || run(&s, ln, res) != 0) ok = 0;
+            res->from_system += s.entry_count - before;
+            continue;
+        }
         const skb_style_t *a = name ? skb_find_style(&s, name) : NULL, *b = name ? skb_find_style(&ref, name) : NULL;
         int other = !a || !b || memcmp(a, b, sizeof(*a)) != 0 ||
                     (opaque && memcmp(&s.ground, &ref.ground, sizeof(s.ground)) != 0);
