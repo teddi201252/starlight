@@ -1188,6 +1188,10 @@ static int four(const char *t, int out[4]) {
 }
 
 // image NAME FILE.png [slice=L,T,R,B] [pad=L,T,R,B] [edges=stretch|tile] [tint=COLOUR]
+//       [paint=MASK.png@COLOUR]
+// paint: the mask's alpha (a picture of the same size) painted in a colour of
+// the theme over the picture: a line in the accent the user picked (Acciaio's
+// title bar), baked again when it changes (phase 18, 2026-12-21).
 static int image_line(skb_t *s, char **tok, int n) {
     if (strlen(tok[1]) >= SKB_NAME) {
         fail(s, "bad image name", tok[1]);
@@ -1198,6 +1202,9 @@ static int image_line(skb_t *s, char **tok, int n) {
     memcpy(im.name, tok[1], strlen(tok[1]));
     int tinted = 0;
     skb_rgb_t tint = { 1, 1, 1 };
+    const char *paint_file = NULL;
+    char paint_name[256];
+    skb_rgb_t paint = { 1, 1, 1 };
     for (int i = 3; i < n; i++) {
         const char *t = tok[i];
         int ok = 1;
@@ -1208,6 +1215,17 @@ static int image_line(skb_t *s, char **tok, int n) {
         else if (!strncmp(t, "tint=", 5)) {
             if (skb_color(s, t + 5, &tint, NULL) != 0) return -1;
             tinted = 1;
+        } else if (!strncmp(t, "paint=", 6)) {
+            const char *at = strchr(t + 6, '@');
+            size_t fl = at ? (size_t)(at - (t + 6)) : 0u;
+            if (!at || fl == 0u || fl >= sizeof(paint_name)) {
+                fail(s, "bad image field", t);
+                return -1;
+            }
+            memcpy(paint_name, t + 6, fl);
+            paint_name[fl] = '\0';
+            if (skb_color(s, at + 1, &paint, NULL) != 0) return -1;
+            paint_file = paint_name;
         } else {
             fail(s, "unknown image field", t);
             return -1;
@@ -1245,6 +1263,29 @@ static int image_line(skb_t *s, char **tok, int n) {
         for (size_t i = 0; i < (size_t)w * h; i++) {
             for (int c = 0; c < 3; c++) im.rgba[i * 4u + c] = (uint8_t)((im.rgba[i * 4u + c] * m[c] + 127u) / 255u);
         }
+    }
+    if (paint_file) {   // the mask's alpha in the colour, over the picture
+        size_t ml = 0;
+        uint8_t *mpng = s->read(s->read_user, paint_file, &ml);
+        uint8_t *mask = NULL;
+        uint32_t mw = 0, mh = 0;
+        int mr = mpng ? peos_png_decode(mpng, ml, SKB_IMAGE_MAX_PIXELS, &mask, &mw, &mh) : PEOS_PNG_ERR_SIGNATURE;
+        free(mpng);
+        if (mr != PEOS_PNG_OK || mw != w || mh != h) {
+            free(mask);
+            free(im.rgba);
+            fail(s, mr != PEOS_PNG_OK ? "cannot read the paint mask" : "the paint mask's size is not the picture's", paint_file);
+            return -1;
+        }
+        uint8_t m[3] = { (uint8_t)roundi(paint.r * 255.0f), (uint8_t)roundi(paint.g * 255.0f), (uint8_t)roundi(paint.b * 255.0f) };
+        for (size_t i = 0; i < (size_t)w * h; i++) {
+            uint32_t a = mask[i * 4u + 3u];
+            if (!a) continue;
+            uint8_t *px = im.rgba + i * 4u;
+            for (int c = 0; c < 3; c++) px[c] = (uint8_t)((px[c] * (255u - a) + m[c] * a + 127u) / 255u);
+            if (px[3] < a) px[3] = (uint8_t)a;
+        }
+        free(mask);
     }
     int at = s->image_count;
     for (int i = 0; i < s->image_count; i++) {

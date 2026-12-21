@@ -240,6 +240,21 @@ static void sl_ui_text_tok(sl_ui_ctx_t *ui, uint32_t x, uint32_t y, const char *
 // The text on a night surface (a primary button, the chosen segment): the
 // theme's neon, or the skin's own (control night-text: white on Acciaio's
 // red, phase 16 of docs/skin-colors-plan.md).
+void sl_ui_veil_rgb(uint8_t rgb[3]) {
+    sl_surf_style_t st = { 0 };
+    st.fill_r = 0x0Bu, st.fill_g = 0x10u, st.fill_b = 0x20u;
+    sl_skin_style("veil", &st);
+    rgb[0] = st.fill_r, rgb[1] = st.fill_g, rgb[2] = st.fill_b;
+}
+
+void sl_ui_night_ink(uint8_t rgb[3]) {
+    const sl_ui_color_t *n = sl_ui_runtime_color(SL_UI_COLOR_NEON);
+    sl_surf_style_t st = { 0 };
+    st.fill_r = n->r, st.fill_g = n->g, st.fill_b = n->b;
+    sl_skin_style("night-text", &st);
+    rgb[0] = st.fill_r, rgb[1] = st.fill_g, rgb[2] = st.fill_b;
+}
+
 static void sl_ui_text_night(sl_ui_ctx_t *ui, uint32_t x, uint32_t y, const char *text) {
     const sl_ui_color_t *n = sl_ui_theme_color(ui, SL_UI_COLOR_NEON);
     sl_surf_style_t st = { 0 };

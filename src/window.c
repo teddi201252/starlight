@@ -537,7 +537,9 @@ static void veil_row(const sl_skin_t *s, const slsk_entry_t *e, const sl_window_
 // alike: worked out once.
 void sl_window_draw_veil(sl_ctx_t *ctx, const sl_window_t *win, uint8_t alpha) {
     if (!ctx || !win || alpha == 0u || win->width == 0u || win->height == 0u) return;
-    const sl_ui_color_t *night = sl_ui_runtime_color(SL_UI_COLOR_ACCENT);
+    uint8_t veil[3];
+    sl_ui_veil_rgb(veil);
+    const sl_ui_color_t vc = { veil[0], veil[1], veil[2], 255u }, *night = &vc;
     const slsk_entry_t *e = g_frame.ready == 1u ? (win->focused ? g_frame.body_active : g_frame.body_inactive) : NULL;
     if (!e || win->fullscreen) {   // no shape: the whole rectangle
         sl_fill_rect_a(ctx, win->x, win->y, win->width, win->height, night->r, night->g, night->b, alpha);

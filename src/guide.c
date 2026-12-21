@@ -352,8 +352,9 @@ static void gd_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void *u
     sl_ctx_t *ctx = (sl_ctx_t *)userdata;
     sl_clip_set(ctx, x, y, w, h);
     sl_target_t t = sl_target_from_ctx(ctx);
-    const sl_ui_color_t *veil = sl_ui_runtime_color(SL_UI_COLOR_ACCENT);
-    sl_fill_rect_a(ctx, x, y, w, h, veil->r, veil->g, veil->b, GD_VEIL);
+    uint8_t veil[3];
+    sl_ui_veil_rgb(veil);
+    sl_fill_rect_a(ctx, x, y, w, h, veil[0], veil[1], veil[2], GD_VEIL);
     gd_layout_t L;
     gd_layout(ctx, &L);
     sl_ui_ctx_surface(ctx, SL_UI_SURF_RAISED, L.px, L.py, L.pw, L.ph, 40u);

@@ -708,7 +708,9 @@ static void sl_render_row(sl_ctx_t *ctx, sl_cb_draw_t *d, uint32_t idx, uint32_t
     uint32_t kx = x + 16u, ky = y + (CB_ROW_H - 26u) / 2u;
     if (sel) sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT_FLAT, kx, ky, 26u, 26u, 9u);
     uint32_t kw = sl_text_width(g_face.mono, key);
-    if (sel) sl_text(d, g_face.mono, (int32_t)(kx + (26u - kw) / 2u), (int32_t)(ky + 8u), key, NEON_R, NEON_G, NEON_B);
+    uint8_t ink[3];   // on the accent: the skin's text for it
+    sl_ui_night_ink(ink);
+    if (sel) sl_text(d, g_face.mono, (int32_t)(kx + (26u - kw) / 2u), (int32_t)(ky + 8u), key, ink[0], ink[1], ink[2]);
     else sl_text(d, g_face.mono, (int32_t)(kx + (26u - kw) / 2u), (int32_t)(ky + 8u), key, d->muted.r, d->muted.g, d->muted.b);
 
     // the pill "IN USO" at the right
@@ -717,7 +719,7 @@ static void sl_render_row(sl_ctx_t *ctx, sl_cb_draw_t *d, uint32_t idx, uint32_t
         const char *s = sl_tr("clip.in_use");
         uint32_t tw = sl_text_width(g_face.small, s), pw = tw + 34u;
         uint32_t px = right - pw, py = y + (CB_ROW_H - 26u) / 2u;
-        sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT_FLAT, px, py, pw, 26u, 13u);
+        sl_ui_ctx_surface(ctx, (sl_ui_surf_kind_t)SL_UI_SURF_DARK, px, py, pw, 26u, 13u);   // a dark tag
         sl_ui_ctx_surface(ctx, SL_UI_SURF_NEON_DOT, px + 10u, py + 10u, 6u, 6u, 3u);
         sl_text(d, g_face.small, (int32_t)(px + 22u), (int32_t)(py + 7u), s, NEON_R, NEON_G, NEON_B);
         right = px - 12u;
@@ -825,7 +827,7 @@ static void sl_render_pill(sl_ctx_t *ctx, sl_cb_draw_t *d, float progress) {
     sl_pill_text(progress, &text, &done);
     sl_clipboard_feedback_rect_for(progress, &x, &y, &w, &h);
     sl_ui_ctx_surface(ctx, SL_UI_SURF_NEON_DOT, x - 1u, y - 1u, w + 2u, h + 2u, (h + 2u) / 2u);
-    sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT_FLAT, x, y, w, h, h / 2u);
+    sl_ui_ctx_surface(ctx, (sl_ui_surf_kind_t)SL_UI_SURF_DARK, x, y, w, h, h / 2u);   // a dark pill, apart from the accent
     uint32_t tx = x + 14u;
     if (done && g_face.check) {
         sl_draw_mask(d, ctx, g_face.check, (int32_t)(x + 12u), (int32_t)(y + (h - g_face.check->height) / 2u), NEON_R,

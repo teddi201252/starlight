@@ -440,8 +440,14 @@ static void sm_button(sl_ctx_t *ctx, sl_target_t *t, int which, const char *labe
     if (primary) sl_ui_ctx_surface(ctx, hot ? SL_UI_SURF_NIGHT_GLOW : SL_UI_SURF_NIGHT, bx, by, bw, SM_BTN_H, SM_BTN_H / 2u);
     else sl_ui_ctx_surface(ctx, hot ? SL_UI_SURF_RAISED_HI : SL_UI_SURF_RAISED, bx, by, bw, SM_BTN_H, SM_BTN_H / 2u);
     int32_t tw = (int32_t)sl_text_width(g_sm.row_f, label);
-    sm_text(t, g_sm.row_f, (int32_t)(bx + bw / 2u) - tw / 2, (int32_t)by + 15, label,
-            primary ? SL_UI_COLOR_NEON : SL_UI_COLOR_TEXT_PRIMARY);
+    if (primary) {   // on the accent: the skin's text for it (white on Acciaio's red at night)
+        uint8_t ink[3];
+        sl_ui_night_ink(ink);
+        sl_text_draw(t, g_sm.row_f, (int32_t)(bx + bw / 2u) - tw / 2, (int32_t)by + 15 + (g_sm.row_f->px * 72 + 50) / 100,
+                     label, ink[0], ink[1], ink[2]);
+    } else {
+        sm_text(t, g_sm.row_f, (int32_t)(bx + bw / 2u) - tw / 2, (int32_t)by + 15, label, SL_UI_COLOR_TEXT_PRIMARY);
+    }
 }
 
 static void sm_draw_menu(sl_ctx_t *ctx, sl_target_t *t) {
@@ -519,8 +525,9 @@ static void sm_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void *u
     sl_clip_set(ctx, x, y, w, h);
     sl_target_t t = sl_target_from_ctx(ctx);
     if (g_sm.dialog) {
-        const sl_ui_color_t *night = sl_ui_runtime_color(SL_UI_COLOR_ACCENT);
-        sl_fill_rect_a(ctx, x, y, w, h, night->r, night->g, night->b, SM_VEIL);
+        uint8_t veil[3];
+        sl_ui_veil_rgb(veil);
+        sl_fill_rect_a(ctx, x, y, w, h, veil[0], veil[1], veil[2], SM_VEIL);
         sm_draw_dialog(ctx, &t);
     } else if (g_sm.open) {
         sm_draw_menu(ctx, &t);

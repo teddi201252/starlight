@@ -258,6 +258,14 @@ static inline int sl_skin_stale(uint32_t *seen) {
 void sl_skin_style_init(const sl_skin_t *skin);
 // 1 if the skin had it.
 int sl_skin_style(const char *name, sl_surf_style_t *st);
+// The text on an accent surface (SL_UI_SURF_NIGHT and its kinds): the
+// theme's neon, or the skin's "control night-text" (white on Acciaio's red
+// at night), as the SLUI's primary button.
+void sl_ui_night_ink(uint8_t rgb[3]);
+// The veil under a dialog, the guide, a window's dialog: a dark neutral
+// (#0B1020), or the skin's "control veil": never the accent, which a theme
+// may colour (Acciaio's red at night made it orange).
+void sl_ui_veil_rgb(uint8_t rgb[3]);
 // A colour of Starlight's own texts by name (phase 17): the fill of the
 // skin's "control NAME" (NAME-n at night first) into rgb, else rgb stays
 // (the code's). NAME a string literal, as sl_skin_style's.

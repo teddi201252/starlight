@@ -5206,7 +5206,9 @@ static void sl_mgr_draw(sl_ctx_t *ctx, const sl_dock_layout_t *Lp, const sl_targ
         int32_t lb = (int32_t)(H.y + SL_MGR_HDR_H / 2u) + (lf->ascent - lf->descent) / 2;
         if ((uint8_t)c == g_mgr_cat) {
             sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT_FLAT, H.cell_x[c], H.y + SL_MGR_SEG_PAD, H.cell_w[c], cell_h, cell_h / 2u);
-            sl_text_draw(&in, lf, lx, lb, g_mgr_cat_labels(c), neon->r, neon->g, neon->b);
+            uint8_t ink[3];   // on the accent: the skin's text for it
+            sl_ui_night_ink(ink);
+            sl_text_draw(&in, lf, lx, lb, g_mgr_cat_labels(c), ink[0], ink[1], ink[2]);
         } else {
             sl_text_draw(&in, lf, lx, lb, g_mgr_cat_labels(c), SL_DOCK_MUTED);
         }

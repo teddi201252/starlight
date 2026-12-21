@@ -134,7 +134,7 @@ static void dict_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void 
     uint32_t px = g_d.px, py = g_d.py, pw = g_d.pw, ph = g_d.ph;
     // the "Copiato" pill's look (clipboard.c): night, a neon edge
     sl_ui_ctx_surface(ctx, SL_UI_SURF_NEON_DOT, px - 1u, py - 1u, pw + 2u, ph + 2u, (ph + 2u) / 2u);
-    sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT_FLAT, px, py, pw, ph, ph / 2u);
+    sl_ui_ctx_surface(ctx, (sl_ui_surf_kind_t)SL_UI_SURF_DARK, px, py, pw, ph, ph / 2u);   // a dark pill, apart from the accent
     int32_t cy = (int32_t)(py + ph / 2u), tx;
     if (g_d.state != SL_DICT_WRITING) {   // listening: the microphone, speak now
         if (g_d.mic)

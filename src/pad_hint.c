@@ -17,7 +17,7 @@ uint32_t sl_pad_hint_width(sl_pad_hint_t k) {
 uint32_t sl_pad_hint_draw(sl_ctx_t *ctx, const sl_target_t *t, sl_pad_hint_t k, int32_t x, int32_t cy) {
     uint32_t w = sl_pad_hint_width(k);
     if (!ctx || !t || (uint32_t)k > (uint32_t)SL_PAD_HINT_GUIDE) return w;
-    sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT_FLAT, (uint32_t)x, (uint32_t)(cy - (int32_t)SL_PAD_HINT_H / 2), w,
+    sl_ui_ctx_surface(ctx, (sl_ui_surf_kind_t)SL_UI_SURF_DARK, (uint32_t)x, (uint32_t)(cy - (int32_t)SL_PAD_HINT_H / 2), w,
                       SL_PAD_HINT_H, SL_PAD_HINT_H / 2u);
     const sl_ui_color_t *n = sl_ui_runtime_color(SL_UI_COLOR_NEON);
     int32_t cx = x + (int32_t)w / 2;
