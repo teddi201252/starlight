@@ -1,0 +1,41 @@
+#pragma once
+
+// A theme seen at its real size (docs/skin-colors-plan.md, phase 19;
+// design/theme-editor, "Anteprima"): its skin baked over the system's, then
+// a desktop drawn with it as Starlight draws one: the wallpaper, the top bar,
+// the dock with its tiles (one under the mouse), a window with its bar and
+// the controls of an app (a button, the primary one, one switched off, a
+// field, a switch, segments, a bar) and a menu. The same pieces, controls
+// and fonts as Starlight (render/control.c, render/surface.c, render/blit.c,
+// render/win_bar.c): Theme Editor's Preview. Plain C.
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "render/control.h"
+#include "render/theme_preview.h"
+
+// The words of the scene, in the user's language.
+typedef struct {
+    const char *app;            // the top bar: the app in front
+    const char *clock;
+    const char *title;          // the window's
+    const char *cancel, *save, *off;
+    const char *field;          // the field's hint
+    const char *toggle;         // the switch's label
+    const char *seg[3];
+    const char *menu[3];
+} sl_scene_words_t;
+
+typedef struct {
+    const sl_preview_job_t *job;    // the skin: the system's, the theme's recipe over it
+    const sl_ctl_color_t *theme;    // the mode's colours, SLSK_TOK_COUNT of them
+    const uint8_t *bg;              // the wallpaper, RGBA (straight), or NULL: a wash of the theme's colours
+    uint32_t bg_w, bg_h;
+    sl_scene_words_t words;
+} sl_scene_job_t;
+
+// The scene into rgba (w x h, straight alpha: the corners round by radius).
+// 0, or -1 (the theme's skin does not bake: err says why).
+int sl_theme_scene(const sl_scene_job_t *s, uint8_t *rgba, uint32_t w, uint32_t h, uint32_t radius, char *err,
+                   size_t err_cap);
