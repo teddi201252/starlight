@@ -414,10 +414,88 @@ static void scene_init(scene_t *s, const sl_scene_job_t *j, uint8_t *bgra, uint3
     s->radius = (rw || rn < 0) ? -1 : rn;
 }
 
+// The piece into bgra, filled first with ground (b, g, r): 0, or -1 (err).
+static int piece_on(scene_t *s, const char *entry, const char *control_kind, uint32_t w, uint32_t h, uint32_t r,
+                    uint8_t *bgra, uint32_t W, uint32_t H, const uint8_t ground[3], int32_t at[2], char *err,
+                    size_t err_cap) {
+    for (size_t i = 0; i < (size_t)W * H; i++)
+        bgra[i * 4u] = ground[0], bgra[i * 4u + 1u] = ground[1], bgra[i * 4u + 2u] = ground[2], bgra[i * 4u + 3u] = 255u;
+    int32_t x = ((int32_t)W - (int32_t)w) / 2, y = ((int32_t)H - (int32_t)h) / 2;
+    if (control_kind) {
+        control(s, control_kind, x, y, w, h, r);
+        if (at) at[0] = x, at[1] = y;
+        return 0;
+    }
+    const slsk_entry_t *e = sl_skin_find(s->skin, entry);
+    if (!is_sprite(e)) {
+        if (err && err_cap) snprintf(err, err_cap, "%s: not in the skin", entry);
+        return -1;
+    }
+    // a piece that does not stretch (a shape, a cursor) at its own size, in the middle
+    if (w == 0u || h == 0u) {
+        w = (uint32_t)(e->width - e->pad_l - e->pad_r), h = (uint32_t)(e->height - e->pad_t - e->pad_b);
+        x = ((int32_t)W - (int32_t)e->width) / 2 + e->pad_l, y = ((int32_t)H - (int32_t)e->height) / 2 + e->pad_t;
+    }
+    sprite(s, e, x, y, w, h);
+    if (at) at[0] = x, at[1] = y;   // a cursor's pad_l, pad_t are its hot spot: here
+    return 0;
+}
+
 int sl_theme_piece(const sl_scene_job_t *j, const char *entry, const char *control_kind, uint32_t w, uint32_t h,
-                   uint32_t r, uint8_t *rgba, uint32_t W, uint32_t H, char *err, size_t err_cap) {
+                   uint32_t r, uint8_t *rgba, uint32_t W, uint32_t H, int clear, int32_t at[2], char *err,
+                   size_t err_cap) {
     if (err && err_cap) err[0] = '\0';
     if (!j || !j->job || !j->job->base || !j->theme || !rgba || !W || !H || (!entry && !control_kind)) return -1;
+    const sl_skin_t *was = g_sl_skin_overlay;
+    sl_skin_t over;
+    int has = lay_over(j->job, &over, err, err_cap);
+    if (has < 0) return -1;
+    uint8_t *a = malloc((size_t)W * H * 4u), *b = clear ? malloc((size_t)W * H * 4u) : NULL;
+    int rc = -1;
+    if (a && (b || !clear)) {
+        scene_t s;
+        scene_init(&s, j, a, W, H);
+        if (!clear) {   // on the theme's ground, as Starlight draws its pieces (soft shadows are light and dark on it)
+            const sl_ctl_color_t *gr = &j->theme[SLSK_TOK_BG_CANVAS];
+            const uint8_t g3[3] = { gr->b, gr->g, gr->r };
+            rc = piece_on(&s, entry, control_kind, w, h, r, a, W, H, g3, at, err, err_cap);
+            for (size_t i = 0; rc == 0 && i < (size_t)W * H; i++) {   // BGRA -> RGBA, opaque
+                const uint8_t *p = a + i * 4u;
+                uint8_t *o = rgba + i * 4u;
+                o[0] = p[2], o[1] = p[1], o[2] = p[0], o[3] = 255u;
+            }
+        } else {
+            // see-through: drawn on black and on white, the alpha from the difference
+            static const uint8_t black[3] = { 0, 0, 0 }, white[3] = { 255, 255, 255 };
+            rc = piece_on(&s, entry, control_kind, w, h, r, a, W, H, black, at, err, err_cap);
+            scene_init(&s, j, b, W, H);
+            if (rc == 0) rc = piece_on(&s, entry, control_kind, w, h, r, b, W, H, white, NULL, err, err_cap);
+            for (size_t i = 0; rc == 0 && i < (size_t)W * H; i++) {
+                const uint8_t *k = a + i * 4u, *wt = b + i * 4u;
+                uint8_t *o = rgba + i * 4u;
+                int d = ((int)wt[0] - k[0] + (int)wt[1] - k[1] + (int)wt[2] - k[2]) / 3;
+                int al = 255 - (d < 0 ? 0 : d > 255 ? 255 : d);
+                o[3] = (uint8_t)al;
+                for (int c = 0; c < 3; c++) {
+                    int v = al ? (k[2 - c] * 255 + al / 2) / al : 0;
+                    o[c] = (uint8_t)(v > 255 ? 255 : v);
+                }
+            }
+        }
+    }
+    free(a);
+    free(b);
+    sl_skin_set_overlay(was, NULL);
+    if (has) sl_skin_free(&over);
+    return rc;
+}
+
+int sl_theme_text(const sl_scene_job_t *j, const char *font, const char *text, const uint8_t ink[3],
+                  const uint8_t ground[3], uint8_t *rgba, uint32_t W, uint32_t H, uint32_t *used, char *err,
+                  size_t err_cap) {
+    if (err && err_cap) err[0] = '\0';
+    if (used) *used = 0;
+    if (!j || !j->job || !j->job->base || !rgba || !W || !H || !font || !text) return -1;
     const sl_skin_t *was = g_sl_skin_overlay;
     sl_skin_t over;
     int has = lay_over(j->job, &over, err, err_cap);
@@ -425,29 +503,22 @@ int sl_theme_piece(const sl_scene_job_t *j, const char *entry, const char *contr
     uint8_t *bgra = malloc((size_t)W * H * 4u);
     int rc = -1;
     if (bgra) {
-        // on the theme's ground, as Starlight draws its pieces (a soft shadow is light and dark on the pearl)
-        const sl_ctl_color_t *gr = &j->theme[SLSK_TOK_BG_CANVAS];
         for (size_t i = 0; i < (size_t)W * H; i++)
-            bgra[i * 4u] = gr->b, bgra[i * 4u + 1u] = gr->g, bgra[i * 4u + 2u] = gr->r, bgra[i * 4u + 3u] = 255u;
+            bgra[i * 4u] = ground[2], bgra[i * 4u + 1u] = ground[1], bgra[i * 4u + 2u] = ground[0], bgra[i * 4u + 3u] = 255u;
         scene_t s;
         scene_init(&s, j, bgra, W, H);
-        int32_t x = ((int32_t)W - (int32_t)w) / 2, y = ((int32_t)H - (int32_t)h) / 2;
-        if (control_kind) {
-            control(&s, control_kind, x, y, w, h, r);
+        const slsk_entry_t *e = sl_skin_find(s.skin, font);
+        if (e && e->kind == SLSK_KIND_FONT) {
+            const slsk_font_t *f = sl_skin_font(s.skin, e);
+            // the line's ascent and descent in the middle of the height
+            int32_t base = ((int32_t)H + f->ascent - f->descent) / 2;
+            int32_t end = sl_text_draw(&s.t, f, 0, base, text, ink[0], ink[1], ink[2]);
+            if (used) *used = end > 0 ? (uint32_t)end : 0u;
             rc = 0;
-        } else {
-            const slsk_entry_t *e = sl_skin_find(s.skin, entry);
-            if (is_sprite(e)) {
-                // a piece that does not stretch (a shape) at its own size, in the middle
-                uint32_t sw = (uint32_t)(e->width - e->pad_l - e->pad_r), sh = (uint32_t)(e->height - e->pad_t - e->pad_b);
-                if (w == 0u || h == 0u) w = sw, h = sh, x = ((int32_t)W - (int32_t)w) / 2, y = ((int32_t)H - (int32_t)h) / 2;
-                sprite(&s, e, x, y, w, h);
-                rc = 0;
-            } else if (err && err_cap) {
-                snprintf(err, err_cap, "%s: not in the skin", entry);
-            }
+        } else if (err && err_cap) {
+            snprintf(err, err_cap, "%s: not in the skin", font);
         }
-        for (size_t i = 0; i < (size_t)W * H; i++) {   // BGRA -> RGBA, opaque
+        for (size_t i = 0; rc == 0 && i < (size_t)W * H; i++) {
             const uint8_t *p = bgra + i * 4u;
             uint8_t *o = rgba + i * 4u;
             o[0] = p[2], o[1] = p[1], o[2] = p[0], o[3] = 255u;

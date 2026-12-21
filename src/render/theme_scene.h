@@ -40,11 +40,21 @@ typedef struct {
 int sl_theme_scene(const sl_scene_job_t *s, uint8_t *rgba, uint32_t w, uint32_t h, uint32_t radius, char *err,
                    size_t err_cap);
 
-// One piece of the skin as Starlight draws it, in the middle of rgba (W x H,
-// opaque: on the theme's ground, bg_canvas, where its soft shadows show): the entry (its night name when
-// j->job->night: "window-n-a") in a box w x h (0 x 0: a piece that does not
-// stretch, at its own size), or the apps' control of control_kind ("raised":
-// its night line too) at w x h with corners r. Theme Editor's drawn pieces.
-// 0, or -1 (err: the skin does not bake, or has no such piece).
+// One piece of the skin as Starlight draws it, in the middle of rgba (W x H):
+// on the theme's ground (bg_canvas, where its soft shadows show), or clear 1:
+// see-through (drawn on black and on white, the alpha from the difference).
+// The entry (its night name when j->job->night: "window-n-a") in a box w x h
+// (0 x 0: a piece that does not stretch, a shape or a cursor, at its own
+// size), or the apps' control of control_kind ("raised": its night line too)
+// at w x h with corners r. at (or NULL): where the box starts, a cursor's
+// hot spot. Theme Editor's drawn pieces and pointers. 0, or -1 (err: the
+// skin does not bake, or has no such piece).
 int sl_theme_piece(const sl_scene_job_t *j, const char *entry, const char *control_kind, uint32_t w, uint32_t h,
-                   uint32_t r, uint8_t *rgba, uint32_t W, uint32_t H, char *err, size_t err_cap);
+                   uint32_t r, uint8_t *rgba, uint32_t W, uint32_t H, int clear, int32_t at[2], char *err,
+                   size_t err_cap);
+// A line of text in a font of the theme's skin baked over the system's
+// ("ui-17", "clock-136"), ink on ground, from the left, its line in the
+// middle of H: Theme Editor's samples of its fonts. *used: its width.
+int sl_theme_text(const sl_scene_job_t *j, const char *font, const char *text, const uint8_t ink[3],
+                  const uint8_t ground[3], uint8_t *rgba, uint32_t W, uint32_t H, uint32_t *used, char *err,
+                  size_t err_cap);
