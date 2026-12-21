@@ -735,11 +735,24 @@ static void sl_load_display_config(sl_ctx_t *ctx) {
     free(cfg);
 }
 
+// A font key of settings.cfg (font=, font_titles=...): a .ttf or .otf by
+// name (a path: its last part) into out; anything else: the theme's (empty).
+static void sl_font_key(char *out, size_t cap, const char *val) {
+    const char *base = strrchr(val, '/');
+    base = base ? base + 1 : val;
+    size_t bl = strlen(base);
+    if (bl > 4u && bl < cap && (strcmp(base + bl - 4u, ".ttf") == 0 || strcmp(base + bl - 4u, ".otf") == 0))
+        sl_copy_text(out, cap, base);
+}
+
 static void sl_load_starlight_config(sl_ctx_t *ctx) {
     if (!ctx) return;
     sl_copy_text(ctx->background_path, sizeof(ctx->background_path), SL_RESOURCE_BACKGROUND_ALT);
     ctx->cursor_set[0] = '\0';
     ctx->ui_face[0] = '\0';
+    ctx->face_titles[0] = ctx->face_clock[0] = ctx->face_mono[0] = '\0';
+    for (uint32_t i = 0; i < SL_POINTER_STATES; i++) ctx->pointer[i][0] = '\0';
+    ctx->bar_layout[0] = '\0';
     sl_copy_text(ctx->keyboard_layout_path, sizeof(ctx->keyboard_layout_path), "us");
     ctx->hw_cursor_scale_pct = SL_HW_CURSOR_SCALE_DEFAULT;
     ctx->ui_scale_pct = 100u;
@@ -795,12 +808,34 @@ static void sl_load_starlight_config(sl_ctx_t *ctx) {
                 } else if (strcmp(key, "font") == 0) {
                     // a .ttf or .otf by name (a path: its last part); anything
                     // else (the .font manifests before phase 12): the skin's
-                    const char *base = strrchr(val, '/');
-                    base = base ? base + 1 : val;
-                    size_t bl = strlen(base);
-                    if (bl > 4u && bl < sizeof(ctx->ui_face) &&
-                        (strcmp(base + bl - 4u, ".ttf") == 0 || strcmp(base + bl - 4u, ".otf") == 0))
-                        sl_copy_text(ctx->ui_face, sizeof(ctx->ui_face), base);
+                    sl_font_key(ctx->ui_face, sizeof(ctx->ui_face), val);
+                } else if (strcmp(key, "font_titles") == 0) {   // over the theme (phase 19, step 7)
+                    sl_font_key(ctx->face_titles, sizeof(ctx->face_titles), val);
+                } else if (strcmp(key, "font_clock") == 0) {
+                    sl_font_key(ctx->face_clock, sizeof(ctx->face_clock), val);
+                } else if (strcmp(key, "font_mono") == 0) {
+                    sl_font_key(ctx->face_mono, sizeof(ctx->face_mono), val);
+                } else if (strncmp(key, "pointer.", 8) == 0) {
+                    for (uint32_t s = 0; s < SL_POINTER_STATES; s++) {
+                        if (strcmp(key + 8, sl_pointer_states[s]) != 0) continue;
+                        // "FILE SIZE HX HY": a plain file name, the rest numbers
+                        const char *sp = strchr(val, ' ');
+                        size_t fl = sp ? (size_t)(sp - val) : 0u;
+                        int ok = fl > 0u && fl < 64u && val[0] != '.' && strlen(val) < sizeof(ctx->pointer[s]);
+                        for (size_t k = 0; ok && val[k]; k++) {
+                            char c = val[k];
+                            if (c == '/' || c == '\\' || (k > fl && !(c == ' ' || c == '.' || c == '-' || (c >= '0' && c <= '9')))) ok = 0;
+                        }
+                        if (ok) sl_copy_text(ctx->pointer[s], sizeof(ctx->pointer[s]), val);
+                    }
+                } else if (strcmp(key, "bar_layout") == 0) {
+                    // LEFT:MIDDLE:RIGHT of close, min, max, dot, title (render/win_bar.h)
+                    int ok = strlen(val) < sizeof(ctx->bar_layout);
+                    for (size_t k = 0; ok && val[k]; k++) {
+                        char c = val[k];
+                        if (!((c >= 'a' && c <= 'z') || c == ',' || c == ':')) ok = 0;
+                    }
+                    if (ok) sl_copy_text(ctx->bar_layout, sizeof(ctx->bar_layout), val);
                 } else if (strcmp(key, "ui_scale") == 0) {
                     uint32_t n = 0;
                     if (sl_parse_u32(val, &n) && n >= 100u && n <= 300u) ctx->ui_scale_pct = n;

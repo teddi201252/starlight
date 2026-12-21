@@ -530,8 +530,37 @@ int sl_theme_text(const sl_scene_job_t *j, const char *font, const char *text, c
     return rc;
 }
 
+// The window's top only: the wallpaper, the window from side in and top
+// down (its bottom past the picture), its bar.
+static uint32_t g_top_side, g_top_top;
+
+static void draw_top(const scene_t *s, const sl_scene_job_t *j, uint32_t W, uint32_t H) {
+    wallpaper(s, j, W, H);
+    const sl_skin_t *b = s->skin;
+    int32_t padt = sl_skin_metric_int(b, "window", "pad_top", 18), barh = sl_skin_metric_int(b, "window", "bar", 40);
+    int32_t wx = (int32_t)g_top_side, wy = (int32_t)g_top_top, ww = (int32_t)W - 2 * (int32_t)g_top_side;
+    if (ww < 120) return;
+    sprite(s, piece(s, "window-a", "window-n-a"), wx, wy, (uint32_t)ww, H + 80u);
+    win_bar(s, j, wx, wy, ww, padt, barh);
+}
+
+static int scene_into(const sl_scene_job_t *j, uint8_t *rgba, uint32_t w, uint32_t h, uint32_t radius, char *err,
+                      size_t err_cap, void (*paint)(const scene_t *, const sl_scene_job_t *, uint32_t, uint32_t));
+
+int sl_theme_window_top(const sl_scene_job_t *j, uint8_t *rgba, uint32_t w, uint32_t h, uint32_t radius,
+                        uint32_t side, uint32_t top, char *err, size_t err_cap) {
+    g_top_side = side;
+    g_top_top = top;
+    return scene_into(j, rgba, w, h, radius, err, err_cap, draw_top);
+}
+
 int sl_theme_scene(const sl_scene_job_t *j, uint8_t *rgba, uint32_t w, uint32_t h, uint32_t radius, char *err,
                    size_t err_cap) {
+    return scene_into(j, rgba, w, h, radius, err, err_cap, draw);
+}
+
+static int scene_into(const sl_scene_job_t *j, uint8_t *rgba, uint32_t w, uint32_t h, uint32_t radius, char *err,
+                      size_t err_cap, void (*paint)(const scene_t *, const sl_scene_job_t *, uint32_t, uint32_t)) {
     if (err && err_cap) err[0] = '\0';
     if (!j || !j->job || !j->job->base || !j->theme || !rgba || !w || !h) return -1;
     const sl_skin_t *was = g_sl_skin_overlay;
@@ -543,7 +572,7 @@ int sl_theme_scene(const sl_scene_job_t *j, uint8_t *rgba, uint32_t w, uint32_t 
     if (bgra) {
         scene_t s;
         scene_init(&s, j, bgra, w, h);
-        draw(&s, j, w, h);
+        paint(&s, j, w, h);
         // BGRA -> RGBA, the corners round (4 x 4 samples of a circle)
         float R = (float)radius;
         for (uint32_t y = 0; y < h; y++) {

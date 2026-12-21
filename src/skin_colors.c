@@ -50,6 +50,12 @@
 // files as "cursors:NAME", the styles as "cursors-NAME".
 #define CURSORS_DIR SL_RESOURCE_ROOT "/config/cursors"
 #define CURSORS_RECIPE CURSORS_DIR "/cursors.cfg"
+// The pointers of the user's (phase 19, step 7): their pictures, the files as
+// "pointers:NAME".
+#define POINTERS_DIR SL_RESOURCE_ROOT "/config/pointers"
+
+const char *const sl_pointer_states[SL_POINTER_STATES] = { "arrow", "hand", "text", "wait",
+                                                           "resize-h", "resize-v", "move", "no" };
 #define CACHE_DIR SL_RESOURCE_ROOT "/cache"
 #define CACHE_LIST CACHE_DIR "/skins.cfg"
 #define SKINS_MAX 5u
@@ -138,15 +144,28 @@ static uint64_t fnv(uint64_t h, const void *data, size_t n) {
 static int path_len(const char *p) { return (int)strlen(p); }
 
 // A recipe without its "cursor" lines, in place: its new length.
+static size_t drop_lines(char *text, size_t n, const char *kind, const char *name);
+
 static size_t drop_cursor_lines(char *text, size_t n) {
-    size_t out = 0;
+    return drop_lines(text, n, "cursor", NULL);
+}
+
+// The text without its lines "KIND NAME ..." (any NAME when name is NULL).
+static size_t drop_lines(char *text, size_t n, const char *kind, const char *name) {
+    size_t out = 0, kl = strlen(kind), nl = name ? strlen(name) : 0u;
     for (size_t at = 0; at < n;) {
         size_t end = at;
         while (end < n && text[end] != '\n') end++;
         size_t ws = at;
         while (ws < end && (text[ws] == ' ' || text[ws] == '\t')) ws++;
-        int cursor = end - ws >= 7u && !strncmp(text + ws, "cursor", 6) && (text[ws + 6] == ' ' || text[ws + 6] == '\t');
-        if (!cursor) {
+        int hit = end - ws > kl && !strncmp(text + ws, kind, kl) && (text[ws + kl] == ' ' || text[ws + kl] == '\t');
+        if (hit && name) {
+            size_t w = ws + kl;
+            while (w < end && (text[w] == ' ' || text[w] == '\t')) w++;
+            hit = end - w >= nl && !strncmp(text + w, name, nl) &&
+                  (w + nl == end || text[w + nl] == ' ' || text[w + nl] == '\t' || text[w + nl] == '\r');
+        }
+        if (!hit) {
             memmove(text + out, text + at, end - at);
             out += end - at;
             if (end < n) text[out++] = '\n';
@@ -233,6 +252,10 @@ static uint8_t *theme_read(void *user, const char *rel, size_t *len) {
         const char *n = rel + 8;
         if (!n[0] || n[0] == '.' || strchr(n, '/') || strchr(n, '\\') || strlen(n) > 63u) return NULL;
         snprintf(path, sizeof(path), CURSORS_DIR "/%s", n);
+    } else if (!strncmp(rel, "pointers:", 9)) {   // a pointer of the user's (phase 19, step 7)
+        const char *n = rel + 9;
+        if (!n[0] || n[0] == '.' || strchr(n, '/') || strchr(n, '\\') || strlen(n) > 63u) return NULL;
+        snprintf(path, sizeof(path), POINTERS_DIR "/%s", n);
     } else {
         if (!rel[0] || rel[0] == '.' || strchr(rel, '/') || strchr(rel, '\\') || strlen(rel) > 63u) return NULL;
         snprintf(path, sizeof(path), THEME_DIR "/%s", rel);
@@ -329,6 +352,65 @@ static void install(sl_ctx_t *ctx, sl_skin_t *next, uint64_t print, const char *
     skin_changed(ctx);
 }
 
+// One line at the end of text (n bytes of cap), if it fits.
+static size_t add_line(char *text, size_t n, size_t cap, const char *line) {
+    int w = snprintf(text + n, cap - n, "\n%s\n", line);
+    return (w > 0 && (size_t)w < cap - n) ? n + (size_t)w : n;
+}
+
+// What Settings' Theme tab puts over the theme (docs/skin-colors-plan.md,
+// phase 19, step 7), as recipe lines after the theme's: the titles' and the
+// monospace's faces, the clock's fonts (as Theme Editor writes them), a
+// pointer for each state given (the hot spot the user's, the size and the
+// style the system's), the window bar's layout. The lines they replace go
+// first (a font or a cursor is baked once).
+static size_t over_theme(const sl_ctx_t *ctx, char *text, size_t n, size_t cap, int *has, int *pointers) {
+    char line[160];
+    static const struct { const char *role; int which; } faces[] = {
+        { "ui-medium", 0 }, { "ui-semi", 0 }, { "mono", 1 }, { "mono-light", 1 }, { "mono-semi", 1 },
+    };
+    for (size_t i = 0; i < sizeof(faces) / sizeof(faces[0]); i++) {
+        const char *f = faces[i].which ? ctx->face_mono : ctx->face_titles;
+        if (!f[0]) continue;
+        snprintf(line, sizeof(line), "face %s system:%s", faces[i].role, f);
+        n = add_line(text, n, cap, line);
+        *has = 1;
+    }
+    if (ctx->face_clock[0]) {
+        static const struct { const char *name; unsigned px; } clock[] = {
+            { "clock-136", 136u }, { "clock-30", 30u }, { "mono-64", 64u }, { "ui-72-xlight", 72u },
+        };
+        for (size_t i = 0; i < sizeof(clock) / sizeof(clock[0]); i++) {
+            n = drop_lines(text, n, "font", clock[i].name);
+            snprintf(line, sizeof(line), "font %s system:%s %u digits", clock[i].name, ctx->face_clock, clock[i].px);
+            n = add_line(text, n, cap, line);
+        }
+        *has = 1;
+    }
+    for (uint32_t s = 0; s < SL_POINTER_STATES; s++) {
+        const char *p = ctx->pointer[s];
+        if (!p[0]) continue;
+        // "FILE SIZE HX HY" (checked when read): the numbers as they are
+        char file[64];
+        const char *sp = strchr(p, ' ');
+        if (!sp || (size_t)(sp - p) >= sizeof(file)) continue;
+        memcpy(file, p, (size_t)(sp - p));
+        file[sp - p] = '\0';
+        n = drop_lines(text, n, "cursor", sl_pointer_states[s]);
+        snprintf(line, sizeof(line), "cursor %s pointers:%s %s cursor", sl_pointer_states[s], file, sp + 1);
+        n = add_line(text, n, cap, line);
+        *has = 1;
+        *pointers = 1;
+    }
+    if (ctx->bar_layout[0]) {
+        snprintf(line, sizeof(line), "metrics window layout=%s", ctx->bar_layout);
+        n = add_line(text, n, cap, line);
+        *has = 1;
+    }
+    text[n] = '\0';
+    return n;
+}
+
 void sl_skin_colors_apply(sl_ctx_t *ctx) {
     if (!ctx || !ctx->skin_loaded) return;
     uint8_t night = sl_ui_runtime_night();
@@ -384,6 +466,10 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
         }
         has_theme = 1;
     }
+    // Over the theme (phase 19, step 7): what Settings gives for one role or
+    // one state goes after the theme's own lines, the lines it replaces out.
+    int pointers = 0;
+    tn = over_theme(ctx, theme, tn, sizeof(theme), &has_theme, &pointers);
     // The letters the atlases lack come from these faces' files.
     uint64_t gprint = fnv(fnv(1469598103934665603ull, recipe, rn), theme, tn);
     if (gprint != g_glyph_print) {
@@ -411,6 +497,7 @@ void sl_skin_colors_apply(sl_ctx_t *ctx) {
     if (has_theme) print = fnv(print, theme, tn);
     if (theme_file) print = theme_files_print(print, THEME_DIR);
     if (ctx->cursor_set[0] && strcmp(ctx->cursor_set, "peos") != 0) print = theme_files_print(print, CURSORS_DIR);
+    if (pointers) print = theme_files_print(print, POINTERS_DIR);
     g_want = print;
     if (g_overlay_on && print == g_overlay_print) return;   // this one already
     // being baked: the thread writes the cache before it is done, and puts

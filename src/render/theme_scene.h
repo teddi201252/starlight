@@ -58,3 +58,9 @@ int sl_theme_piece(const sl_scene_job_t *j, const char *entry, const char *contr
 int sl_theme_text(const sl_scene_job_t *j, const char *font, const char *text, const uint8_t ink[3],
                   const uint8_t ground[3], uint8_t *rgba, uint32_t W, uint32_t H, uint32_t *used, char *err,
                   size_t err_cap);
+// The top of a window on the wallpaper (design/impostazioni, "La barra
+// delle finestre"): the window from side px in on each side and top px
+// down, running past the bottom, with its bar as Starlight draws it
+// (j->words.title its title). Settings' window bar. 0, or -1 (err).
+int sl_theme_window_top(const sl_scene_job_t *j, uint8_t *rgba, uint32_t w, uint32_t h, uint32_t radius,
+                        uint32_t side, uint32_t top, char *err, size_t err_cap);

@@ -6,6 +6,12 @@
 #include "render/skin.h"
 #include "render/upscale.h"
 
+// The pointer states Settings lets the user give a picture of their own
+// (phase 19, step 7), in the order of sl_pointer_states: the skin's cursor
+// names.
+#define SL_POINTER_STATES 8u
+extern const char *const sl_pointer_states[SL_POINTER_STATES];
+
 typedef struct {
     peos_fb_info_t fb;
     uint8_t *frame;
@@ -49,6 +55,15 @@ typedef struct {
     // ("Inter.ttf", in /starlight/fonts or the skin's) for every ui face;
     // empty: the skin's own.
     char ui_face[64];
+    // Over the theme (Settings' Theme tab, docs/skin-colors-plan.md phase 19
+    // step 7), each empty for the theme's own: the titles', the clock's and
+    // the monospace's font (a file as ui_face); a pointer of the user's for
+    // each of sl_pointer_states ("FILE SIZE HX HY", the file in
+    // /starlight/config/pointers, the hot spot in its own units); the window
+    // bar's layout= (render/win_bar.h).
+    char face_titles[64], face_clock[64], face_mono[64];
+    char pointer[SL_POINTER_STATES][96];
+    char bar_layout[64];
     char keyboard_layout_path[160];
     uint32_t display_width;
     uint32_t display_height;
