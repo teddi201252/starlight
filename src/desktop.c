@@ -104,6 +104,7 @@ static struct {
     uint8_t ready;
     const slsk_font_t *bar, *bar_bold, *digits, *day, *date, *cal_title, *cal, *cal_bold;
     const slsk_entry_t *logo, *wifi, *volume, *globe;
+    const slsk_entry_t *topbar;   // the skin's own top bar ("topbar-a", "topbar-n-a"), or none: the wallpaper
     // the network in the top bar (design: "La rete nella barra in alto")
     const slsk_entry_t *wifi_off, *cable, *cable_off;
     const slsk_entry_t *battery[5], *battery_charge;   // bar-battery-0..4 (empty .. full), charging
@@ -334,8 +335,13 @@ static int sl_desk_ready(sl_ctx_t *ctx) {
     if (g_desk.ready) return g_desk.ready == 1u;
     g_desk.ready = 2u;
     if (!ctx->skin_loaded) return 0;
-    g_desk.bar = sl_desk_font(ctx, "ui-14");
-    g_desk.bar_bold = sl_desk_font(ctx, "ui-15-mid");
+    // the top bar's fonts: the skin's own for it (bar-text, bar-text-bold), else the interface's
+    g_desk.bar = sl_desk_font(ctx, "bar-text");
+    g_desk.bar_bold = sl_desk_font(ctx, "bar-text-bold");
+    if (!g_desk.bar) g_desk.bar = sl_desk_font(ctx, "ui-14");
+    if (!g_desk.bar_bold) g_desk.bar_bold = sl_desk_font(ctx, "ui-15-mid");
+    g_desk.topbar = sl_skin_find(&ctx->skin, sl_ui_runtime_night() ? "topbar-n-a" : "topbar-a");
+    if (!g_desk.topbar && sl_ui_runtime_night()) g_desk.topbar = sl_skin_find(&ctx->skin, "topbar-a");
     g_desk.digits = sl_desk_font(ctx, "clock-136");
     g_desk.day = sl_desk_font(ctx, "mono-32");
     g_desk.date = sl_desk_font(ctx, "mono-30-light");
@@ -481,7 +487,14 @@ static void sl_desk_draw_bar(sl_ctx_t *ctx, const struct tm *now) {
     sl_desk_clear(ctx, &g_desk.bar_r);
     sl_target_t t = sl_desk_target(ctx, &g_desk.bar_r);
     uint8_t ink[3], muted[3];
-    sl_desk_colors(g_desk.dark_bar, ink, muted);
+    const slsk_entry_t *tb = g_desk.topbar;
+    if (tb) {   // the skin's bar over the wallpaper; its text as the mode (a light bar by day)
+        sl_blit_sprite(&t, tb, sl_skin_data(&ctx->skin, tb), g_desk.bar_r.x - tb->pad_l, g_desk.bar_r.y - tb->pad_t,
+                       g_desk.bar_r.w + tb->pad_l + tb->pad_r, g_desk.bar_r.h + tb->pad_t + tb->pad_b);
+        sl_desk_colors(sl_ui_runtime_night(), ink, muted);
+    } else {
+        sl_desk_colors(g_desk.dark_bar, ink, muted);
+    }
     int32_t cy = (int32_t)SL_DESK_BAR_H / 2;
     int32_t text_base = cy + 5;
 

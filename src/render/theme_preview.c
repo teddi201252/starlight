@@ -7,6 +7,7 @@
 
 #include "render/blit.h"
 #include "render/skin_theme.h"
+#include "render/win_bar.h"
 
 #define SCALE 6u        // drawn at full size, then shrunk this much
 #define CORNER 12u      // the miniature's corners, in its pixels
@@ -77,13 +78,44 @@ static void draw(const sl_skin_t *base, int night, uint8_t *bgra, uint32_t W, ui
     const slsk_entry_t *tb = piece(base, "titlebar-a", "titlebar-n-a", night);
     if (tb) sprite(&t, base, tb, wx + barx, wy + padt, (uint32_t)(ww - 2 * barx), (uint32_t)barh);
     const slsk_entry_t *b = piece(base, "win-btn-a", "win-btn-n-a", night);
+    const slsk_entry_t *bc = piece(base, "win-btn-close-a", "win-btn-close-n-a", night);
     static const char *const glyphs[3] = { "win-close", "win-min", "win-max" };
     int right = !strcmp(side, "right");
-    for (int i = 0; i < 3; i++) {
-        int32_t bx = right ? wx + ww - padx - btn - i * (btn + gap) : wx + padx + i * (btn + gap);
-        int32_t by = wy + padt + (barh - btn) / 2;
-        sprite(&t, base, b, bx, by, (uint32_t)btn, (uint32_t)btn);
-        glyph(&t, base, glyphs[right ? 2 - i : i], bx + btn / 2, by + btn / 2, ink);
+    // a box may be lower than it is wide (btn_h, phase 16)
+    int32_t btnh = strcmp(sl_skin_metric_word(base, "window", "btn_shape", "circle"), "box")
+                       ? btn
+                       : sl_skin_metric_int(base, "window", "btn_h", btn);
+    if (btnh < 8 || btnh > barh) btnh = btn;
+    int32_t bxin = sl_skin_metric_int(base, "window", "btn_x", padx);
+    // where window.c puts them (render/win_bar.c): layout=, or the older keys
+    sl_bar_layout_t lay;
+    const char *lw = sl_skin_metric_word(base, "window", "layout", NULL);
+    if (!lw || !sl_bar_layout_parse(lw, &lay, NULL)) {
+        int8_t order[3];
+        uint8_t nb = 0u;
+        for (const char *p = sl_skin_metric_word(base, "window", "order", "close,min,max"); *p && nb < 3u;) {
+            int g = !strncmp(p, "close", 5) ? SL_BAR_CLOSE : !strncmp(p, "min", 3) ? SL_BAR_MIN
+                    : !strncmp(p, "max", 3) ? SL_BAR_MAX : -1;
+            int dup = 0;
+            for (uint8_t k = 0u; k < nb; k++) dup |= order[k] == g;
+            if (g >= 0 && !dup) order[nb++] = (int8_t)g;
+            const char *c = strchr(p, ',');
+            if (!c) break;
+            p = c + 1;
+        }
+        sl_bar_layout_keys(&lay, right, !strcmp(sl_skin_metric_word(base, "window", "title", "center"), "left"),
+                           strcmp(sl_skin_metric_word(base, "window", "accent_dot", "yes"), "no") != 0, order, nb);
+    }
+    sl_bar_sizes_t z = { (uint32_t)padx, (uint32_t)btn, (uint32_t)gap, (uint32_t)bxin,
+                         (uint32_t)sl_skin_metric_int(base, "window", "title_x", padx) };
+    sl_bar_place_t pl;
+    sl_bar_place(&lay, &z, (uint32_t)ww, &pl);
+    int32_t by = wy + padt + (barh - btnh) / 2;
+    for (int g = SL_BAR_CLOSE; g <= SL_BAR_MAX; g++) {
+        if (!pl.on[g]) continue;
+        int32_t bx = wx + pl.x[g];
+        sprite(&t, base, g == SL_BAR_CLOSE && bc ? bc : b, bx, by, (uint32_t)btn, (uint32_t)btnh);
+        glyph(&t, base, glyphs[g], bx + btn / 2, by + btnh / 2, ink);
     }
     // a few lines of text, faint: what a window holds
     int32_t lx = wx + padx + 8, ly = wy + padt + barh + 34;

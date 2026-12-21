@@ -3386,7 +3386,7 @@ static void sl_window_set_pressed(sl_ctx_t *ctx, sl_window_t *win, int b) {
     win->next_render_ns = 0ull;
     uint32_t bx, by;
     sl_window_button_rect(win, shown, &bx, &by);
-    sl_dirty_add(ctx, bx, by, SL_WIN_BTN, SL_WIN_BTN);
+    sl_dirty_add(ctx, bx, by, SL_WIN_BTN, SL_WIN_BTN_H);
 }
 
 // Title bar buttons of the focused window: close, minimize, maximize. The
@@ -4802,9 +4802,12 @@ void sl_windows_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
     (void)ctx;
     if (!l || g_focused_window >= g_window_count || g_windows[g_focused_window].minimized) return;
     for (int b = SL_WIN_BTN_CLOSE; b <= SL_WIN_BTN_MAX; b++) {
+        int have = 0;   // only the buttons the skin's bar has
+        for (uint8_t i = 0u; i < g_sl_win.nbtn; i++) have |= g_sl_win.order[i] == b;
+        if (!have) continue;
         uint32_t bx, by;
         sl_window_button_rect(&g_windows[g_focused_window], b, &bx, &by);
-        sl_focus_add(l, (int32_t)bx, (int32_t)by, SL_WIN_BTN, SL_WIN_BTN, SL_WIN_BTN / 2u, 4u,
+        sl_focus_add(l, (int32_t)bx, (int32_t)by, SL_WIN_BTN, SL_WIN_BTN_H, SL_WIN_BTN_H / 2u, 4u,
                      SL_FOCUS_ID(SL_FOCUS_SRC_WIN, (uint32_t)b));
     }
 }

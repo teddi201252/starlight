@@ -17,7 +17,10 @@ typedef int (*sl_app_on_close_request_fn)(void *userdata);
 // shown again (SLUI SDK 1.0.29, "EVENT ACTIVE").
 typedef void (*sl_app_on_active_fn)(void *userdata, int active, int minimized);
 
+#include "render/win_bar.h"
+
 enum { SL_WIN_BTN_CLOSE = 0, SL_WIN_BTN_MIN = 1, SL_WIN_BTN_MAX = 2, SL_WIN_BTN_NONE = -1 };
+enum { SL_WIN_ITEM_DOT = SL_BAR_DOT, SL_WIN_ITEM_TITLE = SL_BAR_TITLE };   // the bar's other items (layout=)
 
 // The frame's measures, from the skin's "metrics window" (docs/
 // skin-colors-plan.md, phase 9); the system's skin gives the Soft UI frame
@@ -29,6 +32,9 @@ enum { SL_WIN_BTN_CLOSE = 0, SL_WIN_BTN_MIN = 1, SL_WIN_BTN_MAX = 2, SL_WIN_BTN_
 enum { SL_WIN_INACTIVE_DOT = 0, SL_WIN_INACTIVE_BUTTONS = 1, SL_WIN_INACTIVE_NONE = 2 };
 typedef struct {
     uint32_t radius, bar, pad_x, pad_top, pad_bottom, body_gap, btn, btn_gap;
+    uint32_t btn_h;              // a box button's height (btn is its width); a round one is btn x btn
+    uint32_t btn_x;              // the outermost button's distance from its side (pad_x if not said)
+    uint32_t title_x;            // with title=left and no dot opposite: the title's distance from that side
     uint32_t bar_x;              // the title bar sprite's inset from the sides (with "titlebar" in the skin)
     uint8_t buttons_right;       // the buttons on the right, the accent dot on the left
     uint8_t title_left;          // the title beside the buttons, not centred
@@ -37,6 +43,10 @@ typedef struct {
     uint8_t btn_round;           // round buttons (their hit is a circle), else boxes
     uint8_t nbtn;                // how many buttons, in order[]
     int8_t order[3];             // SL_WIN_BTN_*, from the side they are on inwards
+    // The bar from left to right (render/win_bar.h, docs/skin-colors-plan.md,
+    // phase 17): the skin's layout=LEFT:MIDDLE:RIGHT, or the same made from
+    // buttons, order, title and accent_dot.
+    sl_bar_layout_t lay;
     // From the body's sprite: inside this inset the window is opaque (the
     // compositor draws nothing under it), and the inside (pearl, title bar,
     // app) is what the window's cache keeps. see_through: the body itself
@@ -56,6 +66,7 @@ extern sl_win_metrics_t g_sl_win;
 #define SL_WIN_PAD_BOTTOM (g_sl_win.pad_bottom)
 #define SL_WIN_OPAQUE_INSET (g_sl_win.inset)
 #define SL_WIN_BTN (g_sl_win.btn)
+#define SL_WIN_BTN_H (g_sl_win.btn_h)
 #define SL_WIN_BTN_GAP (g_sl_win.btn_gap)
 // What the frame adds around the body: a window asked for W x H by an app
 // gets this much more so that its body keeps W-4 x H-23 as before.

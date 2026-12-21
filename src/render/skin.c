@@ -48,7 +48,7 @@ static int metric_text_ok(const char *t, uint32_t cap, int word) {
         char c = t[i];
         if (c == '\0') return word || i > 0;
         int ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' ||
-                 (word && (c == ',' || c == '.' || c == '-'));
+                 (word && (c == ',' || c == '.' || c == '-' || c == ':'));
         if (!ok) return 0;
     }
     return 0;

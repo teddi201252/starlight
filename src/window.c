@@ -25,9 +25,11 @@
 // The frame's measures: the Soft UI ones until the skin's are read.
 sl_win_metrics_t g_sl_win = {
     .radius = 32u, .bar = 40u, .pad_x = 22u, .pad_top = 18u, .pad_bottom = 22u, .body_gap = 18u,
-    .btn = 28u, .btn_gap = 10u, .bar_x = 0u, .buttons_right = 0u, .title_left = 0u,
+    .btn = 28u, .btn_gap = 10u, .btn_h = 28u, .btn_x = 22u, .title_x = 22u, .bar_x = 0u, .buttons_right = 0u, .title_left = 0u,
     .inactive = SL_WIN_INACTIVE_DOT, .accent_dot = 1u, .btn_round = 1u, .nbtn = 3u,
     .order = { SL_WIN_BTN_CLOSE, SL_WIN_BTN_MIN, SL_WIN_BTN_MAX }, .inset = 10u, .see_through = 0u,
+    .lay = { .nside = { 3u, 1u }, .side = { { SL_WIN_BTN_CLOSE, SL_WIN_BTN_MIN, SL_WIN_BTN_MAX }, { SL_WIN_ITEM_DOT } },
+             .title_mid = 1u, .nbtn = 3u, .btn = { SL_WIN_BTN_CLOSE, SL_WIN_BTN_MIN, SL_WIN_BTN_MAX } },
 };
 
 // Skin entries the frame uses, looked up once.
@@ -35,6 +37,8 @@ static struct {
     uint8_t ready;
     const slsk_entry_t *body_active, *body_inactive;
     const slsk_entry_t *btn, *btn_down;
+    const slsk_entry_t *close, *close_down;          // "win-btn-close", if the skin has one
+    uint8_t ink[3][3];                               // the glyphs' colours (control win-glyph...)
     const slsk_entry_t *bar_active, *bar_inactive;   // "titlebar", if the skin has one
     uint32_t theme_version;          // the sprites below are this theme's
     const slsk_entry_t *glyph[3], *dot;
@@ -95,6 +99,13 @@ static void sl_window_metrics_read(const sl_skin_t *s) {
     m.title_left = win_word(s, "title", "left", "center", 0u);
     m.accent_dot = win_word(s, "accent_dot", "yes", "no", 1u);
     m.btn_round = win_word(s, "btn_shape", "circle", "box", 1u);
+    // a box may be lower than it is wide (btn_h); a circle is as tall as wide
+    m.btn_h = m.btn_round ? m.btn : win_metric(s, "btn_h", m.btn, 8u, 96u);
+    if (m.btn_h > m.bar) m.btn_h = m.bar;
+    // the buttons and a title beside the edge further in than the body (room
+    // for the frame's own drawing, Acciaio's screws)
+    m.btn_x = win_metric(s, "btn_x", m.pad_x, 0u, 96u);
+    m.title_x = win_metric(s, "title_x", m.pad_x, 0u, 96u);
     const char *in = sl_skin_metric_word(s, "window", "inactive", "dot");
     m.inactive = !strcmp(in, "buttons") ? SL_WIN_INACTIVE_BUTTONS
                  : !strcmp(in, "none")  ? SL_WIN_INACTIVE_NONE
@@ -114,6 +125,16 @@ static void sl_window_metrics_read(const sl_skin_t *s) {
         if (!c) break;
         p = c + 1;
     }
+    // the bar from left to right: the skin's layout=, else from the keys above
+    const char *lw = sl_skin_metric_word(s, "window", "layout", NULL);
+    const char *why = NULL;
+    if (!lw || !sl_bar_layout_parse(lw, &m.lay, &why)) {
+        if (lw) printf("starlight: window layout=%s: %s; the bar as the other keys say\n", lw, why);
+        sl_bar_layout_keys(&m.lay, m.buttons_right, m.title_left, m.accent_dot, m.order, m.nbtn);
+    }
+    // the buttons there are, for the loops that draw and hit them
+    m.nbtn = m.lay.nbtn;
+    for (uint8_t i = 0u; i < m.nbtn; i++) m.order[i] = m.lay.btn[i];
     // Where the body is opaque: on a window of a good size, from the middle
     // of each side inwards until the alpha is full, then the same inset
     // grown until its corners are full too (the rounded corners). None at
@@ -146,9 +167,12 @@ static void sl_window_metrics_read(const sl_skin_t *s) {
                                    body_alpha(s, e, W, H, W - 1u - inset, H - 1u - inset) < 255u))
                 inset++;
         }
-        // never past the title bar or the body: they are drawn inside it
-        uint32_t room = m.pad_x < m.pad_top ? m.pad_x : m.pad_top;
-        if (m.pad_bottom < room) room = m.pad_bottom;
+        // never past the body, which is drawn inside it, nor below the title
+        // bar. Past the bar's top it may go: the body sprite then carries
+        // the top of the bar (a frame whose bar starts at its edge, with
+        // corners cut further in than that, as Acciaio's).
+        uint32_t room = m.pad_x < m.pad_bottom ? m.pad_x : m.pad_bottom;
+        if (m.pad_top + m.bar < room) room = m.pad_top + m.bar;
         m.inset = inset < room ? inset : room;
     }
     g_sl_win = m;
@@ -161,8 +185,12 @@ static int sl_window_frame_ready(sl_ctx_t *ctx) {
     if (!ctx->skin_loaded) return 0;
     const sl_skin_t *s = &ctx->skin;
     uint8_t night = sl_ui_runtime_night();
-    const slsk_entry_t *ta = sl_skin_find(s, "ui-16-mid");
-    const slsk_entry_t *ti = sl_skin_find(s, "ui-16");
+    // the title's fonts: the skin's own for titles (win-title, win-title-flat),
+    // else the interface's
+    const slsk_entry_t *ta = sl_skin_find(s, "win-title");
+    const slsk_entry_t *ti = sl_skin_find(s, "win-title-flat");
+    if (!ta) ta = sl_skin_find(s, "ui-16-mid");
+    if (!ti) ti = ta != sl_skin_find(s, "ui-16-mid") ? ta : sl_skin_find(s, "ui-16");
     g_frame.body_active = sl_skin_find(s, night ? "window-n-a" : "window-a");
     g_frame.body_inactive = sl_skin_find(s, night ? "window-flat-n-a" : "window-flat-a");
     g_frame.btn = sl_skin_find(s, night ? "win-btn-n-a" : "win-btn-a");
@@ -170,6 +198,21 @@ static int sl_window_frame_ready(sl_ctx_t *ctx) {
     g_frame.bar_active = sl_skin_find(s, night ? "titlebar-n-a" : "titlebar-a");
     g_frame.bar_inactive = sl_skin_find(s, night ? "titlebar-flat-n-a" : "titlebar-flat-a");
     if (!g_frame.bar_inactive) g_frame.bar_inactive = g_frame.bar_active;
+    g_frame.close = sl_skin_find(s, night ? "win-btn-close-n-a" : "win-btn-close-a");
+    g_frame.close_down = sl_skin_find(s, night ? "win-btn-close-down-n-a" : "win-btn-close-down-a");
+    if (!g_frame.close_down) g_frame.close_down = g_frame.close;
+    // The glyphs' colours: the theme's ink, or the skin's (control win-glyph,
+    // win-glyph-close: a white cross on a red button).
+    static const char *const ink_names[3] = { "win-glyph-close", "win-glyph-min", "win-glyph-max" };
+    sl_surf_style_t ink = { 0 };
+    const sl_ui_color_t *tp = sl_ui_runtime_color(SL_UI_COLOR_TEXT_PRIMARY);
+    ink.fill_r = tp->r, ink.fill_g = tp->g, ink.fill_b = tp->b;
+    sl_skin_style("win-glyph", &ink);
+    for (int b = 0; b < 3; b++) {
+        sl_surf_style_t one = ink;
+        sl_skin_style(ink_names[b], &one);
+        g_frame.ink[b][0] = one.fill_r, g_frame.ink[b][1] = one.fill_g, g_frame.ink[b][2] = one.fill_b;
+    }
     g_frame.glyph[SL_WIN_BTN_CLOSE] = sl_skin_find(s, "win-close");
     g_frame.glyph[SL_WIN_BTN_MIN] = sl_skin_find(s, "win-min");
     g_frame.glyph[SL_WIN_BTN_MAX] = sl_skin_find(s, "win-max");
@@ -296,28 +339,20 @@ void sl_window_dirty_body(const sl_ctx_t *ctx, sl_window_t *win) {
     if (w && h) sl_dirty_add(ctx, x, y, w, h);
 }
 
-// Where a button is in the skin's order (-1: the skin has no such button).
-static int sl_window_button_slot(int button) {
-    for (uint8_t i = 0u; i < g_sl_win.nbtn; i++) {
-        if (g_sl_win.order[i] == button) return (int)i;
-    }
-    return -1;
-}
-
-// The room the buttons take on their side, from the window's edge.
-static uint32_t sl_window_buttons_room(void) {
-    uint32_t n = g_sl_win.nbtn;
-    return n ? SL_WIN_PAD_X + n * SL_WIN_BTN + (n - 1u) * SL_WIN_BTN_GAP : SL_WIN_PAD_X;
+// Where the bar's items are (render/win_bar.c), on a window this wide.
+typedef sl_bar_place_t sl_win_bar_t;
+static void sl_window_bar(uint32_t W, sl_win_bar_t *b) {
+    sl_bar_sizes_t z = { SL_WIN_PAD_X, SL_WIN_BTN, SL_WIN_BTN_GAP, g_sl_win.btn_x, g_sl_win.title_x };
+    sl_bar_place(&g_sl_win.lay, &z, W, b);
 }
 
 void sl_window_button_rect(const sl_window_t *win, int button, uint32_t *x, uint32_t *y) {
-    int slot = sl_window_button_slot(button);
-    if (slot < 0) slot = 0;   // not in this skin: never drawn nor hit (sl_window_button_at)
-    uint32_t step = (uint32_t)slot * (SL_WIN_BTN + SL_WIN_BTN_GAP);
-    // from the side they are on inwards: on the right the first is the outermost
-    if (g_sl_win.buttons_right) *x = win->x + win->width - SL_WIN_PAD_X - SL_WIN_BTN - step;
-    else *x = win->x + SL_WIN_PAD_X + step;
-    *y = win->y + SL_WIN_PAD_TOP + (SL_WIN_BAR_H - SL_WIN_BTN) / 2u;
+    sl_win_bar_t b;
+    sl_window_bar(win->width, &b);
+    // a button the skin does not have is never drawn nor hit (sl_window_button_at)
+    int32_t bx = (button >= 0 && button <= SL_WIN_BTN_MAX && b.on[button]) ? b.x[button] : 0;
+    *x = (uint32_t)((int32_t)win->x + bx);
+    *y = win->y + SL_WIN_PAD_TOP + (SL_WIN_BAR_H - SL_WIN_BTN_H) / 2u;
 }
 
 // Maximize is off on a window of a fixed size (drawn faded, not pressed).
@@ -336,7 +371,7 @@ int sl_window_button_at(const sl_window_t *win, uint32_t x, uint32_t y) {
         uint32_t bx, by;
         sl_window_button_rect(win, b, &bx, &by);
         if (!g_sl_win.btn_round) {   // a box
-            if (x >= bx && y >= by && x < bx + SL_WIN_BTN && y < by + SL_WIN_BTN) return b;
+            if (x >= bx && y >= by && x < bx + SL_WIN_BTN && y < by + SL_WIN_BTN_H) return b;
             continue;
         }
         // A circle: the corners of its box are not the button.
@@ -606,35 +641,38 @@ static void sl_window_draw_inside(sl_window_t *win) {
             sl_window_button_rect(win, b, &bx, &by);
             const slsk_entry_t *g = g_frame.glyph[b];
             int32_t gx = (int32_t)bx + ((int32_t)SL_WIN_BTN - (int32_t)g->width) / 2;
-            int32_t gy = (int32_t)by + ((int32_t)SL_WIN_BTN - (int32_t)g->height) / 2;
+            int32_t gy = (int32_t)by + ((int32_t)SL_WIN_BTN_H - (int32_t)g->height) / 2;
             if (show_btns) {
-                const slsk_entry_t *bs = (win->pressed_btn == b) ? g_frame.btn_down : g_frame.btn;
-                sl_draw_skin(ctx, bs, (int32_t)bx, (int32_t)by, SL_WIN_BTN, SL_WIN_BTN);
+                uint8_t down = win->pressed_btn == b;
+                const slsk_entry_t *bs = down ? g_frame.btn_down : g_frame.btn;
+                if (b == SL_WIN_BTN_CLOSE && g_frame.close) bs = down ? g_frame.close_down : g_frame.close;
+                sl_draw_skin(ctx, bs, (int32_t)bx, (int32_t)by, SL_WIN_BTN, SL_WIN_BTN_H);
                 uint8_t a = sl_window_button_off(win, b) ? 80u : (win->focused ? 255u : 150u);
-                sl_blit_mask(&t, sl_skin_data(&ctx->skin, g), g->width, g->height, g->width, gx, gy, SL_WIN_INK, a);
+                sl_blit_mask(&t, sl_skin_data(&ctx->skin, g), g->width, g->height, g->width, gx, gy, g_frame.ink[b][0],
+                             g_frame.ink[b][1], g_frame.ink[b][2], a);
             } else {
                 const slsk_entry_t *d = g_frame.dot;
                 sl_blit_mask(&t, sl_skin_data(&ctx->skin, d), d->width, d->height, d->width,
                              (int32_t)bx + ((int32_t)SL_WIN_BTN - (int32_t)d->width) / 2,
-                             (int32_t)by + ((int32_t)SL_WIN_BTN - (int32_t)d->height) / 2, SL_WIN_DOT_OFF, 255u);
+                             (int32_t)by + ((int32_t)SL_WIN_BTN_H - (int32_t)d->height) / 2, SL_WIN_DOT_OFF, 255u);
             }
         }
-        // The room of the buttons on their side, of the accent dot on the other.
-        uint32_t btn_room = sl_window_buttons_room() + 12u;
-        uint32_t dot_room = g_sl_win.accent_dot ? SL_WIN_PAD_X + 10u + 12u : SL_WIN_PAD_X;
-        uint32_t left = g_sl_win.buttons_right ? dot_room : btn_room;
-        uint32_t right = g_sl_win.buttons_right ? btn_room : dot_room;
-        // Title: centred on the window if it fits there, else centred between
-        // the buttons and the dot; or beside the buttons (the skin's
-        // "title=left": after them on the left, before the dot with them on
-        // the right). Cut if even that is too narrow.
+        // The title in its room (the bar's layout): centred on the window if
+        // it fits there, else centred in the room; or at the room's left or
+        // right edge. Cut if even that is too narrow.
+        sl_win_bar_t bar_l;
+        sl_window_bar(win->width, &bar_l);
         const slsk_font_t *f = win->focused ? g_frame.title_active : g_frame.title_inactive;
         uint32_t tw = sl_text_width(f, title);
-        if (win->width > left + right) {
+        uint32_t left = bar_l.tl > 0 ? (uint32_t)bar_l.tl : 0u;
+        uint32_t right = bar_l.tr > 0 && (uint32_t)bar_l.tr < win->width ? win->width - (uint32_t)bar_l.tr : 0u;
+        if (bar_l.title && win->width > left + right) {
             uint32_t room = win->width - left - right;
             uint32_t off;
-            if (g_sl_win.title_left) {
+            if (bar_l.title == 1u) {
                 off = left;
+            } else if (bar_l.title == 3u) {
+                off = room > tw ? win->width - right - tw : left;
             } else {
                 off = (win->width > tw) ? (win->width - tw) / 2u : 0u;
                 if (off < left || off + tw > win->width - right) off = left + (room > tw ? (room - tw) / 2u : 0u);
@@ -646,8 +684,8 @@ static void sl_window_draw_inside(sl_window_t *win) {
             if (win->focused) sl_text_draw(&tt, f, (int32_t)(win->x + off), base, title, SL_WIN_INK);
             else sl_text_draw(&tt, f, (int32_t)(win->x + off), base, title, SL_WIN_MUTED);
         }
-        if (win->focused && g_sl_win.accent_dot) {   // the accent dot, from the theme, opposite the buttons
-            uint32_t dx = g_sl_win.buttons_right ? win->x + SL_WIN_PAD_X : win->x + win->width - SL_WIN_PAD_X - 10u;
+        if (win->focused && bar_l.on[SL_WIN_ITEM_DOT]) {   // the accent dot, from the theme, where the layout puts it
+            uint32_t dx = (uint32_t)((int32_t)win->x + bar_l.x[SL_WIN_ITEM_DOT]);
             sl_ui_ctx_surface(ctx, SL_UI_SURF_NEON_DOT, dx, win->y + SL_WIN_PAD_TOP + (SL_WIN_BAR_H - 10u) / 2u, 10u,
                               10u, 5u);
         }

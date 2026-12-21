@@ -46,7 +46,7 @@ enum {
 typedef struct {
     char key[SLSK_METRIC_KEY_MAX];     // [a-z0-9_], NUL-terminated
     int32_t value;
-    char word[SLSK_METRIC_WORD_MAX];   // [a-z0-9_,.-], NUL-terminated; "" for a number
+    char word[SLSK_METRIC_WORD_MAX];   // [a-z0-9_,.:-], NUL-terminated; "" for a number
 } slsk_metric_t;
 
 // A surface of the apps' controls ("control KIND ..." in skin.cfg,

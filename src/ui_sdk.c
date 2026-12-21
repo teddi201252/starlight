@@ -236,6 +236,22 @@ static void sl_ui_text_tok(sl_ui_ctx_t *ui, uint32_t x, uint32_t y, const char *
     sl_draw_text_px(ui->ctx, x, y, text, c->r, c->g, c->b, ui->font_px);
 }
 
+// The text on a night surface (a primary button, the chosen segment): the
+// theme's neon, or the skin's own (control night-text: white on Acciaio's
+// red, phase 16 of docs/skin-colors-plan.md).
+static void sl_ui_text_night(sl_ui_ctx_t *ui, uint32_t x, uint32_t y, const char *text) {
+    const sl_ui_color_t *n = sl_ui_theme_color(ui, SL_UI_COLOR_NEON);
+    sl_surf_style_t st = { 0 };
+    st.fill_r = n->r, st.fill_g = n->g, st.fill_b = n->b;
+    sl_skin_style("night-text", &st);
+    const slsk_font_t *f = sl_ui_face(ui);
+    if (f) {
+        (void)sl_draw_text_face(ui->ctx, f, (int32_t)x, (int32_t)(y + sl_ui_cap(f)), text, st.fill_r, st.fill_g, st.fill_b);
+        return;
+    }
+    sl_draw_text_px(ui->ctx, x, y, text, st.fill_r, st.fill_g, st.fill_b, ui->font_px);
+}
+
 static uint32_t sl_ui_text_width(const sl_ui_ctx_t *ui, const char *text) {
     const slsk_font_t *f = sl_ui_face(ui);
     if (f) return sl_text_width(f, text);
@@ -295,6 +311,15 @@ static void sl_ui_text_cells(sl_ui_ctx_t *ui, uint32_t x, uint32_t y, const char
 static uint32_t sl_ui_text_center_y(const sl_ui_ctx_t *ui, uint32_t y, uint32_t h) {
     const slsk_font_t *f = sl_ui_face(ui);
     uint32_t fh = f ? sl_ui_cap(f) : sl_ui_font_h(ui);
+    return y + ((h > fh) ? ((h - fh) / 2u) : 0u);
+}
+
+// The top of a field's mono cell (sl_ui_text_cells: the baseline at
+// top + 1 + ascent, the cell ascent + descent + 2 tall) with the cell in the
+// middle of the field: its real ascent and descent, not the capitals of the
+// proportional face, which put the text a few pixels low.
+static uint32_t sl_ui_cell_center_y(const sl_ui_ctx_t *ui, uint32_t y, uint32_t h) {
+    uint32_t fh = sl_ui_font_h(ui);
     return y + ((h > fh) ? ((h - fh) / 2u) : 0u);
 }
 
@@ -639,7 +664,7 @@ static void sl_ui_text_input_copy_point(const sl_ui_ctx_t *ui,
     fw = sl_ui_font_w(ui);
     vis_chars = (w > 12u) ? ((w - 12u) / fw) : 0u;
     text_x = x + 6u;
-    text_y = sl_ui_text_center_y(ui, y, h);
+    text_y = sl_ui_cell_center_y(ui, y, h);
     input_caret_pos = ui->text_caret_pos;
     start = ui->text_input_scroll_col;
     if (start > len) start = len;
@@ -839,8 +864,8 @@ uint8_t sl_ui_button_primary_state(sl_ui_ctx_t *ui, uint32_t id,
     {
         uint32_t tw = sl_ui_text_width(ui, text);
         uint32_t tx = (tw + 12u < w) ? x + (w - tw) / 2u : x + 6u;
-        sl_ui_text_tok(ui, tx, sl_ui_text_center_y(ui, y, h), text,
-                       enabled ? SL_UI_COLOR_NEON : SL_UI_COLOR_TEXT_DISABLED);
+        if (enabled) sl_ui_text_night(ui, tx, sl_ui_text_center_y(ui, y, h), text);
+        else sl_ui_text_tok(ui, tx, sl_ui_text_center_y(ui, y, h), text, SL_UI_COLOR_TEXT_DISABLED);
     }
     if (!enabled && active) ui->active_id = 0u;
     if (enabled && ui->mouse_released && active) {
@@ -1252,17 +1277,19 @@ uint8_t sl_ui_segment_state(sl_ui_ctx_t *ui, uint32_t id,
         char label[64];
         sl_ui_pipe_option(options_pipe, i, label, sizeof(label));
         sl_ui_color_token_t tok = SL_UI_COLOR_TEXT_SECONDARY;
+        uint8_t night = 0u;
         if (!enabled) {
             tok = SL_UI_COLOR_TEXT_DISABLED;
         } else if (i == *selected) {
             sl_ui_surface(ui, SL_UI_SURF_NIGHT_FLAT, cx, y + pad, cell_w, cell_h, sl_ui_pill_r(cell_h, 20u));
-            tok = SL_UI_COLOR_NEON;
+            night = 1u;
         } else if (i == over) {
             tok = SL_UI_COLOR_TEXT_PRIMARY;
         }
         uint32_t tw = sl_ui_text_width(ui, label);
         uint32_t tx = (tw + 8u < cell_w) ? cx + (cell_w - tw) / 2u : cx + 4u;
-        sl_ui_text_tok(ui, tx, sl_ui_text_center_y(ui, y + pad, cell_h), label, tok);
+        if (night) sl_ui_text_night(ui, tx, sl_ui_text_center_y(ui, y + pad, cell_h), label);
+        else sl_ui_text_tok(ui, tx, sl_ui_text_center_y(ui, y + pad, cell_h), label, tok);
     }
     if (!enabled && active) ui->active_id = 0u;
     if (enabled && ui->mouse_released && active) ui->active_id = 0u;
@@ -2415,7 +2442,7 @@ uint8_t sl_ui_text_input_state(sl_ui_ctx_t *ui, uint32_t id,
         if (caret_draw > vis_chars) caret_draw = vis_chars;
         draw_buf[n] = '\0';
         uint32_t text_x = x + 6u;
-        uint32_t text_y = sl_ui_text_center_y(ui, y, h);
+        uint32_t text_y = sl_ui_cell_center_y(ui, y, h);   // the mono cell's top
         {
             uint32_t sel_start = 0u, sel_end = 0u;
             if (sl_ui_selection_range(ui, id, &sel_start, &sel_end)) {
@@ -2435,7 +2462,8 @@ uint8_t sl_ui_text_input_state(sl_ui_ctx_t *ui, uint32_t id,
                          enabled ? SL_UI_COLOR_TEXT_PRIMARY : SL_UI_COLOR_TEXT_DISABLED);
         if (len == 0u && !focused && ui->field_hint) {   // the app's hint in the empty field
             const char *hint = ui->field_hint(ui->field_menu_app_user, id);
-            if (hint && hint[0]) sl_ui_text_tok(ui, text_x, text_y, hint, SL_UI_COLOR_TEXT_SECONDARY);
+            if (hint && hint[0])   // proportional: its capitals in the middle
+                sl_ui_text_tok(ui, text_x, sl_ui_text_center_y(ui, y, h), hint, SL_UI_COLOR_TEXT_SECONDARY);
         }
         if (caret_visible) {
             uint32_t caret_px = text_x + (caret_draw * fw);

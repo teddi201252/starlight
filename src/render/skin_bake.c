@@ -1603,7 +1603,7 @@ static int metric_chars(const char *t, int word) {
     for (; *t; t++) {
         char c = *t;
         int ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' ||
-                 (word && (c == ',' || c == '.' || c == '-'));
+                 (word && (c == ',' || c == '.' || c == '-' || c == ':'));
         if (!ok) return 0;
     }
     return 1;
@@ -1640,8 +1640,9 @@ int skb_metric(skb_t *s, const char *group, const char *key, const char *value) 
     memset(&m, 0, sizeof(m));
     memcpy(m.key, key, strlen(key));
     if (!metric_number(value, &m.value)) {
-        // a word starts with a letter: digits that are no number are wrong
-        if (!(value[0] >= 'a' && value[0] <= 'z') || strlen(value) >= SLSK_METRIC_WORD_MAX || !metric_chars(value, 1)) {
+        // a word starts with a letter (or ':', a window layout with nothing
+        // on the left): digits that are no number are wrong
+        if (!((value[0] >= 'a' && value[0] <= 'z') || value[0] == ':') || strlen(value) >= SLSK_METRIC_WORD_MAX || !metric_chars(value, 1)) {
             fail(s, "bad metric value", value);
             return -1;
         }
