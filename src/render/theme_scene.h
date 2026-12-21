@@ -39,3 +39,12 @@ typedef struct {
 // 0, or -1 (the theme's skin does not bake: err says why).
 int sl_theme_scene(const sl_scene_job_t *s, uint8_t *rgba, uint32_t w, uint32_t h, uint32_t radius, char *err,
                    size_t err_cap);
+
+// One piece of the skin as Starlight draws it, in the middle of rgba (W x H,
+// opaque: on the theme's ground, bg_canvas, where its soft shadows show): the entry (its night name when
+// j->job->night: "window-n-a") in a box w x h (0 x 0: a piece that does not
+// stretch, at its own size), or the apps' control of control_kind ("raised":
+// its night line too) at w x h with corners r. Theme Editor's drawn pieces.
+// 0, or -1 (err: the skin does not bake, or has no such piece).
+int sl_theme_piece(const sl_scene_job_t *j, const char *entry, const char *control_kind, uint32_t w, uint32_t h,
+                   uint32_t r, uint8_t *rgba, uint32_t W, uint32_t H, char *err, size_t err_cap);

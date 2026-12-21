@@ -389,35 +389,89 @@ static void draw(const scene_t *s, const sl_scene_job_t *j, uint32_t W, uint32_t
     if (with_menu) menu(s, j, wx + ww + 24, wy + 84, menu_w);
 }
 
+// The theme's skin baked over the system's and laid over it (sl_skin_find
+// looks there first): 1 with *over to free, 0 with nothing to lay, -1 (err).
+static int lay_over(const sl_preview_job_t *job, sl_skin_t *over, char *err, size_t err_cap) {
+    memset(over, 0, sizeof(*over));
+    if (!job->base_recipe) return 0;
+    size_t len = 0;
+    uint8_t *aligned = sl_theme_bake(job, &len, NULL, err, err_cap);
+    if (!aligned && err && err[0]) return -1;
+    int has = aligned && sl_skin_parse(over, aligned, len);
+    if (!has) free(aligned);
+    if (has) sl_skin_set_overlay(over, NULL);
+    return has;
+}
+
+static void scene_init(scene_t *s, const sl_scene_job_t *j, uint8_t *bgra, uint32_t w, uint32_t h) {
+    memset(s, 0, sizeof(*s));
+    s->t = (sl_target_t){ bgra, (size_t)w * 4u, 4u, 0, 0, (int32_t)w, (int32_t)h };
+    s->skin = j->job->base;
+    s->pal = j->theme;
+    s->night = j->job->night;
+    const char *rw = sl_skin_metric_word(j->job->base, "controls", "radius", NULL);
+    int32_t rn = sl_skin_metric_int(j->job->base, "controls", "radius", -1);
+    s->radius = (rw || rn < 0) ? -1 : rn;
+}
+
+int sl_theme_piece(const sl_scene_job_t *j, const char *entry, const char *control_kind, uint32_t w, uint32_t h,
+                   uint32_t r, uint8_t *rgba, uint32_t W, uint32_t H, char *err, size_t err_cap) {
+    if (err && err_cap) err[0] = '\0';
+    if (!j || !j->job || !j->job->base || !j->theme || !rgba || !W || !H || (!entry && !control_kind)) return -1;
+    const sl_skin_t *was = g_sl_skin_overlay;
+    sl_skin_t over;
+    int has = lay_over(j->job, &over, err, err_cap);
+    if (has < 0) return -1;
+    uint8_t *bgra = malloc((size_t)W * H * 4u);
+    int rc = -1;
+    if (bgra) {
+        // on the theme's ground, as Starlight draws its pieces (a soft shadow is light and dark on the pearl)
+        const sl_ctl_color_t *gr = &j->theme[SLSK_TOK_BG_CANVAS];
+        for (size_t i = 0; i < (size_t)W * H; i++)
+            bgra[i * 4u] = gr->b, bgra[i * 4u + 1u] = gr->g, bgra[i * 4u + 2u] = gr->r, bgra[i * 4u + 3u] = 255u;
+        scene_t s;
+        scene_init(&s, j, bgra, W, H);
+        int32_t x = ((int32_t)W - (int32_t)w) / 2, y = ((int32_t)H - (int32_t)h) / 2;
+        if (control_kind) {
+            control(&s, control_kind, x, y, w, h, r);
+            rc = 0;
+        } else {
+            const slsk_entry_t *e = sl_skin_find(s.skin, entry);
+            if (is_sprite(e)) {
+                // a piece that does not stretch (a shape) at its own size, in the middle
+                uint32_t sw = (uint32_t)(e->width - e->pad_l - e->pad_r), sh = (uint32_t)(e->height - e->pad_t - e->pad_b);
+                if (w == 0u || h == 0u) w = sw, h = sh, x = ((int32_t)W - (int32_t)w) / 2, y = ((int32_t)H - (int32_t)h) / 2;
+                sprite(&s, e, x, y, w, h);
+                rc = 0;
+            } else if (err && err_cap) {
+                snprintf(err, err_cap, "%s: not in the skin", entry);
+            }
+        }
+        for (size_t i = 0; i < (size_t)W * H; i++) {   // BGRA -> RGBA, opaque
+            const uint8_t *p = bgra + i * 4u;
+            uint8_t *o = rgba + i * 4u;
+            o[0] = p[2], o[1] = p[1], o[2] = p[0], o[3] = 255u;
+        }
+        free(bgra);
+    }
+    sl_skin_set_overlay(was, NULL);
+    if (has) sl_skin_free(&over);
+    return rc;
+}
+
 int sl_theme_scene(const sl_scene_job_t *j, uint8_t *rgba, uint32_t w, uint32_t h, uint32_t radius, char *err,
                    size_t err_cap) {
     if (err && err_cap) err[0] = '\0';
     if (!j || !j->job || !j->job->base || !j->theme || !rgba || !w || !h) return -1;
-    const sl_preview_job_t *job = j->job;
-    sl_skin_t over;
-    memset(&over, 0, sizeof(over));
-    int has_over = 0;
-    if (job->base_recipe) {
-        size_t len = 0;
-        uint8_t *aligned = sl_theme_bake(job, &len, NULL, err, err_cap);
-        if (!aligned && err && err[0]) return -1;
-        has_over = aligned && sl_skin_parse(&over, aligned, len);
-        if (!has_over) free(aligned);
-    }
     const sl_skin_t *was = g_sl_skin_overlay;
-    if (has_over) sl_skin_set_overlay(&over, NULL);   // sl_skin_find looks there first
+    sl_skin_t over;
+    int has_over = lay_over(j->job, &over, err, err_cap);
+    if (has_over < 0) return -1;
     uint8_t *bgra = malloc((size_t)w * h * 4u);
     int rc = -1;
     if (bgra) {
         scene_t s;
-        memset(&s, 0, sizeof(s));
-        s.t = (sl_target_t){ bgra, (size_t)w * 4u, 4u, 0, 0, (int32_t)w, (int32_t)h };
-        s.skin = job->base;
-        s.pal = j->theme;
-        s.night = job->night;
-        const char *rw = sl_skin_metric_word(job->base, "controls", "radius", NULL);
-        int32_t rn = sl_skin_metric_int(job->base, "controls", "radius", -1);
-        s.radius = (rw || rn < 0) ? -1 : rn;
+        scene_init(&s, j, bgra, w, h);
         draw(&s, j, w, h);
         // BGRA -> RGBA, the corners round (4 x 4 samples of a circle)
         float R = (float)radius;
