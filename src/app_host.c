@@ -224,6 +224,7 @@ typedef struct {
     uint8_t hello_seen;
     uint8_t host_hello_sent;
     uint32_t sent_body_w, sent_body_h;   // the body size the app was last told (RESIZE)
+    uint32_t sent_screen_w, sent_screen_h;   // the screen size the app was last told (SCREEN)
     uint32_t pending_body_w, pending_body_h;   // a newer size, not sent yet (too soon after the last)
     uint8_t resize_pending;
     uint8_t veil_drawn;         // a VEIL was in the last frame: its title bar must be repainted
@@ -1683,6 +1684,16 @@ static void orbit_send_ui_event_resize(orbit_shell_t *shell, uint32_t w, uint32_
         if (n + 1u < sizeof(msg)) msg[n++] = k == 0 ? ' ' : '\n';
     }
     (void)peos_fwrite((uint64_t)shell->child_stdin_fd, msg, n);
+}
+
+// SCREEN w h: the screen is this big, in the windows' (logical) pixels
+// (SLUI SDK 1.0.39): a browser's page asks it (screen.width). Only the
+// size: nothing of what is on it.
+static void orbit_send_ui_event_screen(orbit_shell_t *shell, uint32_t w, uint32_t h) {
+    if (!shell || shell->child_stdin_fd < 0) return;
+    char msg[64];
+    int n = snprintf(msg, sizeof(msg), "@SLUI EVENT SCREEN %u %u\n", (unsigned)w, (unsigned)h);
+    if (n > 0) (void)peos_fwrite((uint64_t)shell->child_stdin_fd, msg, (size_t)n);
 }
 
 // TEXT_MENU field index: an option of the app's in a text field's menu.
@@ -6058,6 +6069,13 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
     // While the window is being resized it changes at every frame: the app
     // is told at most every SL_RESIZE_EVENT_NS (it lays out and redraws all
     // of its body each time), and the last size always (sl_app_host_tick).
+    // The screen's size, when it is new to the app (its first frame, a new
+    // mode or interface scale): before the body's, which it does not change.
+    if (shell->ui.enabled && (shell->ui.sent_screen_w != ctx->fb.width || shell->ui.sent_screen_h != ctx->fb.height)) {
+        shell->ui.sent_screen_w = ctx->fb.width;
+        shell->ui.sent_screen_h = ctx->fb.height;
+        orbit_send_ui_event_screen(shell, ctx->fb.width, ctx->fb.height);
+    }
     if (shell->ui.enabled && (shell->ui.sent_body_w != body_w || shell->ui.sent_body_h != body_h)) {
         uint64_t now = peos_time_ns();
         if (now - shell->ui.resize_sent_ns >= SL_RESIZE_EVENT_NS) {
