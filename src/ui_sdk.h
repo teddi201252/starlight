@@ -388,6 +388,10 @@ uint8_t sl_ui_text_area(sl_ui_ctx_t *ui, uint32_t id,
 // (typing replaces it); a click while it has it places the caret; a double
 // click selects a word; a press dragged selects from where it began.
 #define SL_UI_TA_SELECT_ON_FOCUS 8u
+// The mono cells, one fixed width for each character (SLUI SDK 1.0.43): an
+// editor of code; without it a field is in the interface's face
+// (docs/skin-colors-plan.md, phase 19, step 9).
+#define SL_UI_TA_MONO 16u
 
 uint8_t sl_ui_text_area_state(sl_ui_ctx_t *ui, uint32_t id,
                               uint32_t x, uint32_t y, uint32_t w, uint32_t h,

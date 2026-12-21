@@ -717,26 +717,105 @@ static uint8_t sl_ui_clipboard_copy_selection(const sl_ui_ctx_t *ui, uint32_t id
     return sl_clipboard_set_text(text + sel_start, sel_end - sel_start);
 }
 
-static void sl_ui_text_input_copy_point(const sl_ui_ctx_t *ui,
+// ---- the fields' text (docs/skin-colors-plan.md, phase 19, step 9) ----------
+//
+// A field's text is in the interface's face (the labels' one, a theme's
+// font when it has one), placed by the real width of each letter with its
+// kerning: the caret, the selection, a click and the scrolling. A text area
+// that asks for it (SL_UI_TA_MONO: an editor of code, Voyager) keeps the
+// mono cells, one fixed width per character; without a skin, the cells too.
+
+static uint32_t sl_ui_ta_flags(const sl_ui_ctx_t *ui, uint32_t id);
+static uint32_t sl_ui_text_pos_from_line_col(const char *text, uint32_t target_line, uint32_t target_col);
+static uint32_t sl_ui_text_line_end(const char *text, uint32_t start);
+
+typedef struct {
+    const slsk_font_t *f;   // the face (NULL: no skin, the global font's cells)
+    uint8_t cells;          // a fixed cell for each character
+    uint8_t secret;         // a password: an asterisk for each character
+} sl_fld_t;
+
+static sl_fld_t sl_ui_fld(const sl_ui_ctx_t *ui, uint32_t id) {
+    sl_fld_t d = { NULL, 1u, sl_ui_field_is_secret(ui, id) };
+    if (!(sl_ui_ta_flags(ui, id) & SL_UI_TA_MONO)) {
+        const slsk_font_t *f = sl_ui_face(ui);
+        if (f) {
+            d.f = f;
+            d.cells = 0u;
+            return d;
+        }
+    }
+    d.f = sl_ui_mono(ui);
+    return d;
+}
+
+// A line's height: the face's ascent and descent and 2 (the cells' too).
+static uint32_t sl_fld_h(const sl_ui_ctx_t *ui, const sl_fld_t *d) {
+    if (!d->cells && d->f) return (uint32_t)(d->f->ascent + d->f->descent + 2);
+    return sl_ui_font_h(ui);
+}
+
+// The top of a line in the middle of [y, y + h): its real ascent and descent.
+static uint32_t sl_fld_center_y(const sl_ui_ctx_t *ui, const sl_fld_t *d, uint32_t y, uint32_t h) {
+    uint32_t fh = sl_fld_h(ui, d);
+    return y + ((h > fh) ? ((h - fh) / 2u) : 0u);
+}
+
+// The width of text[a, b) in pixels.
+static uint32_t sl_fld_w(const sl_ui_ctx_t *ui, const sl_fld_t *d, const char *text, uint32_t a, uint32_t b) {
+    if (b <= a) return 0u;
+    if (d->cells) return sl_ui_utf8_count_between(text, a, b) * sl_ui_font_w(ui);
+    if (d->secret) return sl_ui_utf8_count_between(text, a, b) * sl_text_width(d->f, "*");
+    return sl_text_width_n(d->f, text + a, b - a);
+}
+
+// The character boundary in [a, b] nearest px pixels from a's left (cells:
+// the cell under px, as before).
+static uint32_t sl_fld_hit(const sl_ui_ctx_t *ui, const sl_fld_t *d, const char *text, uint32_t a, uint32_t b,
+                           uint32_t px) {
+    if (b <= a) return a;
+    if (d->cells) return sl_ui_utf8_advance_cols(text, a, b, px / sl_ui_font_w(ui));
+    if (d->secret) {
+        uint32_t aw = sl_text_width(d->f, "*");
+        return sl_ui_utf8_advance_cols(text, a, b, aw ? (px + aw / 2u) / aw : 0u);
+    }
+    return a + (uint32_t)sl_text_hit(d->f, text + a, b - a, (int32_t)px);
+}
+
+// The text (already cut to what shows) with its line's top at y.
+static void sl_fld_draw(sl_ui_ctx_t *ui, const sl_fld_t *d, uint32_t x, uint32_t y, const char *text,
+                        sl_ui_color_token_t token) {
+    if (d->cells || !d->f) {
+        sl_ui_text_cells(ui, x, y, text, token);
+        return;
+    }
+    const sl_ui_color_t *c = sl_ui_theme_color(ui, token);
+    (void)sl_draw_text_face(ui->ctx, d->f, (int32_t)x, (int32_t)y + 1 + d->f->ascent, text, c->r, c->g, c->b);
+}
+
+// Where a one-line field starts to show its text: its scroll, on a character.
+static uint32_t sl_ui_text_input_start(const sl_ui_ctx_t *ui, const char *text, uint32_t len) {
+    uint32_t start = ui->text_input_scroll_col;
+    if (start > len) start = len;
+    if (start > 0u && sl_ui_utf8_is_cont(text[start])) start = sl_ui_utf8_prev_pos(text, start);
+    return start;
+}
+
+static void sl_ui_text_input_copy_point(const sl_ui_ctx_t *ui, uint32_t id,
                                         uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                         const char *text, uint32_t len,
                                         int32_t *out_x, int32_t *out_y) {
-    uint32_t fw = 0u, vis_chars = 0u, start = 0u, caret_draw = 0u, text_x = 0u, text_y = 0u;
-    uint32_t input_caret_pos = 0u;
     if (!ui || !out_x || !out_y) return;
-    fw = sl_ui_font_w(ui);
-    vis_chars = (w > 12u) ? ((w - 12u) / fw) : 0u;
-    text_x = x + 6u;
-    text_y = sl_ui_cell_center_y(ui, y, h);
-    input_caret_pos = ui->text_caret_pos;
-    start = ui->text_input_scroll_col;
-    if (start > len) start = len;
-    if (start > 0u && sl_ui_utf8_is_cont(text[start])) start = sl_ui_utf8_prev_pos(text, start);
-    if (input_caret_pos < start) input_caret_pos = start;
-    caret_draw = sl_ui_utf8_count_between(text, start, input_caret_pos);
-    if (vis_chars > 0u && caret_draw > vis_chars) caret_draw = vis_chars;
-    *out_x = (int32_t)(text_x + (caret_draw * fw));
-    *out_y = (int32_t)(text_y + (sl_ui_font_h(ui) / 2u));
+    sl_fld_t d = sl_ui_fld(ui, id);
+    uint32_t avail = (w > 12u) ? (w - 12u) : 0u;
+    uint32_t start = sl_ui_text_input_start(ui, text, len);
+    uint32_t caret = ui->text_caret_pos;
+    if (caret < start) caret = start;
+    if (caret > len) caret = len;
+    uint32_t cx = sl_fld_w(ui, &d, text, start, caret);
+    if (cx > avail) cx = avail;
+    *out_x = (int32_t)(x + 6u + cx);
+    *out_y = (int32_t)(sl_fld_center_y(ui, &d, y, h) + (sl_fld_h(ui, &d) / 2u));
 }
 
 static uint32_t sl_ui_ta_gutter(const sl_ui_ctx_t *ui, uint32_t id, const char *text, uint32_t *digits_out);
@@ -748,12 +827,18 @@ static void sl_ui_text_area_copy_point(const sl_ui_ctx_t *ui, uint32_t id,
     uint32_t caret_col = 0u, caret_line = 0u, fw = 0u, fh = 0u;
     uint32_t draw_col = 0u, draw_line = 0u;
     if (!ui || !out_x || !out_y) return;
+    sl_fld_t fd = sl_ui_fld(ui, id);
     fw = sl_ui_font_w(ui);
-    fh = sl_ui_font_h(ui);
+    fh = sl_fld_h(ui, &fd);
     caret_line = sl_ui_text_line_col_at(text, ui->text_caret_pos, &caret_col);
     draw_col = (caret_col > ui->text_area_scroll_col) ? (caret_col - ui->text_area_scroll_col) : 0u;
     draw_line = (caret_line > ui->text_area_scroll_line) ? (caret_line - ui->text_area_scroll_line) : 0u;
-    *out_x = (int32_t)(x + 6u + sl_ui_ta_gutter(ui, id, text, NULL) + (draw_col * fw));
+    uint32_t dx = draw_col * fw;
+    if (!fd.cells) {   // from the line's scroll to the caret, in the face
+        uint32_t sp = sl_ui_text_pos_from_line_col(text, caret_line, ui->text_area_scroll_col);
+        dx = sl_fld_w(ui, &fd, text, sp, ui->text_caret_pos);
+    }
+    *out_x = (int32_t)(x + 6u + sl_ui_ta_gutter(ui, id, text, NULL) + dx);
     *out_y = (int32_t)(y + 6u + (draw_line * fh) + (fh / 2u));
 }
 
@@ -767,25 +852,17 @@ static void sl_ui_clipboard_notify_copy_feedback(const sl_ui_ctx_t *ui,
                              (int32_t)ui->ctx->cursor_x, (int32_t)ui->ctx->cursor_y);
 }
 
-static uint32_t sl_ui_text_input_hit_pos(sl_ui_ctx_t *ui,
+static uint32_t sl_ui_text_input_hit_pos(sl_ui_ctx_t *ui, uint32_t id,
                                          uint32_t x, uint32_t w,
                                          const char *text, uint32_t len) {
-    uint32_t fw, vis_chars, start, max_scroll_col;
     if (!ui || !text) return 0u;
-    fw = sl_ui_font_w(ui);
-    vis_chars = (w > 12u) ? ((w - 12u) / fw) : 0u;
-    start = ui->text_input_scroll_col;
-    max_scroll_col = (len > vis_chars) ? (len - vis_chars) : 0u;
-    if (start > max_scroll_col) start = max_scroll_col;
-    if (start > 0u && sl_ui_utf8_is_cont(text[start])) start = sl_ui_utf8_prev_pos(text, start);
-    if (ui->cursor_x <= x + 6u) return start;
-    if (vis_chars == 0u) return start;
-    {
-        uint32_t rel = ui->cursor_x - (x + 6u);
-        uint32_t col = rel / fw;
-        if (col > vis_chars) col = vis_chars;
-        return sl_ui_utf8_advance_cols(text, start, len, col);
-    }
+    sl_fld_t d = sl_ui_fld(ui, id);
+    uint32_t avail = (w > 12u) ? (w - 12u) : 0u;
+    uint32_t start = sl_ui_text_input_start(ui, text, len);
+    if (ui->cursor_x <= x + 6u || avail == 0u) return start;
+    uint32_t rel = ui->cursor_x - (x + 6u);
+    if (rel > avail) rel = avail;
+    return sl_fld_hit(ui, &d, text, start, len, rel);
 }
 
 void sl_ui_set_font_px(sl_ui_ctx_t *ui, uint32_t font_px) {
@@ -2247,7 +2324,7 @@ uint8_t sl_ui_text_input_state(sl_ui_ctx_t *ui, uint32_t id,
     // An address bar's clicks (SL_UI_TA_SELECT_ON_FOCUS): the first into it selects all.
     uint8_t select_on_focus = (sl_ui_ta_flags(ui, id) & SL_UI_TA_SELECT_ON_FOCUS) != 0u;
     if (enabled && ui->mouse_pressed && hovered && !app_selected) {
-        ui->text_caret_pos = sl_ui_text_input_hit_pos(ui, x, w, text, len);
+        ui->text_caret_pos = sl_ui_text_input_hit_pos(ui, id, x, w, text, len);
         if (ui->text_caret_pos > len) ui->text_caret_pos = len;
         sl_ui_selection_collapse(ui, id, ui->text_caret_pos);
         ui->field_click_mode = 0u;
@@ -2275,7 +2352,7 @@ uint8_t sl_ui_text_input_state(sl_ui_ctx_t *ui, uint32_t id,
     }
     if (enabled && ui->active_id == id && ui->mouse_down && !(select_on_focus && ui->field_click_mode == 2u)) {
         uint32_t old_pos = ui->text_caret_pos;
-        uint32_t new_pos = sl_ui_text_input_hit_pos(ui, x, w, text, len);
+        uint32_t new_pos = sl_ui_text_input_hit_pos(ui, id, x, w, text, len);
         if (new_pos > len) new_pos = len;
         if (new_pos != old_pos && ui->field_click_mode == 1u) ui->field_click_mode = 0u;   // dragged: that range
         sl_ui_move_caret(ui, id, old_pos, new_pos, 1u);
@@ -2295,7 +2372,7 @@ uint8_t sl_ui_text_input_state(sl_ui_ctx_t *ui, uint32_t id,
     uint8_t restored = 0u;
     if (enabled && focused) {
         sl_ui_undo_sync(ui, id, text, ui->text_caret_pos);
-        uint32_t hit = (hovered && ui->mouse_r_pressed) ? sl_ui_text_input_hit_pos(ui, x, w, text, len) : ui->text_caret_pos;
+        uint32_t hit = (hovered && ui->mouse_r_pressed) ? sl_ui_text_input_hit_pos(ui, id, x, w, text, len) : ui->text_caret_pos;
         changed |= sl_ui_field_menu_pass(ui, id, hovered, hit, text, &len, text_cap, &restored);
     }
     (void)restored;
@@ -2305,7 +2382,7 @@ uint8_t sl_ui_text_input_state(sl_ui_ctx_t *ui, uint32_t id,
             int32_t fx = 0, fy = 0;
             if (sl_ui_selection_range(ui, id, &sel_start, &sel_end) &&
                 sl_ui_clipboard_copy_selection(ui, id, text)) {
-                sl_ui_text_input_copy_point(ui, x, y, w, h, text, len, &fx, &fy);
+                sl_ui_text_input_copy_point(ui, id, x, y, w, h, text, len, &fx, &fy);
                 sl_ui_clipboard_notify_copy_feedback(ui, text, sel_start, sel_end, fx, fy);
             }
             ui->clipboard_cmds &= ~SL_CLIP_CMD_COPY;
@@ -2469,20 +2546,20 @@ uint8_t sl_ui_text_input_state(sl_ui_ctx_t *ui, uint32_t id,
         sl_ui_fill_tok(ui, x + 12u, y + h - 2u, w - 24u, 2u, SL_UI_COLOR_NEON);
     }
 
-    uint32_t fw = sl_ui_font_w(ui);
-    uint32_t fh = sl_ui_font_h(ui);
-    uint32_t vis_chars = (w > 12u) ? ((w - 12u) / fw) : 0u;
-    if (vis_chars > 0u) {
+    // the text in the interface's face (phase 19, step 9): what fits in avail
+    // pixels from the scroll, the caret kept in it
+    sl_fld_t fd = sl_ui_fld(ui, id);
+    uint32_t fh = sl_fld_h(ui, &fd);
+    uint32_t avail = (w > 12u) ? (w - 12u) : 0u;
+    if (avail >= 8u) {
         uint8_t caret_visible = (enabled && focused &&
                                  ((sl_frame_time_ns() / 500000000ull) & 1ull)) ? 1u : 0u;
         uint32_t input_caret_pos = (ui->text_caret_id == id) ? ui->text_caret_pos : len;
-        if (ui->text_input_scroll_col > len) ui->text_input_scroll_col = len;
-        if (ui->text_input_scroll_col > 0u && sl_ui_utf8_is_cont(text[ui->text_input_scroll_col])) {
-            ui->text_input_scroll_col = sl_ui_utf8_prev_pos(text, ui->text_input_scroll_col);
-        }
+        if (input_caret_pos > len) input_caret_pos = len;
+        ui->text_input_scroll_col = sl_ui_text_input_start(ui, text, len);
         if (focused) {
             if (input_caret_pos < ui->text_input_scroll_col) ui->text_input_scroll_col = input_caret_pos;
-            while (sl_ui_utf8_count_between(text, ui->text_input_scroll_col, input_caret_pos) >= vis_chars &&
+            while (sl_fld_w(ui, &fd, text, ui->text_input_scroll_col, input_caret_pos) + 2u > avail &&
                    ui->text_input_scroll_col < input_caret_pos) {
                 ui->text_input_scroll_col = sl_ui_utf8_next_pos(text, ui->text_input_scroll_col, len);
             }
@@ -2491,10 +2568,10 @@ uint8_t sl_ui_text_input_state(sl_ui_ctx_t *ui, uint32_t id,
         char draw_buf[192];
         uint32_t n = 0u;
         uint32_t pos = start;
-        uint32_t cols = 0u;
-        uint8_t secret = sl_ui_field_is_secret(ui, id);
-        while (text[pos] && n + 5u < (uint32_t)sizeof(draw_buf) && cols < vis_chars) {
+        uint8_t secret = fd.secret;
+        while (text[pos] && n + 5u < (uint32_t)sizeof(draw_buf)) {
             uint32_t next = sl_ui_utf8_next_pos(text, pos, len);
+            if (sl_fld_w(ui, &fd, text, start, next) > avail) break;   // the next letter would not fit
             if (secret) {   // one asterisk per character
                 draw_buf[n++] = '*';
                 pos = next;
@@ -2502,40 +2579,34 @@ uint8_t sl_ui_text_input_state(sl_ui_ctx_t *ui, uint32_t id,
             while (pos < next && n + 1u < (uint32_t)sizeof(draw_buf)) {
                 draw_buf[n++] = text[pos++];
             }
-            cols++;
         }
         uint32_t visible_end = pos;
-        uint32_t caret_draw = (input_caret_pos >= start) ?
-            sl_ui_utf8_count_between(text, start, input_caret_pos) : 0u;
-        if (caret_draw > vis_chars) caret_draw = vis_chars;
         draw_buf[n] = '\0';
         uint32_t text_x = x + 6u;
-        uint32_t text_y = sl_ui_cell_center_y(ui, y, h);   // the mono cell's top
+        uint32_t text_y = sl_fld_center_y(ui, &fd, y, h);   // the line's top, its real ascent and descent
         {
             uint32_t sel_start = 0u, sel_end = 0u;
             if (sl_ui_selection_range(ui, id, &sel_start, &sel_end)) {
                 uint32_t clip_start = (sel_start > start) ? sel_start : start;
                 uint32_t clip_end = (sel_end < visible_end) ? sel_end : visible_end;
                 if (clip_end > clip_start) {
-                    uint32_t sel_col0 = sl_ui_utf8_count_between(text, start, clip_start);
-                    uint32_t sel_col1 = sl_ui_utf8_count_between(text, start, clip_end);
-                    if (sel_col1 > sel_col0) {
-                        sl_ui_fill_selection(ui, text_x + sel_col0 * fw, text_y,
-                                             (sel_col1 - sel_col0) * fw, fh);
-                    }
+                    uint32_t sx0 = sl_fld_w(ui, &fd, text, start, clip_start);
+                    uint32_t sx1 = sl_fld_w(ui, &fd, text, start, clip_end);
+                    if (sx1 > sx0) sl_ui_fill_selection(ui, text_x + sx0, text_y, sx1 - sx0, fh);
                 }
             }
         }
-        sl_ui_text_cells(ui, text_x, text_y, draw_buf,
-                         enabled ? SL_UI_COLOR_TEXT_PRIMARY : SL_UI_COLOR_TEXT_DISABLED);
+        sl_fld_draw(ui, &fd, text_x, text_y, draw_buf,
+                    enabled ? SL_UI_COLOR_TEXT_PRIMARY : SL_UI_COLOR_TEXT_DISABLED);
         if (len == 0u && !focused && ui->field_hint) {   // the app's hint in the empty field
             const char *hint = ui->field_hint(ui->field_menu_app_user, id);
             if (hint && hint[0])   // proportional: its capitals in the middle
                 sl_ui_text_tok(ui, text_x, sl_ui_text_center_y(ui, y, h), hint, SL_UI_COLOR_TEXT_SECONDARY);
         }
         if (caret_visible) {
-            uint32_t caret_px = text_x + (caret_draw * fw);
-            uint32_t caret_max = text_x + (vis_chars * fw);
+            uint32_t cpos = input_caret_pos < start ? start : input_caret_pos > visible_end ? visible_end : input_caret_pos;
+            uint32_t caret_px = text_x + sl_fld_w(ui, &fd, text, start, cpos);
+            uint32_t caret_max = text_x + avail;
             if (caret_px >= caret_max) caret_px = caret_max - 1u;
             sl_ui_fill_tok(ui, caret_px, text_y, 2u, fh, SL_UI_COLOR_NEON);
         }
@@ -2657,13 +2728,23 @@ static uint32_t sl_ui_text_area_hit_pos(sl_ui_ctx_t *ui, uint32_t id,
     content_y = y + 6u;
     content_w = (w > 12u + gutter) ? (w - 12u - gutter) : 0u;
     content_h = (h > 12u) ? (h - 12u) : 0u;
+    sl_fld_t fd = sl_ui_fld(ui, id);
     fw = sl_ui_font_w(ui);
-    fh = sl_ui_font_h(ui);
+    fh = sl_fld_h(ui, &fd);
     vis_cols = content_w / fw;
     vis_lines = content_h / fh;
     if (vis_cols == 0u || vis_lines == 0u) return 0u;
     if (ui->cursor_y > content_y) click_row = (ui->cursor_y - content_y) / fh;
     if (click_row >= vis_lines) click_row = vis_lines - 1u;
+    if (!fd.cells) {   // the letter nearest the click, from the line's scroll
+        uint32_t ls = sl_ui_text_pos_from_line_col(text, ui->text_area_scroll_line + click_row, 0u);
+        uint32_t le = sl_ui_text_line_end(text, ls);
+        uint32_t sp = sl_ui_text_pos_from_line_col(text, ui->text_area_scroll_line + click_row, ui->text_area_scroll_col);
+        if (sp > le) sp = le;
+        uint32_t px = ui->cursor_x > content_x ? ui->cursor_x - content_x : 0u;
+        if (px > content_w) px = content_w;
+        return sl_fld_hit(ui, &fd, text, sp, le, px);
+    }
     if (ui->cursor_x > content_x) click_col = (ui->cursor_x - content_x) / fw;
     if (click_col > vis_cols) click_col = vis_cols;
     click_col += ui->text_area_scroll_col;
@@ -3006,9 +3087,16 @@ uint8_t sl_ui_text_area_state(sl_ui_ctx_t *ui, uint32_t id,
     uint32_t content_y = y + 6u;
     uint32_t content_w = (w > 12u + gutter) ? (w - 12u - gutter) : 0u;
     uint32_t content_h = (h > 12u) ? (h - 12u) : 0u;
+    // in the interface's face (phase 19, step 9), or the mono cells (SL_UI_TA_MONO)
+    sl_fld_t fd = sl_ui_fld(ui, id);
     uint32_t fw = sl_ui_font_w(ui);
-    uint32_t fh = sl_ui_font_h(ui);
-    uint32_t vis_cols = content_w / fw;
+    uint32_t fh = sl_fld_h(ui, &fd);
+    uint32_t cw = fw;   // a column's width: the cell, or a letter of the face (the wheel's steps)
+    if (!fd.cells) {
+        cw = sl_text_width(fd.f, "n");
+        if (cw == 0u) cw = 1u;
+    }
+    uint32_t vis_cols = content_w / cw;
     uint32_t vis_lines = content_h / fh;
     if (vis_cols == 0u || vis_lines == 0u) return changed;
     if (gutter) {   // the column of the numbers, a hair darker than the well, a line at its edge
@@ -3077,8 +3165,17 @@ uint8_t sl_ui_text_area_state(sl_ui_ctx_t *ui, uint32_t id,
             ui->text_area_scroll_line = caret_line - vis_lines + 1u;
         }
         if (caret_col < ui->text_area_scroll_col) ui->text_area_scroll_col = caret_col;
-        if (caret_col >= ui->text_area_scroll_col + vis_cols) {
-            ui->text_area_scroll_col = caret_col - vis_cols + 1u;
+        if (fd.cells) {
+            if (caret_col >= ui->text_area_scroll_col + vis_cols) {
+                ui->text_area_scroll_col = caret_col - vis_cols + 1u;
+            }
+        } else {   // the face: until the caret is inside, by the letters' widths
+            while (ui->text_area_scroll_col < caret_col &&
+                   sl_fld_w(ui, &fd, text,
+                            sl_ui_text_pos_from_line_col(text, caret_line, ui->text_area_scroll_col),
+                            area_caret_pos) + 2u > content_w) {
+                ui->text_area_scroll_col++;
+            }
         }
     }
     ui->text_area_caret_seen = area_caret_pos;
@@ -3125,8 +3222,10 @@ uint8_t sl_ui_text_area_state(sl_ui_ctx_t *ui, uint32_t id,
             i = sl_ui_utf8_next_pos(text, i, end);
             col++;
         }
-        while (i < end && dn + 5u < (uint32_t)sizeof(draw_buf) && col < ui->text_area_scroll_col + vis_cols) {
+        uint32_t sp = i;   // where the line shows from
+        while (i < end && dn + 5u < (uint32_t)sizeof(draw_buf) && col < ui->text_area_scroll_col + vis_cols * 4u) {
             uint32_t next = sl_ui_utf8_next_pos(text, i, end);
+            if (fd.cells ? col >= ui->text_area_scroll_col + vis_cols : sl_fld_w(ui, &fd, text, sp, next) > content_w) break;
             if (text[i] == '\t') {
                 draw_buf[dn++] = ' ';
             } else {
@@ -3153,12 +3252,21 @@ uint8_t sl_ui_text_area_state(sl_ui_ctx_t *ui, uint32_t id,
         }
         if ((ta_flags & SL_UI_TA_CURRENT_LINE) && focused && line_idx == caret_line) {
             const sl_ui_color_t *nc = sl_ui_theme_color(ui, SL_UI_COLOR_NEON);
-            sl_fill_rect_a(ui->ctx, content_x - 4u, ly, vis_cols * fw + 4u, fh, nc->r, nc->g, nc->b, 30u);
+            sl_fill_rect_a(ui->ctx, content_x - 4u, ly, (fd.cells ? vis_cols * fw : content_w) + 4u, fh, nc->r, nc->g, nc->b, 30u);
         }
         for (uint32_t k = 0u; k < nmarks && marks; k++) {   // what was found: the current one stronger
             uint32_t ms = marks[2u * k], me = marks[2u * k + 1u];
             if (me <= start || ms >= end || me <= ms) continue;
             uint32_t a = ms > start ? ms : start, b = me < end ? me : end;
+            if (!fd.cells) {   // in the face: from the line's scroll
+                if (b <= sp) continue;
+                uint32_t x0 = sl_fld_w(ui, &fd, text, sp, a > sp ? a : sp), x1 = sl_fld_w(ui, &fd, text, sp, b);
+                if (x0 >= content_w) continue;
+                if (x1 > content_w) x1 = content_w;
+                const sl_ui_color_t *nc = sl_ui_theme_color(ui, SL_UI_COLOR_NEON);
+                if (x1 > x0) sl_fill_rect_a(ui->ctx, content_x + x0, ly, x1 - x0, fh, nc->r, nc->g, nc->b, k == mark_cur ? 170u : 70u);
+                continue;
+            }
             uint32_t c0 = sl_ui_utf8_count_between(text, start, a), c1 = sl_ui_utf8_count_between(text, start, b);
             if (c1 <= ui->text_area_scroll_col) continue;
             c0 = c0 > ui->text_area_scroll_col ? c0 - ui->text_area_scroll_col : 0u;
@@ -3175,7 +3283,14 @@ uint8_t sl_ui_text_area_state(sl_ui_ctx_t *ui, uint32_t id,
             if (sl_ui_selection_range(ui, id, &sel_start, &sel_end)) {
                 uint32_t clip_start = (sel_start > start) ? sel_start : start;
                 uint32_t clip_end = (sel_end < end) ? sel_end : end;
-                if (clip_end > clip_start) {
+                if (clip_end > clip_start && !fd.cells) {   // in the face: from the line's scroll
+                    if (clip_end > sp) {
+                        uint32_t x0 = sl_fld_w(ui, &fd, text, sp, clip_start > sp ? clip_start : sp);
+                        uint32_t x1 = sl_fld_w(ui, &fd, text, sp, clip_end);
+                        if (x1 > content_w) x1 = content_w;
+                        if (x1 > x0) sl_ui_fill_selection(ui, content_x + x0, ly, x1 - x0, fh);
+                    }
+                } else if (clip_end > clip_start) {
                     uint32_t col0 = sl_ui_utf8_count_between(text, start, clip_start);
                     uint32_t col1 = sl_ui_utf8_count_between(text, start, clip_end);
                     if (col1 > col0) {
@@ -3191,8 +3306,8 @@ uint8_t sl_ui_text_area_state(sl_ui_ctx_t *ui, uint32_t id,
                 }
             }
         }
-        sl_ui_text_cells(ui, content_x, ly, draw_buf,
-                         enabled ? SL_UI_COLOR_TEXT_PRIMARY : SL_UI_COLOR_TEXT_DISABLED);
+        sl_fld_draw(ui, &fd, content_x, ly, draw_buf,
+                    enabled ? SL_UI_COLOR_TEXT_PRIMARY : SL_UI_COLOR_TEXT_DISABLED);
         if (caret_visible && line_idx == caret_line) {
             uint32_t caret_x = 0u;
             if (caret_col > ui->text_area_scroll_col) {
@@ -3201,6 +3316,10 @@ uint8_t sl_ui_text_area_state(sl_ui_ctx_t *ui, uint32_t id,
             if (caret_x > vis_cols) caret_x = vis_cols;
             uint32_t caret_px = content_x + (caret_x * fw);
             uint32_t caret_max = content_x + (vis_cols * fw);
+            if (!fd.cells) {   // in the face
+                caret_px = content_x + sl_fld_w(ui, &fd, text, sp, area_caret_pos < sp ? sp : area_caret_pos);
+                caret_max = content_x + content_w;
+            }
             if (caret_px >= caret_max) caret_px = caret_max - 1u;
             sl_ui_fill_tok(ui, caret_px, ly, 2u, fh, SL_UI_COLOR_NEON);
         }
@@ -3218,6 +3337,8 @@ int sl_ui_text_area_caret_row(const sl_ui_ctx_t *ui, uint32_t id,
                               const char *text, uint32_t typed, uint32_t erased,
                               uint32_t *row_y, uint32_t *row_h) {
     if (!ui || !ui->ctx || !text || !sl_ui_mono(ui) || w < 24u || h < 24u) return 0;   // cells of their own size
+    sl_fld_t fd = sl_ui_fld(ui, id);
+    if (!fd.cells) return 0;   // in the face (phase 19, step 9): no row of cells to redraw alone
     if (ui->focused_id != id || ui->text_caret_id != id || sl_ui_selection_range(ui, id, NULL, NULL)) return 0;
     // As sl_ui_text_area_state lays the field out.
     uint32_t fw = sl_ui_font_w(ui), fh = sl_ui_font_h(ui);

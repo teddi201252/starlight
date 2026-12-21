@@ -275,6 +275,76 @@ uint32_t sl_text_width(const slsk_font_t *font, const char *utf8) {
     return end > 0 ? (uint32_t)end : 0u;
 }
 
+// The pen (26.6) at each character boundary of the first n bytes, as
+// text_walk moves it: stop(user, byte offset, pen) for every boundary, the
+// first at 0; a nonzero answer ends the walk. A tab goes as a space.
+static void walk_n(const slsk_font_t *font, const char *utf8, size_t n,
+                   int (*stop)(void *user, size_t at, int64_t pen), void *user) {
+    if (!font || !utf8) return;
+    const slsk_glyph_t *glyphs = sl_skin_glyphs(font);
+    int64_t pen = 0;
+    int prev = -1;
+    const char *s = utf8;
+    if (stop(user, 0u, 0)) return;
+    while ((size_t)(s - utf8) < n && *s) {
+        uint32_t cp = sl_utf8_next(&s);
+        if ((size_t)(s - utf8) > n) break;   // a sequence cut by n
+        if (cp == '\t') cp = ' ';
+        int gi = sl_skin_glyph_index(font, cp);
+        if (gi < 0) {
+            slsk_glyph_t mg;
+            memset(&mg, 0, sizeof(mg));
+            if (g_sl_text_missing) (void)g_sl_text_missing(font, cp, &mg);
+            pen += mg.advance;
+            prev = -1;
+        } else {
+            if (prev >= 0 && font->kern_count) pen += sl_skin_kern(font, prev, gi);
+            pen += glyphs[gi].advance;
+            prev = gi;
+        }
+        if (stop(user, (size_t)(s - utf8), pen)) return;
+    }
+}
+
+typedef struct {
+    int64_t pen;
+} width_n_t;
+
+static int width_n_stop(void *user, size_t at, int64_t pen) {
+    (void)at;
+    ((width_n_t *)user)->pen = pen;
+    return 0;
+}
+
+uint32_t sl_text_width_n(const slsk_font_t *font, const char *utf8, size_t n) {
+    width_n_t w = { 0 };
+    walk_n(font, utf8, n, width_n_stop, &w);
+    return w.pen > 0 ? (uint32_t)((w.pen + 32) >> 6) : 0u;
+}
+
+typedef struct {
+    int64_t px;          // the point, 26.6
+    size_t best;
+    int64_t best_d, last_pen;
+    size_t last_at;
+} hit_t;
+
+static int hit_stop(void *user, size_t at, int64_t pen) {
+    hit_t *h = user;
+    int64_t d = pen > h->px ? pen - h->px : h->px - pen;
+    if (d < h->best_d) {
+        h->best_d = d;
+        h->best = at;
+    }
+    return pen > h->px;   // past the point: nothing nearer after
+}
+
+size_t sl_text_hit(const slsk_font_t *font, const char *utf8, size_t n, int32_t px) {
+    hit_t h = { (int64_t)px * 64, 0u, INT64_MAX, 0, 0u };
+    walk_n(font, utf8, n, hit_stop, &h);
+    return h.best;
+}
+
 // ---- capitals and tracking (phase 17)
 
 static uint32_t upper_cp(uint32_t c) {
