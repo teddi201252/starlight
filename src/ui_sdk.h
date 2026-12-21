@@ -195,6 +195,12 @@ typedef enum {
 // neon hairline) and a group in it (by day inset, at night #1C2440).
 #define SL_UI_SURF_PANEL 13u
 #define SL_UI_SURF_PANEL_WELL 14u
+// A dark card (SLUI SDK 1.0.41, phase 18 of docs/skin-colors-plan.md): the
+// night card of an app (Monitor's processor, Eco's and Orfeus's bar), dark by
+// day and at night, apart from the accent (night): a skin may colour the
+// accent at night (Acciaio's red) without its cards. "control dark"; without
+// it, as night.
+#define SL_UI_SURF_DARK 15u
 
 // Soft UI surface (rendered once per size, then cached) and the label face,
 // for Starlight's own popups, with the runtime theme.

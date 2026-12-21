@@ -479,6 +479,34 @@ void sl_blit_xrgb(sl_ctx_t *ctx, uint32_t dst_x, uint32_t dst_y,
     }
 }
 
+void sl_blit_argb(sl_ctx_t *ctx, uint32_t dst_x, uint32_t dst_y,
+                  const uint8_t *src, uint32_t src_w, uint32_t src_h, uint32_t src_stride) {
+    if (!ctx || !ctx->frame || !src || src_w == 0u || src_h == 0u) return;
+    if ((ctx->bytespp != 3u && ctx->bytespp != 4u) || src_stride < src_w * 4u) return;
+    uint32_t x = dst_x, y = dst_y, w = src_w, h = src_h;
+    if (!sl_clip_rect_to_ctx(ctx, &x, &y, &w, &h)) return;
+    const uint8_t *s0 = src + (size_t)(y - dst_y) * src_stride + (size_t)(x - dst_x) * 4u;
+    for (uint32_t row = 0; row < h; row++) {
+        const uint32_t *s = (const uint32_t *)(const void *)(s0 + (size_t)row * src_stride);
+        uint8_t *d = ctx->frame + (size_t)(y + row) * ctx->row_stride + (size_t)x * ctx->bytespp;
+        for (uint32_t i = 0; i < w; i++, d += ctx->bytespp) {
+            uint32_t p = s[i], a = p >> 24;
+            if (a == 0u) continue;   // nothing of the app's there: the surfaces under it stay
+            uint32_t k = 255u - a;
+            uint32_t b = p & 255u, g = (p >> 8) & 255u, r = (p >> 16) & 255u;
+            if (k) {   // premultiplied: its colour, plus what is under it by what it lets through
+                b += (d[0] * k + 127u) / 255u;
+                g += (d[1] * k + 127u) / 255u;
+                r += (d[2] * k + 127u) / 255u;
+            }
+            d[0] = (uint8_t)(b > 255u ? 255u : b);
+            d[1] = (uint8_t)(g > 255u ? 255u : g);
+            d[2] = (uint8_t)(r > 255u ? 255u : r);
+            if (ctx->bytespp == 4u) d[3] = 0xFF;
+        }
+    }
+}
+
 void sl_blit_rgba_stretch(sl_ctx_t *ctx, uint32_t dst_x, uint32_t dst_y, uint32_t dst_w, uint32_t dst_h,
                           const uint8_t *src_rgba, uint32_t src_w, uint32_t src_h, uint32_t src_stride) {
     if (!ctx || !ctx->frame || !src_rgba) return;

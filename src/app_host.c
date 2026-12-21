@@ -888,7 +888,7 @@ static void orbit_send_host_lang(orbit_shell_t *shell) {
 static void orbit_send_host_hello(orbit_shell_t *shell) {
     if (!shell || shell->child_stdin_fd < 0) return;
     const char *msg =
-        "@SLUI HOST HELLO 1 CAPS LABEL BUTTON SLIDER IMAGE_FILE TOGGLE SELECT TEXT_INPUT TEXT_AREA SCROLL_V CLIP SEPARATOR LIST_ITEM DISABLED_STATE RECT RECT_ALPHA EVENT_BUTTON EVENT_SLIDER EVENT_TOGGLE EVENT_SELECT EVENT_TEXT_INPUT EVENT_TEXT_AREA EVENT_SCROLL_V EVENT_KEYBOARD THEME_TOKENS GRADIENT_2D PANEL_INPUT FONT_SIZE EVENT_DOUBLE_CLICK CONTEXT_MENU EVENT_CONTEXT_MENU FOCUS SOFT_CONTROLS LABELW\n";
+        "@SLUI HOST HELLO 1 CAPS LABEL BUTTON SLIDER IMAGE_FILE TOGGLE SELECT TEXT_INPUT TEXT_AREA SCROLL_V CLIP SEPARATOR LIST_ITEM DISABLED_STATE RECT RECT_ALPHA EVENT_BUTTON EVENT_SLIDER EVENT_TOGGLE EVENT_SELECT EVENT_TEXT_INPUT EVENT_TEXT_AREA EVENT_SCROLL_V EVENT_KEYBOARD THEME_TOKENS GRADIENT_2D PANEL_INPUT FONT_SIZE EVENT_DOUBLE_CLICK CONTEXT_MENU EVENT_CONTEXT_MENU FOCUS SOFT_CONTROLS LABELW PIXELS_ALPHA\n";
     (void)peos_fwrite((uint64_t)shell->child_stdin_fd, msg, peos_strlen(msg));
     shell->ui.host_hello_sent = 1u;
 }
@@ -2955,7 +2955,7 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
         if (!cmd) return 1;
         if (!orbit_parse_u32(&p, &cmd->value) || !orbit_parse_u32(&p, &cmd->x) ||
             !orbit_parse_u32(&p, &cmd->y) || !orbit_parse_u32(&p, &cmd->w) ||
-            !orbit_parse_u32(&p, &cmd->h) || !orbit_parse_u32(&p, &cmd->min_v) || cmd->value > SL_UI_SURF_PANEL_WELL) {
+            !orbit_parse_u32(&p, &cmd->h) || !orbit_parse_u32(&p, &cmd->min_v) || cmd->value > SL_UI_SURF_DARK) {
             orbit_send_ui_error(shell, ORBIT_SLUI_ERR_LABEL, "surf_invalid_args");
             cmd->type = ORBIT_UI_CMD_NONE;
         }
@@ -2994,7 +2994,11 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             !orbit_parse_u32(&p, &cmd->min_v) || !orbit_parse_u32(&p, &cmd->max_v)) {
             orbit_send_ui_error(shell, ORBIT_SLUI_ERR_MALFORMED, "pixels_invalid_args");
             cmd->type = ORBIT_UI_CMD_NONE;
+            return 1;
         }
+        // a 7th word 1: the pixels have alpha, premultiplied (SLUI SDK 1.0.41)
+        uint32_t alpha = 0u;
+        cmd->align = (orbit_parse_u32(&p, &alpha) && alpha == 1u) ? 1u : 0u;
         return 1;
     }
 
@@ -6317,6 +6321,12 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
         uint32_t modal_select_id = shell->ui.ui.select_open_id;
         uint8_t context_modal_open = (shell->ui.context_open_id != 0u) ? 1u : 0u;
         shell->pixels.shown = 0u;
+        // where the first PIXELS took its pixels from: later ones of the same
+        // buffer, the same origin (pieces of it over the app's own surfaces,
+        // phase 17 of docs/skin-colors-plan.md), keep the first's place for
+        // the mouse; another origin takes it, as before
+        int64_t px_org_x = 0, px_org_y = 0;
+        uint8_t px_seen = 0u;
         for (size_t i = 0u; i < shell->ui.cmd_count; i++) {
             orbit_ui_cmd_t *cmd = &shell->ui.cmds[i];
             uint32_t x = body_x + cmd->x;
@@ -6383,15 +6393,23 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
             } else if (cmd->type == ORBIT_UI_CMD_PIXELS) {
                 orbit_pixels_t *px = &shell->pixels;
                 uint32_t sx = cmd->min_v, sy = cmd->max_v;
-                px->view_x = (int32_t)x;
-                px->view_y = (int32_t)y;
-                px->view_w = cmd->w;
-                px->view_h = cmd->h;
+                int64_t ox = (int64_t)x - sx, oy = (int64_t)y - sy;
+                if (!px_seen || ox != px_org_x || oy != px_org_y) {
+                    px->view_x = (int32_t)x;
+                    px->view_y = (int32_t)y;
+                    px->view_w = cmd->w;
+                    px->view_h = cmd->h;
+                    px_org_x = ox;
+                    px_org_y = oy;
+                    px_seen = 1u;
+                }
                 px->shown = 1u;
                 if (px->base && sx < px->w && sy < px->h) {
                     uint32_t pw = cmd->w < px->w - sx ? cmd->w : px->w - sx;
                     uint32_t ph = cmd->h < px->h - sy ? cmd->h : px->h - sy;
-                    sl_blit_xrgb(ctx, x, y, px->base + (size_t)sy * px->pitch + (size_t)sx * 4u, pw, ph, px->pitch);
+                    const uint8_t *src = px->base + (size_t)sy * px->pitch + (size_t)sx * 4u;
+                    if (cmd->align) sl_blit_argb(ctx, x, y, src, pw, ph, px->pitch);
+                    else sl_blit_xrgb(ctx, x, y, src, pw, ph, px->pitch);
                 }
             } else if (cmd->type == ORBIT_UI_CMD_VEIL) {
                 // Here only over the cached inside; the frame around it is

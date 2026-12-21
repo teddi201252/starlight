@@ -345,10 +345,10 @@ static void sl_ui_surface_style(sl_ui_ctx_t *ui, const sl_surf_style_t *style, u
 _Static_assert(SLSK_TOK_OUTLINE == (int)SL_UI_COLOR_OUTLINE && SLSK_TOK_COUNT == (int)SL_UI_COLOR_COUNT,
                "the skin's colour names are the theme's tokens");
 _Static_assert(sizeof(sl_ctl_color_t) == sizeof(sl_ui_color_t), "a theme colour, the same bytes");
-#define SL_UI_CTL_KINDS (SL_UI_SURF_PANEL_WELL + 1u)
+#define SL_UI_CTL_KINDS (SL_UI_SURF_DARK + 1u)
 static const char *const k_ui_ctl_names[SL_UI_CTL_KINDS] = {
     "raised", "raised-hi", "inset", "flat", "night", "night-glow", "neon-dot", "night-flat",
-    "neon-hi", "neon-flat", "drop-edge", "drop-fill", "band", "panel", "panel-well",
+    "neon-hi", "neon-flat", "drop-edge", "drop-fill", "band", "panel", "panel-well", "dark",
 };
 
 static struct {
@@ -392,6 +392,11 @@ static void sl_ui_controls_load(const sl_ui_ctx_t *ui) {
             im = sl_skin_find(skin, pic);
         }
         g_ui_ctl.img[k] = (im && (im->kind == SLSK_KIND_PREMUL || im->kind == SLSK_KIND_OPAQUE)) ? im : NULL;
+        if (k == SL_UI_SURF_DARK && !g_ui_ctl.have[k] && !g_ui_ctl.img[k]) {   // no dark card of its own: as night
+            g_ui_ctl.have[k] = g_ui_ctl.have[SL_UI_SURF_NIGHT];
+            g_ui_ctl.c[k] = g_ui_ctl.c[SL_UI_SURF_NIGHT];
+            g_ui_ctl.img[k] = g_ui_ctl.img[SL_UI_SURF_NIGHT];
+        }
     }
     const char *w = sl_skin_metric_word(skin, "controls", "radius", NULL);
     int32_t r = sl_skin_metric_int(skin, "controls", "radius", -1);
@@ -3527,7 +3532,7 @@ uint8_t sl_ui_grid_next(sl_ui_grid_t *grid,
 // ------------------------------------------------- what the apps draw freely
 
 void sl_ui_soft_surface(sl_ui_ctx_t *ui, uint32_t kind, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t r) {
-    if (!ui || kind > SL_UI_SURF_PANEL_WELL) return;
+    if (!ui || kind > SL_UI_SURF_DARK) return;
     // past the 13 kinds, SLUI SDK 1.0.31's menu panel and a group in it:
     // the skin's control-panel and control-panel-well too (phase 10)
     sl_ui_surface(ui, (sl_ui_surf_kind_t)kind, x, y, w, h, r);

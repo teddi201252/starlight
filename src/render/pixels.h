@@ -24,6 +24,10 @@ void sl_blit_rgba(sl_ctx_t *ctx, uint32_t dst_x, uint32_t dst_y,
 // in a 32-bit framebuffer a copy of each row.
 void sl_blit_xrgb(sl_ctx_t *ctx, uint32_t dst_x, uint32_t dst_y,
                   const uint8_t *src, uint32_t src_w, uint32_t src_h, uint32_t src_stride);
+// The same with alpha: 0xAARRGGBB premultiplied (an app's pixels over the
+// skin's surfaces it drew first, SLUI SDK 1.0.41), blended over what is there.
+void sl_blit_argb(sl_ctx_t *ctx, uint32_t dst_x, uint32_t dst_y,
+                  const uint8_t *src, uint32_t src_w, uint32_t src_h, uint32_t src_stride);
 void sl_blit_rgba_stretch(sl_ctx_t *ctx, uint32_t dst_x, uint32_t dst_y, uint32_t dst_w, uint32_t dst_h,
                           const uint8_t *src_rgba, uint32_t src_w, uint32_t src_h, uint32_t src_stride);
 void sl_blit_image_stretch(sl_ctx_t *ctx, uint32_t dst_x, uint32_t dst_y, uint32_t dst_w, uint32_t dst_h,

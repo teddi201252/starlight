@@ -979,6 +979,27 @@ static struct {
     uint32_t sep_w;
     uint32_t margin;
 } g_m_dock = { 28u, 92u, 22u, 60u, 66u, 18u, 14u, 8u, 44u, 28u };
+// A tile of the skin by its day name or its night one (NAME-n-blank): the
+// theme's first, which at night is only its night one (a night bake keeps no
+// day piece of the theme's, and the system's day one is soft's size: Acciaio's
+// dock at night had soft's 60 px between its 52 px tiles, phase 17); then the
+// mode's, then the day's.
+static const slsk_entry_t *sl_dock_blank(const sl_skin_t *skin, const char *day, const char *night_name) {
+    if (!skin) return NULL;
+    const slsk_entry_t *d = sl_skin_find(skin, day), *n = sl_skin_find(skin, night_name);
+    uint8_t dt = d && (d->flags & SLSK_FLAG_THEME), nt = n && (n->flags & SLSK_FLAG_THEME);
+    if (nt && !dt) return n;
+    if (dt && !nt) return d;
+    if (n && sl_ui_runtime_night()) return n;
+    return d ? d : n;
+}
+
+static uint32_t sl_dock_blank_size(const sl_skin_t *skin, const char *day, const char *night_name, uint32_t def) {
+    const slsk_entry_t *e = sl_dock_blank(skin, day, night_name);
+    uint32_t v = e && e->width ? (uint32_t)e->width - e->pad_l - e->pad_r : 0u;
+    return v ? v : def;
+}
+
 void sl_skin_metrics_dock(const sl_skin_t *skin) {
     static const sl_mbind_t b[] = {
         { "x", &g_m_dock.x, 28, 0 },
@@ -992,14 +1013,28 @@ void sl_skin_metrics_dock(const sl_skin_t *skin) {
     };
     sl_metrics_bind(skin, "dock", b, sizeof(b) / sizeof(b[0]));
     // the tiles' own size (their sprites, a theme's baked at another one too)
-    g_m_dock.tile = sl_skin_shape_size(skin, "dock-blank", 0, 60u);
-    g_m_dock.hi = sl_skin_shape_size(skin, "dock-hi-blank", 0, 66u);
+    g_m_dock.tile = sl_dock_blank_size(skin, "dock-blank", "dock-n-blank", 60u);
+    g_m_dock.hi = sl_dock_blank_size(skin, "dock-hi-blank", "dock-hi-n-blank", 66u);
+    static uint32_t said_tile, said_hi;   // make test-skin-acciaio reads it, day and night
+    static uint8_t said_night = 2u;
+    uint8_t night = sl_ui_runtime_night() ? 1u : 0u;
+    if (g_m_dock.tile != said_tile || g_m_dock.hi != said_hi || night != said_night) {
+        said_tile = g_m_dock.tile;
+        said_hi = g_m_dock.hi;
+        said_night = night;
+        printf("starlight: dock tiles %u, under the mouse %u (%s)\n", (unsigned)said_tile, (unsigned)said_hi,
+               sl_ui_runtime_night() ? "night" : "day");
+    }
 }
 
 #define SL_DOCK_X g_m_dock.x
 #define SL_DOCK_W g_m_dock.w
 #define SL_DOCK_PAD g_m_dock.pad
 #define SL_DOCK_TILE g_m_dock.tile
+// How much the tile under the mouse grows on each side: soft's 66 over its 60
+// is 3; a skin whose tile does not grow (Acciaio's 52 and 52) 0. It was 3
+// always: Acciaio's raised tile moved up and left, its old edge left below.
+#define SL_DOCK_HI_OUT ((int32_t)(SL_DOCK_HI > SL_DOCK_TILE ? (SL_DOCK_HI - SL_DOCK_TILE) / 2u : 0u))
 #define SL_DOCK_HI g_m_dock.hi
 #define SL_DOCK_GAP g_m_dock.gap
 // On a short screen the dock packs its tiles closer before it leaves any out.
@@ -1055,8 +1090,8 @@ void sl_skin_metrics_manager(const sl_skin_t *skin) {
         { "search_min_w", &g_m_manager.search_min_w, 200, 0 },
     };
     sl_metrics_bind(skin, "manager", b, sizeof(b) / sizeof(b[0]));
-    g_m_manager.tile = sl_skin_shape_size(skin, "manager-blank", 0, 96u);
-    g_m_manager.hi = sl_skin_shape_size(skin, "manager-hi-blank", 0, 104u);
+    g_m_manager.tile = sl_dock_blank_size(skin, "manager-blank", "manager-n-blank", 96u);
+    g_m_manager.hi = sl_dock_blank_size(skin, "manager-hi-blank", "manager-hi-n-blank", 104u);
 }
 
 #define SL_MGR_RIGHT g_m_manager.right   // margin to the right edge of the screen
@@ -1129,7 +1164,7 @@ static int sl_dock_ready(const sl_ctx_t *ctx) {
     g_dock.fin = sl_skin_find(s, night ? "fin-n" : "fin");
     g_dock.chev_open = sl_skin_find(s, "chev-right");
     g_dock.chev_close = sl_skin_find(s, "chev-left");
-    g_dock.hi_pad_ref = sl_skin_find(s, "dock-hi-blank");
+    g_dock.hi_pad_ref = sl_dock_blank(s, "dock-hi-blank", "dock-hi-n-blank");
     g_dock.ring = sl_skin_find(s, "ring-66");
     g_dock.ring_big = sl_skin_find(s, "ring-104");
     g_dock.search_icon = sl_skin_find(s, "search-18");
@@ -1210,13 +1245,15 @@ static void sl_dock_resolve(const sl_ctx_t *ctx, sl_launcher_item_t *item) {
     static const char *day[SL_DOCK_TILE_SETS] = { "dock", "dock-hi", "dock-down", "manager", "manager-hi" };
     static const char *night[SL_DOCK_TILE_SETS] = { "dock-n", "dock-hi-n", "dock-down", "manager-n", "manager-hi-n" };
     static const char *icon_set[SL_DOCK_TILE_SETS] = { "icon44", "icon48", "icon41", "icon66", "icon72" };
-    const char *const *sets = sl_ui_runtime_night() ? night : day;
     const char *key = sl_dock_skin_key(item->bundle_path);
     item->tile_custom = 0u;
     for (int k = 0; k < SL_DOCK_TILE_SETS; k++) {
-        char name[SLSK_NAME_MAX];
-        snprintf(name, sizeof(name), "%s-blank", sets[k]);
-        item->tiles[k] = sl_skin_find(&ctx->skin, name);
+        char name[SLSK_NAME_MAX], nname[SLSK_NAME_MAX];
+        snprintf(name, sizeof(name), "%s-blank", day[k]);
+        snprintf(nname, sizeof(nname), "%s-blank", night[k]);
+        // the theme's own first: a tile it has in one version only serves at
+        // night too (question 7 of docs/skin-colors-plan.md: per piece)
+        item->tiles[k] = sl_dock_blank(&ctx->skin, name, nname);
         item->icons[k] = NULL;
         if (key) {
             snprintf(name, sizeof(name), "%s-%s", icon_set[k], key);
@@ -1811,7 +1848,10 @@ static void sl_dock_dirty_item(const sl_ctx_t *ctx, size_t item) {
         if (L.item[k] != item) continue;
         uint32_t tx, ty;
         sl_dock_tile_rect(&L, k, &tx, &ty);
-        sl_dirty_sprite(ctx, g_dock.hi_pad_ref, (int64_t)tx - 3, (int64_t)ty - 3, SL_DOCK_HI, SL_DOCK_HI);
+        sl_dirty_sprite(ctx, g_dock.hi_pad_ref, (int64_t)tx - SL_DOCK_HI_OUT, (int64_t)ty - SL_DOCK_HI_OUT, SL_DOCK_HI,
+                        SL_DOCK_HI);
+        // and the tile at rest it covers (a hi tile smaller than it, too)
+        sl_dirty_sprite(ctx, g_dock.hi_pad_ref, (int64_t)tx, (int64_t)ty, SL_DOCK_TILE, SL_DOCK_TILE);
         uint32_t px, py, pw;
         if (sl_dock_pill_rect(&L, item, &px, &py, &pw)) sl_dirty_sprite(ctx, g_dock.pill, px, py, pw, SL_PILL_H);
     }
@@ -4536,7 +4576,7 @@ void sl_windows_guide_draw_app(sl_ctx_t *ctx, const sl_target_t *t, size_t win, 
     if (win >= g_window_count) return;
     for (size_t i = 0u; i < g_launcher_count; i++) {
         if (g_launcher_items[i].instance && g_launcher_items[i].instance == g_windows[win].task) {
-            if (hi) sl_dock_draw_tile(ctx, t, &g_launcher_items[i], 1, x - 3, y - 3, SL_DOCK_HI);
+            if (hi) sl_dock_draw_tile(ctx, t, &g_launcher_items[i], 1, x - SL_DOCK_HI_OUT, y - SL_DOCK_HI_OUT, SL_DOCK_HI);
             else sl_dock_draw_tile(ctx, t, &g_launcher_items[i], 0, x, y, SL_DOCK_TILE);
             return;
         }
@@ -5080,7 +5120,7 @@ static void sl_dock_draw(sl_ctx_t *ctx) {
         if (i == g_dock_pressed) {
             sl_dock_draw_tile(ctx, &t, item, 2, (int32_t)tx, (int32_t)ty, SL_DOCK_TILE);
         } else if (i == g_launcher_hover_index && !g_dock_hover_in_mgr) {
-            sl_dock_draw_tile(ctx, &t, item, 1, (int32_t)tx - 3, (int32_t)ty - 3, SL_DOCK_HI);
+            sl_dock_draw_tile(ctx, &t, item, 1, (int32_t)tx - SL_DOCK_HI_OUT, (int32_t)ty - SL_DOCK_HI_OUT, SL_DOCK_HI);
         } else {
             sl_dock_draw_tile(ctx, &t, item, 0, (int32_t)tx, (int32_t)ty, SL_DOCK_TILE);
         }
@@ -5215,7 +5255,8 @@ static void sl_mgr_draw(sl_ctx_t *ctx, const sl_dock_layout_t *Lp, const sl_targ
         // one (the app Enter opens).
         uint8_t raised = (idx == g_launcher_hover_index && g_dock_hover_in_mgr) || (i == 0u && g_mgr_query[0]);
         if (raised && sl_dock_expanded_fully()) {
-            sl_dock_draw_tile(ctx, &gin, item, 4, (int32_t)tx - 4, (int32_t)ty - 4, SL_MGR_HI);
+            int32_t out = SL_MGR_HI > SL_MGR_TILE ? (int32_t)((SL_MGR_HI - SL_MGR_TILE) / 2u) : 0;   // soft's 4
+            sl_dock_draw_tile(ctx, &gin, item, 4, (int32_t)tx - out, (int32_t)ty - out, SL_MGR_HI);
         } else {
             sl_dock_draw_tile(ctx, &gin, item, 3, (int32_t)tx, (int32_t)ty, SL_MGR_TILE);
         }
