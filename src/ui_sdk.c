@@ -330,15 +330,6 @@ static uint32_t sl_ui_text_center_y(const sl_ui_ctx_t *ui, uint32_t y, uint32_t 
     return y + ((h > fh) ? ((h - fh) / 2u) : 0u);
 }
 
-// The top of a field's mono cell (sl_ui_text_cells: the baseline at
-// top + 1 + ascent, the cell ascent + descent + 2 tall) with the cell in the
-// middle of the field: its real ascent and descent, not the capitals of the
-// proportional face, which put the text a few pixels low.
-static uint32_t sl_ui_cell_center_y(const sl_ui_ctx_t *ui, uint32_t y, uint32_t h) {
-    uint32_t fh = sl_ui_font_h(ui);
-    return y + ((h > fh) ? ((h - fh) / 2u) : 0u);
-}
-
 // ----------------------------------------------------------- soft UI surfaces
 
 

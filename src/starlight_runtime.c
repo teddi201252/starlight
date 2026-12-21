@@ -18,6 +18,7 @@
 #include "gamepad.h"
 #include "gesture.h"
 #include "guide.h"
+#include "shot.h"
 #include "osk.h"
 #include "dictate.h"
 #include "artemis.h"
@@ -1336,6 +1337,7 @@ void sl_cursor_update(sl_ctx_t *ctx) {
     last_y = y;
     int k = -1;
     if (g_drag_active) k = SL_CUR_MOVE;
+    if (k < 0) k = sl_shot_cursor(ctx, x, y);
     if (k < 0) k = sl_guide_cursor(ctx, x, y);
     if (k < 0) k = sl_osk_cursor(ctx, x, y);
     if (k < 0) k = sl_sysmenu_cursor(ctx, x, y);
@@ -1358,6 +1360,12 @@ int sl_handle_input(sl_ctx_t *ctx) {
     if (sl_input_poll(ctx, &input) < 0) return 1;
     // The screen dark: the first key or move only lights it again.
     if (sl_energy_input(ctx, &input)) return input.quit_requested ? 1 : 0;
+    // The screenshot tool (shot.c): asked by its keys; open, everything is its own.
+    if (input.shot && !sl_shot_active()) sl_shot_start(ctx, input.shot == 2u);
+    if (sl_shot_active()) {
+        sl_shot_input(ctx, &input);
+        return input.quit_requested ? 1 : 0;
+    }
     // A mouse gesture (Caps held, the pointer moved; gesture.c): while it is
     // drawn the mouse's moves are its, not the apps' nor the dock's.
     // The Guide panel open (guide.c): the mouse and the keys are its own.

@@ -8,6 +8,7 @@
 
 #include "render/skin_metrics.h"
 #include "notify.h"
+#include "app_host.h"
 
 #include "desktop.h"
 #include "i18n.h"
@@ -83,6 +84,7 @@ typedef struct {
     char source[PEOS_NOTIFY_SOURCE_MAX];
     char text[PEOS_NOTIFY_TEXT_MAX];
     char when[8];                       // local hh:mm it came
+    char open[160], open_with[96];      // a file its click opens, and the app ("" none: its source's app)
 } sl_note_t;
 
 static struct {
@@ -252,6 +254,8 @@ static int sl_note_card_hit(uint32_t x, uint32_t y) {
            y >= SL_NOTIFY_TOP && y < SL_NOTIFY_TOP + g_note.card_h;
 }
 
+static int sl_note_open(sl_ctx_t *ctx, const sl_note_t *n);
+
 int sl_notify_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     if (!ctx) return 0;
     // The time at the right of the top bar opens and closes the centre.
@@ -266,9 +270,7 @@ int sl_notify_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
         uint64_t now = peos_time_ns();
         if (g_note.until_ns > now) g_note.until_ns = now;
         printf("starlight: notification closed (click)\n");
-        if (sl_windows_open_app_title(ctx, g_note.shown.source)) {
-            printf("starlight: notification: opened %s\n", g_note.shown.source);
-        }
+        (void)sl_note_open(ctx, &g_note.shown);
         return 1;
     }
     uint32_t cx = sl_center_x(ctx);
@@ -288,10 +290,8 @@ int sl_notify_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
             sl_center_remove(ctx, (uint32_t)row);
             return 1;
         }
-        char source[PEOS_NOTIFY_SOURCE_MAX];
-        snprintf(source, sizeof(source), "%s", note->source);
-        if (sl_windows_open_app_title(ctx, source)) {   // its app; the row goes, and the centre closes
-            printf("starlight: notification: opened %s (centre)\n", source);
+        sl_note_t copy = *note;
+        if (sl_note_open(ctx, &copy)) {   // its file or its app; the row goes, and the centre closes
             sl_center_remove(ctx, (uint32_t)row);
             sl_center_set(ctx, 0u);
         }
@@ -319,6 +319,23 @@ int sl_notify_handle_key(sl_ctx_t *ctx, const peos_input_event_t *ev) {
 
 // --------------------------------------------------------------- receiving
 
+// The file the next note opens (sl_notify_post_open), taken by sl_note_receive.
+static char g_note_open[160], g_note_open_with[96];
+
+// A note's click: its file in its app, or its source's app. 1 when done.
+static int sl_note_open(sl_ctx_t *ctx, const sl_note_t *n) {
+    if (n->open[0] && n->open_with[0]) {
+        sl_app_host_open_with(n->open_with, n->open);
+        printf("starlight: notification: opened %s\n", n->open);
+        return 1;
+    }
+    if (sl_windows_open_app_title(ctx, n->source)) {
+        printf("starlight: notification: opened %s\n", n->source);
+        return 1;
+    }
+    return 0;
+}
+
 static void sl_note_receive(sl_ctx_t *ctx, const peos_notify_msg_t *msg) {
     sl_note_t n;
     memcpy(n.source, msg->source, sizeof(n.source));
@@ -326,6 +343,10 @@ static void sl_note_receive(sl_ctx_t *ctx, const peos_notify_msg_t *msg) {
     n.source[sizeof(n.source) - 1u] = '\0';
     n.text[sizeof(n.text) - 1u] = '\0';
     sl_desk_local_hhmm(ctx, n.when, sizeof(n.when));
+    n.open[0] = n.open_with[0] = '\0';
+    snprintf(n.open, sizeof(n.open), "%s", g_note_open);
+    snprintf(n.open_with, sizeof(n.open_with), "%s", g_note_open_with);
+    g_note_open[0] = g_note_open_with[0] = '\0';
     if (g_note.count == SL_NOTIFY_QUEUE) {   // full: the oldest goes
         g_note.head = (g_note.head + 1u) % SL_NOTIFY_QUEUE;
         g_note.count--;
@@ -350,6 +371,13 @@ void sl_notify_post(sl_ctx_t *ctx, const char *source, const char *text) {
     snprintf(msg.source, sizeof(msg.source), "%s", source);
     snprintf(msg.text, sizeof(msg.text), "%s", text);
     sl_note_receive(ctx, &msg);
+}
+
+void sl_notify_post_open(sl_ctx_t *ctx, const char *source, const char *text, const char *file, const char *bundle) {
+    if (!ctx || !file || !bundle) return;
+    snprintf(g_note_open, sizeof(g_note_open), "%s", file);
+    snprintf(g_note_open_with, sizeof(g_note_open_with), "%s", bundle);
+    sl_notify_post(ctx, source, text);
 }
 
 void sl_notify_toggle_center(sl_ctx_t *ctx) {

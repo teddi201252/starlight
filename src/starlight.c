@@ -17,6 +17,7 @@
 #include "gamepad.h"
 #include "focus.h"
 #include "guide.h"
+#include "shot.h"
 #include "osk.h"
 #include "dictate.h"
 #include "artemis.h"
@@ -209,6 +210,7 @@ static const sl_layer_t k_layers[] = {
     { sl_clipboard_render_overlay, NULL },
     { sl_gesture_render, NULL },                             // a mouse gesture's trail and its sign
     { sl_file_drag_render, NULL },                           // files dragged between apps
+    { sl_shot_render, NULL },                                // the screenshot tool: the frozen screen, its box (shot.c)
     { sl_perf_card_render, NULL },
     { sl_intro_render, NULL },                               // the start: the sun rising (intro.c)
     { sl_energy_render, NULL },                              // the screen dark: black over all
@@ -437,6 +439,7 @@ int main(int argc, char **argv) {
         sl_sysmenu_wake();
         sl_energy_wake();
         sl_intro_wake();
+        sl_shot_wake();
 
         // The damage is complete here: from now on, nothing adds to it until
         // the cursor (which restores what it covers next frame). Every layer
@@ -447,6 +450,7 @@ int main(int argc, char **argv) {
         // Composed, the pointer not on it yet: the screen captures that are due
         // (capture.c; nothing when none runs).
         sl_capture_frame(&ctx, sl_dirty_request_count() != dirty_mark);
+        sl_shot_frame(&ctx);   // the screenshot tool freezes this frame, without itself (shot.c)
         if (ctx.check_damage) (void)sl_dirty_check(&ctx, sl_compose);
         sl_fps_account(&ctx, frame_start_ns);
         if (idle_check) {

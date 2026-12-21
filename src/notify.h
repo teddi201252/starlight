@@ -20,6 +20,9 @@ int sl_notify_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y);
 int sl_notify_handle_key(sl_ctx_t *ctx, const peos_input_event_t *ev);
 // A notification from Starlight itself (a widget's app not installed...).
 void sl_notify_post(sl_ctx_t *ctx, const char *source, const char *text);
+// The same, a click on it (the card or its row in the centre) opening file
+// with the app of bundle (a screenshot in Orion: shot.c).
+void sl_notify_post_open(sl_ctx_t *ctx, const char *source, const char *text, const char *file, const char *bundle);
 // Open or close the centre (the clock widget).
 void sl_notify_toggle_center(sl_ctx_t *ctx);
 // The cursor over the centre and the time in the bar, or -1.

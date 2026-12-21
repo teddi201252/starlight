@@ -1107,6 +1107,10 @@ int sl_desk_net_text(char *out, size_t cap) {
     return has_ip;
 }
 
+void sl_desk_local_tm(const sl_ctx_t *ctx, struct tm *out) {
+    sl_desk_now(ctx, out);
+}
+
 void sl_desk_local_hhmm(const sl_ctx_t *ctx, char *out, size_t cap) {
     struct tm now;
     sl_desk_now(ctx, &now);

@@ -22,6 +22,7 @@ typedef struct {
     uint32_t clipboard_cmds;
     uint32_t window_cmds;           // SL_WIN_CMD_*: Caps with a key, for the windows
     uint8_t dictate;                // Caps+V: 1 pressed, 2 let go (both: 3; dictate.c)
+    uint8_t shot;                   // Caps+F: 1 a box to choose; Caps+Shift+F, Print: 2 the whole screen (shot.c)
     peos_input_event_t key_events[16];
 } sl_input_frame_t;
 

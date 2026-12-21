@@ -110,12 +110,28 @@ static void sl_append_key_event(sl_input_frame_t *out, uint16_t code, uint8_t pr
     out->key_events[out->key_event_count++] = ev;
 }
 
+// Shift held (Caps+Shift+F: the whole screen), and the screenshot keys' releases to swallow.
+static uint8_t g_shift_down, g_swallow_f, g_swallow_print;
+
 static uint8_t sl_actionmod_filter_event(sl_input_frame_t *out,
                                          const peos_input_event_t *ev,
                                          uint64_t now_ns) {
     uint16_t code;
     if (!out || !ev) return 0u;
     code = sl_norm_keycode(ev->code);
+    if (code == PEOS_KEY_LSHIFT || code == PEOS_KEY_RSHIFT) g_shift_down = ev->pressed ? 1u : 0u;
+    // Print (Stamp): the whole screen (docs/release-1.0.0-plan.md, phase 15,
+    // question 7); before the code loses its 0xE0 (0x37 is the keypad's *)
+    if (ev->code == 0xE037u) {
+        if (ev->pressed && !g_swallow_print) out->shot = 2u;
+        g_swallow_print = ev->pressed ? 1u : 0u;
+        return 1u;
+    }
+    // Caps+F's F let go after Caps: still the chord's
+    if (code == PEOS_KEY_F && g_swallow_f && !ev->pressed) {
+        g_swallow_f = 0u;
+        return 1u;
+    }
     if (code == PEOS_KEY_CAPSLOCK) {
         if (ev->pressed) {
             g_actionmod.state = SL_ACTIONMOD_PRESSED;
@@ -212,6 +228,18 @@ static uint8_t sl_actionmod_filter_event(sl_input_frame_t *out,
             return 0u;
         } else {
             g_actionmod.swallow_d = 0u;
+        }
+        return 1u;
+    }
+    // Caps+F (the user's choice of 2026-12-21): the screenshot tool; with
+    // Shift the whole screen at once
+    if (code == PEOS_KEY_F) {
+        if (ev->pressed) {
+            if (!g_swallow_f) out->shot = g_shift_down ? 2u : 1u;   // not the key's repeats
+            g_actionmod.state = SL_ACTIONMOD_CHORD_USED;
+            g_swallow_f = 1u;
+        } else {
+            g_swallow_f = 0u;
         }
         return 1u;
     }

@@ -8,6 +8,8 @@
 
 #include "starlight.h"
 
+#include <time.h>
+
 // Build the layer from ctx->bg_frame (after it is baked) and point
 // ctx->desk_frame at it. Safe to call again after the background changes.
 void sl_desk_build(sl_ctx_t *ctx);
@@ -20,6 +22,8 @@ void sl_desk_wake(const sl_ctx_t *ctx);
 void sl_desk_free(sl_ctx_t *ctx);
 // The local time as "hh:mm" (the timezone of settings.cfg).
 void sl_desk_local_hhmm(const sl_ctx_t *ctx, char *out, size_t cap);
+// The local date and time (the screenshots' names).
+void sl_desk_local_tm(const sl_ctx_t *ctx, struct tm *out);
 // The network in words (the address, or "asking", "offline"): 1 with an address.
 int sl_desk_net_text(char *out, size_t cap);
 
