@@ -1192,6 +1192,7 @@ static const char *sl_dock_skin_key(const char *bundle_path) {
         { "curiosity", "curiosity" }, { "impostazioni", "impostazioni" }, { "installer", "installer" },
         { "monitor", "monitor" }, { "calendario", "calendario" }, { "consigli", "consigli" },
         { "pegasus", "pegasus" }, { "orion", "orion" }, { "pestore", "pestore" }, { "eco", "eco" },
+        { "orfeus", "orfeus" }, { "argo", "argo" },
     };
     const char *base = bundle_path ? strrchr(bundle_path, '/') : NULL;
     base = base ? base + 1 : (bundle_path ? bundle_path : "");
