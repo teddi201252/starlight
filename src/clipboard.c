@@ -534,6 +534,14 @@ static void sl_clipboard_feedback_rect_for(float progress,
     if (out_h) *out_h = h;
 }
 
+// How far the pill is in the frame drawn now. An app's request is read after
+// the frame's time was taken: the pill then starts later than its first frame
+// (0, not a huge unsigned number: a still pill is drawn only that once).
+static float sl_feedback_progress(void) {
+    int64_t gone = (int64_t)(sl_frame_time_ns() - g_feedback.start_ns);
+    return gone <= 0 ? 0.0f : (float)gone / (float)((uint64_t)g_feedback.duration_ms * 1000000ull);
+}
+
 // The pill's box with the shadow of its surface, for the damage.
 static void sl_pill_damage(sl_ctx_t *ctx, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     uint32_t m = 16u, l = x > m ? m : x, t = y > m ? m : y;
@@ -991,7 +999,7 @@ static void sl_render_pill(sl_ctx_t *ctx, sl_cb_draw_t *d, float progress) {
 static void sl_render_plain(sl_ctx_t *ctx) {
     if (g_feedback.active && g_feedback.visual_enabled) {
         uint32_t x, y, w, h;
-        float progress = (float)(sl_frame_time_ns() - g_feedback.start_ns) / (float)((uint64_t)g_feedback.duration_ms * 1000000ull);
+        float progress = sl_feedback_progress();
         if (progress < 1.0f) {
             sl_clipboard_feedback_rect_for(progress, &x, &y, &w, &h);
             sl_fill_rect_a(ctx, x, y, w, h, 60u, 92u, 138u, 160u);
@@ -1039,7 +1047,7 @@ static void sl_clipboard_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t 
     }
     if (g_clipboard.manager_open) sl_render_manager(ctx, &d);
     if (g_feedback.active && g_feedback.visual_enabled) {
-        float progress = (float)(sl_frame_time_ns() - g_feedback.start_ns) / (float)((uint64_t)g_feedback.duration_ms * 1000000ull);
+        float progress = sl_feedback_progress();
         if (progress < 1.0f) sl_render_pill(ctx, &d, progress < 0.0f ? 0.0f : progress);
     }
 }
