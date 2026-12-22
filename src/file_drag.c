@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define SL_DRAG_PATH_MAX 256u
+#define SL_DRAG_PATH_MAX PEOS_PATH_MAX
 #define SL_DRAG_PILL_H 34u
 #define SL_DRAG_PILL_MAX_W 320u
 #define SL_DRAG_OFFSET_X 18

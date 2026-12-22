@@ -275,7 +275,7 @@ typedef struct {
     peos_path_grant_t paths[PEOS_PATH_MAX_GRANTS];
     // A file to give the app (SLUI SDK 1.0.12, "EVENT OPEN_FILE") once it
     // said hello: from another app's OPEN_FILE.
-    char open_file[256];
+    char open_file[PEOS_PATH_MAX];
     uint8_t open_pending;
 } orbit_slot_cfg_t;
 
@@ -441,7 +441,7 @@ static uint8_t g_reload_display_requested = 0u;
 static uint8_t g_reload_theme_requested = 0u;
 static uint8_t g_open_app_requested = 0u;
 static char g_open_app_bundle_path[256];
-static char g_open_app_file[256];   // with OPEN_FILE: what the app is to open ("" for none)
+static char g_open_app_file[PEOS_PATH_MAX];   // with OPEN_FILE: what the app is to open ("" for none)
 // The language apps get (Technical Alpha plan, phase 4): sl_app_host_set_language.
 static char g_orbit_lang[PEOS_LANG_CODE_MAX] = PEOS_LANG_FALLBACK;
 
@@ -1230,7 +1230,7 @@ static int orbit_fb_handle_line(orbit_shell_t *shell, const char *line) {
 // drew an animation (2026-11-29).
 #define ORBIT_IMG_RECHECK_NS 1000000000ull
 typedef struct {
-    char path[256];
+    char path[PEOS_PATH_MAX];
     uint32_t w, h;          // the size asked
     uint64_t mtime_ns;      // the file's, when it was read
     uint64_t checked_ns;    // when its mtime was last looked at
@@ -2118,7 +2118,7 @@ static void orbit_recent_dir_add(const char *bundle_dir, const char *dir) {
     const char *name = strrchr(bundle_dir, '/');
     name = name ? name + 1 : bundle_dir;
     if (!name[0] || strchr(dir, '\n')) return;
-    char path[160], old[2048] = "", out[2048];
+    char path[160], old[ORBIT_RECENT_MAX * PEOS_PATH_MAX + 1u] = "", out[sizeof(old)];
     snprintf(path, sizeof(path), ORBIT_RECENT_DIR "/%s.cfg", name);
     size_t n = 0;
     if (peos_read_file(path, strlen(path), old, sizeof(old) - 1u, &n) >= 0) old[n] = '\0';
@@ -2679,7 +2679,7 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             return 1;
         }
         if (orbit_token_is(host_tok, host_len, "DRAG_FILE")) {   // "HOST DRAG_FILE <path>" (SLUI SDK 1.0.21)
-            char path[256];
+            char path[PEOS_PATH_MAX];
             p = orbit_skip_spaces(p);
             orbit_copy_unescaped(path, sizeof(path), p ? p : "");
             shell->pixels.quiet_line = 1u;
@@ -2712,7 +2712,7 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             return 1;
         }
         if (orbit_token_is(host_tok, host_len, "RECENT_DIR")) {   // "HOST RECENT_DIR <dir>" (SLUI SDK 1.0.24)
-            char dir[256];
+            char dir[PEOS_PATH_MAX];
             orbit_copy_unescaped(dir, sizeof(dir), orbit_skip_spaces(p));
             if (dir[0] == '/' && shell->bundle_dir[0]) orbit_recent_dir_add(shell->bundle_dir, dir);
             return 1;
