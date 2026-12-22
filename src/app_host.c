@@ -9,6 +9,7 @@
 #include "file_drag.h"
 #include "gamepad.h"
 #include "capture.h"
+#include "clip_share.h"
 #include "gesture.h"
 #include "render/image_decode.h"
 #include "render/blit.h"
@@ -2514,6 +2515,40 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             }
             return 1;
         }
+        // A picture copied or pasted, what the clipboard holds (SLUI SDK
+        // 1.0.45, clip_share.c).
+        if (orbit_token_is(host_tok, host_len, "CLIPBOARD_IMAGE")) {
+            uint32_t v[3];
+            for (uint32_t i = 0u; i < 3u; i++) {
+                if (!orbit_parse_u32(&p, &v[i])) {
+                    orbit_send_ui_error(shell, ORBIT_SLUI_ERR_MALFORMED, "clipboard_image_invalid_args");
+                    return 1;
+                }
+            }
+            char name[SL_CLIPBOARD_NAME_MAX];
+            shell->pixels.quiet_line = 1u;
+            orbit_copy_unescaped(name, sizeof(name), p && *p == ' ' ? p + 1 : p);
+            sl_clip_share_begin(shell, v[0], v[1], v[2], name);
+            return 1;
+        }
+        if (orbit_token_is(host_tok, host_len, "CLIPBOARD_IMAGE_DONE")) {
+            uint32_t token = 0u, ok = 0u;
+            if (!orbit_parse_u32(&p, &token) || !orbit_parse_u32(&p, &ok)) return 1;
+            sl_clip_share_done(g_host_ctx, shell, token, ok);
+            return 1;
+        }
+        if (orbit_token_is(host_tok, host_len, "CLIPBOARD_PICTURE_DONE")) {
+            uint32_t id = 0u;
+            shell->pixels.quiet_line = 1u;
+            if (orbit_parse_u32(&p, &id)) sl_clip_share_sent(shell, id);
+            return 1;
+        }
+        if (orbit_token_is(host_tok, host_len, "CLIPBOARD_WATCH")) {
+            uint32_t on = 0u;
+            shell->pixels.quiet_line = 1u;
+            if (orbit_parse_u32(&p, &on)) sl_clip_share_watch(shell, on ? 1 : 0);
+            return 1;
+        }
         // CLIPBOARD_MANAGER (SLUI SDK 1.0.14): the clipboard manager opens; the
         // item chosen comes back as Caps+S (a CLIPCMD paste, or a field's paste).
         if (orbit_token_is(host_tok, host_len, "CLIPBOARD_MANAGER")) {
@@ -2587,8 +2622,15 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             }
             return 1;
         }
-        if (orbit_token_is(host_tok, host_len, "CLIPBOARD_GET")) {
+        if (orbit_token_is(host_tok, host_len, "CLIPBOARD_GET") || orbit_token_is(host_tok, host_len, "CLIPBOARD_GET_ANY")) {
             shell->pixels.quiet_line = 1u;
+            if (sl_clipboard_kind() == SL_CLIPBOARD_IMAGE) {
+                if (orbit_token_is(host_tok, host_len, "CLIPBOARD_GET_ANY")) {
+                    sl_clip_share_send(g_host_ctx, shell);
+                    return 1;
+                }
+                sl_clipboard_notify_text_only(g_host_ctx);   // and an empty text
+            }
             orbit_send_ui_event_clipboard(shell);
             return 1;
         }
@@ -4017,6 +4059,7 @@ static void orbit_stop_process(orbit_shell_t *shell) {
     uint8_t exited = 0u;
     sl_gamepad_app_gone(shell);   // its vibrations stopped
     sl_capture_app_gone(shell);   // its capture and list freed
+    sl_clip_share_app_gone(shell);
     orbit_request_child_exit(shell);
     orbit_close_fds(shell);
     if (pid > 0) {
@@ -4139,6 +4182,7 @@ static void orbit_mark_child_exited(orbit_shell_t *shell) {
     if (!shell) return;
     sl_gamepad_app_gone(shell);   // its vibrations stopped
     sl_capture_app_gone(shell);   // its capture and list freed
+    sl_clip_share_app_gone(shell);
     orbit_close_fds(shell);
     shell->child_pid = -1;
     orbit_ui_storage_free(&shell->ui);
@@ -4451,11 +4495,11 @@ static void orbit_on_input(sl_ctx_t *ctx, const sl_input_frame_t *frame,
         shell->ui.mouse_wheel_x = frame->mouse_wheel_x;
         shell->ui.mouse_wheel_y = frame->mouse_wheel_y;
         shell->ui.clipboard_cmds = frame->clipboard_cmds;
-        // Caps+A and Caps+S on the pixels (no control has the keyboard): the
-        // app's; in an app without pixels too, when no field has the keyboard
-        // (SLUI SDK 1.0.13: Curiosity pastes a file).
-        if (((shell->pixels.focused && shell->pixels.base) || (!shell->pixels.base && shell->ui.enabled)) &&
-            shell->ui.ui.focused_id == 0u) {
+        // Caps+A and Caps+S while no field has the keyboard: the app's
+        // (SLUI SDK 1.0.13: Curiosity pastes a file). With pixels too, clicked
+        // or not (2026-12-22: Caps+A on a picture Orion had just opened did
+        // nothing).
+        if (shell->ui.enabled && shell->ui.ui.focused_id == 0u) {
             if (shell->ui.clipboard_cmds & SL_CLIP_CMD_COPY) orbit_send_ui_event_clipcmd(shell, "copy");
             if (shell->ui.clipboard_cmds & SL_CLIP_CMD_PASTE) orbit_send_ui_event_clipcmd(shell, "paste");
             if (shell->ui.clipboard_cmds & SL_CLIP_CMD_UNDO) orbit_send_ui_event_clipcmd(shell, "undo");

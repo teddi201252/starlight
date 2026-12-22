@@ -7,11 +7,13 @@
 // by the pointer when it is pasted ("Incollato").
 #include "render/skin_metrics.h"
 #include "clipboard.h"
+#include "clip_share.h"
 #include "starlight_internal.h"
 #include "i18n.h"
 #include "ui_sdk.h"
 
 #include "render/blit.h"
+#include "render/clip_thumb.h"
 #include "render/pixels.h"
 #include "render/skin.h"
 
@@ -25,6 +27,16 @@
 #define SL_CLIPBOARD_FEEDBACK_LABEL_MAX 64u
 #define SL_CLIPBOARD_FEEDBACK_DURATION_MS 520u
 #define SL_CLIPBOARD_PASTE_DURATION_MS 700u
+#define SL_CLIPBOARD_TEXT_ONLY_DURATION_MS 1400u   // a sentence to read
+
+// The pictures (design/appunti, "Le miniature"): in a row, and in the pill.
+#define THUMB_W 72u
+#define THUMB_H 48u
+#define THUMB_R 10u
+#define PILL_THUMB_W 42u
+#define PILL_THUMB_H 28u
+#define PILL_THUMB_R 8u
+#define PILL_NAME_W 240u
 
 // The card (design/appunti).
 // The clipboard's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
@@ -88,8 +100,13 @@ void sl_skin_metrics_clipboard(const sl_skin_t *skin) {
 #define NEON_B 0xFFu
 
 typedef struct {
-    char *text;
+    char *text;                // a text, or...
     uint32_t len;
+    uint32_t *px;              // ...a picture, in pages of its own
+    uint64_t px_bytes;
+    uint32_t w, h;
+    char name[SL_CLIPBOARD_NAME_MAX];
+    sl_clip_thumb_t thumb;
     uint64_t created_ns;
 } sl_clipboard_item_t;
 
@@ -109,6 +126,8 @@ typedef struct {
     uint8_t visual_enabled;
     uint8_t active;
     uint8_t pasted;            // "Incollato" by the pointer, not a flight
+    uint8_t text_only;         // a picture pasted where only text goes: said by the pointer
+    sl_clip_thumb_t thumb;     // the picture copied, in the flight
     char label[SL_CLIPBOARD_FEEDBACK_LABEL_MAX];
     int32_t start_x;
     int32_t start_y;
@@ -121,6 +140,7 @@ typedef struct {
     uint32_t last_w;
     uint32_t last_h;
     uint8_t last_valid;
+    uint8_t fresh;             // just started: damaged again by the next step
 } sl_clipboard_feedback_t;
 
 typedef struct {
@@ -242,9 +262,18 @@ static void sl_clipboard_compact_label(const char *src, char *out, uint32_t out_
 static void sl_clipboard_item_free(sl_clipboard_item_t *item) {
     if (!item) return;
     if (item->text) free(item->text);
-    item->text = NULL;
-    item->len = 0u;
-    item->created_ns = 0ull;
+    if (item->px) (void)peos_munmap((uint64_t)(uintptr_t)item->px, item->px_bytes);
+    sl_clip_thumb_free(&item->thumb);
+    *item = (sl_clipboard_item_t){ 0 };
+}
+
+// What the copy in use is changed: told to the apps that asked.
+static void sl_clipboard_kind_check(void) {
+    static uint32_t told;
+    uint32_t kind = sl_clipboard_kind();
+    if (kind == told) return;
+    told = kind;
+    sl_clip_share_kind_changed(kind);
 }
 
 static uint8_t sl_clipboard_text_equals(const sl_clipboard_item_t *item,
@@ -277,6 +306,7 @@ static void sl_clipboard_promote_index(uint32_t idx) {
         g_clipboard.items[i] = g_clipboard.items[i - 1u];
     }
     g_clipboard.items[0] = tmp;
+    sl_clipboard_kind_check();
 }
 
 // Takes a copy out of the history (Canc in the manager).
@@ -285,12 +315,24 @@ static void sl_clipboard_remove_index(uint32_t idx) {
     sl_clipboard_item_free(&g_clipboard.items[idx]);
     for (uint32_t i = idx; i + 1u < g_clipboard.count; i++) g_clipboard.items[i] = g_clipboard.items[i + 1u];
     g_clipboard.count--;
-    g_clipboard.items[g_clipboard.count] = (sl_clipboard_item_t){ NULL, 0u, 0ull };
+    g_clipboard.items[g_clipboard.count] = (sl_clipboard_item_t){ 0 };
     if (g_clipboard.current_idx == idx) g_clipboard.current_idx = 0u;
     else if (g_clipboard.current_idx > idx) g_clipboard.current_idx--;
     if (g_clipboard.manager_selected >= g_clipboard.count && g_clipboard.count > 0u)
         g_clipboard.manager_selected = g_clipboard.count - 1u;
     if (g_clipboard.count == 0u) g_clipboard.manager_selected = 0u;
+    sl_clipboard_kind_check();
+}
+
+// A new copy in front, the oldest out when there are too many.
+static sl_clipboard_item_t *sl_clipboard_push(void) {
+    if (g_clipboard.count == SL_CLIPBOARD_HISTORY) sl_clipboard_item_free(&g_clipboard.items[--g_clipboard.count]);
+    for (uint32_t i = g_clipboard.count; i > 0u; i--) g_clipboard.items[i] = g_clipboard.items[i - 1u];
+    g_clipboard.items[0] = (sl_clipboard_item_t){ .created_ns = peos_time_ns() };
+    g_clipboard.count++;
+    g_clipboard.current_idx = 0u;
+    g_clipboard.manager_selected = 0u;
+    return &g_clipboard.items[0];
 }
 
 // ------------------------------------------------------------ the card's geometry
@@ -368,20 +410,69 @@ uint8_t sl_clipboard_set_text(const char *text, uint32_t text_len) {
     }
     copy = sl_clipboard_dup_text(text, text_len);
     if (!copy) return 0u;
-    if (g_clipboard.count == SL_CLIPBOARD_HISTORY) {
-        sl_clipboard_item_free(&g_clipboard.items[SL_CLIPBOARD_HISTORY - 1u]);
-        g_clipboard.count--;
-    }
-    for (uint32_t i = g_clipboard.count; i > 0u; i--) {
-        g_clipboard.items[i] = g_clipboard.items[i - 1u];
-    }
-    g_clipboard.items[0].text = copy;
-    g_clipboard.items[0].len = text_len;
-    g_clipboard.items[0].created_ns = peos_time_ns();
-    g_clipboard.count++;
-    g_clipboard.current_idx = 0u;
-    g_clipboard.manager_selected = 0u;
+    sl_clipboard_item_t *it = sl_clipboard_push();
+    it->text = copy;
+    it->len = text_len;
+    sl_clipboard_kind_check();
     return 1u;
+}
+
+// The oldest pictures out until all of them fit; the newest copy stays.
+static void sl_clipboard_images_fit(void) {
+    for (;;) {
+        uint64_t sum = 0u;
+        uint32_t last = 0u;
+        for (uint32_t i = 0u; i < g_clipboard.count; i++) {
+            sum += g_clipboard.items[i].px_bytes;
+            if (i && g_clipboard.items[i].px) last = i;
+        }
+        if (sum <= SL_CLIPBOARD_IMAGES_BYTES || !last) return;
+        printf("starlight: clipboard: %u MiB of pictures, the oldest goes\n", (unsigned)(sum >> 20));
+        sl_clipboard_remove_index(last);
+    }
+}
+
+uint8_t sl_clipboard_set_image(const uint32_t *px, uint32_t w, uint32_t h, const char *name) {
+    if (!px || !w || !h || (uint64_t)w * h > SL_CLIPBOARD_MAX_PIXELS) return 0u;
+    uint64_t bytes = (uint64_t)w * h * 4u;
+    sl_clipboard_item_t *it = g_clipboard.count ? &g_clipboard.items[0] : NULL;
+    if (!it || !it->px || it->w != w || it->h != h || memcmp(it->px, px, (size_t)bytes) != 0) {
+        uint64_t map = peos_mmap(0, bytes, PEOS_PROT_READ | PEOS_PROT_WRITE, PEOS_MAP_ANON | PEOS_MAP_PRIVATE);
+        if (!map || map == (uint64_t)-1) return 0u;
+        memcpy((void *)(uintptr_t)map, px, (size_t)bytes);
+        it = sl_clipboard_push();
+        it->px = (uint32_t *)(uintptr_t)map;
+        it->px_bytes = bytes;
+        it->w = w;
+        it->h = h;
+        (void)sl_clip_thumb_make(it->px, w, h, THUMB_W, THUMB_H, &it->thumb);
+    }
+    g_clipboard.current_idx = 0u;
+    it->created_ns = peos_time_ns();
+    uint32_t n = 0u;   // a name on one line, with no folder in it
+    for (const char *s = name ? name : ""; *s && n + 1u < SL_CLIPBOARD_NAME_MAX; s++)
+        it->name[n++] = (uint8_t)*s < 0x20u || *s == '/' || *s == '\\' ? ' ' : *s;
+    while (n && ((uint8_t)it->name[n - 1u] & 0xC0u) == 0x80u && n + 1u == SL_CLIPBOARD_NAME_MAX) n--;   // not half a letter
+    it->name[n] = '\0';
+    printf("starlight: clipboard: a picture, %ux%u, \"%s\"\n", (unsigned)w, (unsigned)h, it->name);
+    sl_clipboard_images_fit();
+    sl_clipboard_kind_check();
+    return 1u;
+}
+
+const uint32_t *sl_clipboard_current_image(uint32_t *w, uint32_t *h, const char **name) {
+    if (sl_clipboard_kind() != SL_CLIPBOARD_IMAGE) return NULL;
+    const sl_clipboard_item_t *it = &g_clipboard.items[g_clipboard.current_idx];
+    *w = it->w;
+    *h = it->h;
+    *name = it->name;
+    return it->px;
+}
+
+uint32_t sl_clipboard_kind(void) {
+    if (g_clipboard.count == 0u) return SL_CLIPBOARD_NONE;
+    if (g_clipboard.current_idx >= g_clipboard.count) g_clipboard.current_idx = 0u;
+    return g_clipboard.items[g_clipboard.current_idx].px ? SL_CLIPBOARD_IMAGE : SL_CLIPBOARD_TEXT;
 }
 
 const char *sl_clipboard_current_text(uint32_t *out_len) {
@@ -394,9 +485,9 @@ const char *sl_clipboard_current_text(uint32_t *out_len) {
     return g_clipboard.items[g_clipboard.current_idx].text;
 }
 
-uint8_t sl_clipboard_has_text(void) {
-    return g_clipboard.count > 0u ? 1u : 0u;
-}
+uint8_t sl_clipboard_has_text(void) { return sl_clipboard_kind() == SL_CLIPBOARD_TEXT; }
+
+uint8_t sl_clipboard_has_any(void) { return g_clipboard.count > 0u ? 1u : 0u; }
 
 void sl_clipboard_shutdown(void) {
     for (uint32_t i = 0u; i < g_clipboard.count; i++) {
@@ -408,11 +499,17 @@ void sl_clipboard_shutdown(void) {
     g_clipboard.manager_selected = 0u;
     g_feedback.active = 0u;
     g_feedback.last_valid = 0u;
+    sl_clip_thumb_free(&g_feedback.thumb);
 }
 
 // The pill at progress (0..1): where, how big. A flight eases toward the
 // pointer, getting a little smaller; the last quarter it says "Copiato".
 static void sl_pill_text(float progress, const char **text, uint8_t *done) {
+    if (g_feedback.text_only) {
+        *done = 0u;
+        *text = sl_tr("clip.text_only");
+        return;
+    }
     *done = g_feedback.pasted || progress >= 0.75f;
     *text = g_feedback.pasted ? sl_tr("clip.pasted") : *done ? sl_tr("clip.copied") : g_feedback.label;
 }
@@ -425,9 +522,10 @@ static void sl_clipboard_feedback_rect_for(float progress,
     sl_pill_text(progress, &text, &done);
     const slsk_font_t *f = g_face.label;
     uint32_t tw = f ? sl_text_width(f, text) : sl_text_measure_width(text);
-    uint32_t h = done ? 30u : 34u;
-    uint32_t w = tw + (done ? 14u + 22u : 10u + 16u) + 14u;
-    float eased = g_feedback.pasted ? 1.0f : sl_clipboard_ease_out_cubic(progress);
+    uint8_t pic = !done && g_feedback.thumb.px;
+    uint32_t h = done ? 30u : pic ? 40u : 34u;
+    uint32_t w = tw + (done ? 14u + 22u : pic ? 10u + PILL_THUMB_W + 8u : 10u + 16u) + 14u;
+    float eased = g_feedback.pasted || g_feedback.text_only ? 1.0f : sl_clipboard_ease_out_cubic(progress);
     int32_t cx = g_feedback.start_x + (int32_t)((float)(g_feedback.end_x - g_feedback.start_x) * eased);
     int32_t cy = g_feedback.start_y + (int32_t)((float)(g_feedback.end_y - g_feedback.start_y) * eased);
     if (out_x) *out_x = (cx > (int32_t)(w / 2u)) ? (uint32_t)(cx - (int32_t)(w / 2u)) : 0u;
@@ -448,12 +546,11 @@ static void sl_feedback_start(sl_ctx_t *ctx, uint32_t duration_ms) {
     g_feedback.active = 1u;
     g_feedback.start_ns = peos_time_ns();
     g_feedback.duration_ms = duration_ms;
+    // A field pastes while the frame is drawn: that frame's damage is lost,
+    // and a pill that does not move asks for no more. The next step does both
+    // again, the pill before (last_*) and this one.
+    g_feedback.fresh = 1u;
     sl_clipboard_feedback_rect_for(0.0f, &ox, &oy, &ow, &oh);
-    g_feedback.last_x = ox;
-    g_feedback.last_y = oy;
-    g_feedback.last_w = ow;
-    g_feedback.last_h = oh;
-    g_feedback.last_valid = 1u;
     sl_pill_damage(ctx, ox, oy, ow, oh);
 }
 
@@ -464,7 +561,8 @@ void sl_clipboard_notify_copy(sl_ctx_t *ctx, const char *text, uint32_t text_len
     if (!g_feedback.visual_enabled || !ctx || !text || text_len == 0u) return;
     sl_clipboard_faces(ctx);
     sl_clipboard_compact_label(text, g_feedback.label, sizeof(g_feedback.label));
-    g_feedback.pasted = 0u;
+    sl_clip_thumb_free(&g_feedback.thumb);
+    g_feedback.pasted = g_feedback.text_only = 0u;
     g_feedback.start_x = start_x;
     g_feedback.start_y = start_y;
     g_feedback.end_x = end_x + 34;   // beside the pointer, not under it
@@ -472,14 +570,43 @@ void sl_clipboard_notify_copy(sl_ctx_t *ctx, const char *text, uint32_t text_len
     sl_feedback_start(ctx, SL_CLIPBOARD_FEEDBACK_DURATION_MS);
 }
 
-// Caps+S: "Incollato" by the pointer.
-static void sl_clipboard_notify_paste(sl_ctx_t *ctx) {
+static const char *sl_image_title(const sl_clipboard_item_t *it) { return it->name[0] ? it->name : sl_tr("clip.image"); }
+
+// The picture just copied: the pill with its thumbnail and its name.
+void sl_clipboard_notify_image(sl_ctx_t *ctx) {
+    if (g_feedback.audio_enabled) sl_audio_play_copy_effect();
+    if (!g_feedback.visual_enabled || !ctx || !g_clipboard.count || !g_clipboard.items[0].px) return;
+    const sl_clipboard_item_t *it = &g_clipboard.items[0];
+    const char *title = sl_image_title(it);
+    sl_clipboard_faces(ctx);
+    sl_clip_thumb_free(&g_feedback.thumb);
+    (void)sl_clip_thumb_make(it->px, it->w, it->h, PILL_THUMB_W, PILL_THUMB_H, &g_feedback.thumb);
+    sl_fit_line(g_face.label, title, (uint32_t)strlen(title), PILL_NAME_W, g_feedback.label, sizeof(g_feedback.label));
+    g_feedback.pasted = g_feedback.text_only = 0u;
+    g_feedback.start_x = (int32_t)ctx->cursor_x;
+    g_feedback.start_y = (int32_t)ctx->cursor_y;
+    g_feedback.end_x = g_feedback.start_x + 34;
+    g_feedback.end_y = g_feedback.start_y - 22;
+    sl_feedback_start(ctx, SL_CLIPBOARD_FEEDBACK_DURATION_MS);
+}
+
+static void sl_notify_by_pointer(sl_ctx_t *ctx, uint8_t text_only) {
     if (!g_feedback.visual_enabled || !ctx || !g_clipboard.count) return;
     sl_clipboard_faces(ctx);
-    g_feedback.pasted = 1u;
+    g_feedback.pasted = !text_only;
+    g_feedback.text_only = text_only;
     g_feedback.start_x = g_feedback.end_x = (int32_t)ctx->cursor_x + 34;
     g_feedback.start_y = g_feedback.end_y = (int32_t)ctx->cursor_y - 22;
-    sl_feedback_start(ctx, SL_CLIPBOARD_PASTE_DURATION_MS);
+    sl_clip_thumb_free(&g_feedback.thumb);
+    sl_feedback_start(ctx, text_only ? SL_CLIPBOARD_TEXT_ONLY_DURATION_MS : SL_CLIPBOARD_PASTE_DURATION_MS);
+}
+
+// "Incollato" by the pointer: a text at Caps+S, a picture once an app took it.
+void sl_clipboard_notify_pasted(sl_ctx_t *ctx) { sl_notify_by_pointer(ctx, 0u); }
+
+void sl_clipboard_notify_text_only(sl_ctx_t *ctx) {
+    printf("starlight: clipboard: a picture where only text goes\n");
+    sl_notify_by_pointer(ctx, 1u);
 }
 
 // ------------------------------------------------------------ every frame
@@ -520,7 +647,7 @@ void sl_clipboard_tick(sl_ctx_t *ctx) {
         return;
     }
     sl_clipboard_feedback_rect_for(progress, &cur_x, &cur_y, &cur_w, &cur_h);
-    if (g_feedback.last_valid && cur_x == g_feedback.last_x && cur_y == g_feedback.last_y && cur_w == g_feedback.last_w &&
+    if (!g_feedback.fresh && g_feedback.last_valid && cur_x == g_feedback.last_x && cur_y == g_feedback.last_y && cur_w == g_feedback.last_w &&
         cur_h == g_feedback.last_h)
         return;   // still: nothing to draw again
     if (g_feedback.last_valid) sl_pill_damage(ctx, g_feedback.last_x, g_feedback.last_y, g_feedback.last_w, g_feedback.last_h);
@@ -529,6 +656,7 @@ void sl_clipboard_tick(sl_ctx_t *ctx) {
     g_feedback.last_w = cur_w;
     g_feedback.last_h = cur_h;
     g_feedback.last_valid = 1u;
+    g_feedback.fresh = 0u;
     sl_pill_damage(ctx, cur_x, cur_y, cur_w, cur_h);
 }
 
@@ -570,7 +698,10 @@ uint8_t sl_clipboard_handle_input(sl_ctx_t *ctx, sl_input_frame_t *frame,
         g_clipboard.open_request = 0u;
         frame->clipboard_cmds |= SL_CLIP_CMD_OPEN_MANAGER;
     }
-    if ((frame->clipboard_cmds & SL_CLIP_CMD_PASTE) && !g_clipboard.manager_open) sl_clipboard_notify_paste(ctx);
+    // A picture says it when it is known where it goes: an app takes it
+    // (clip_share.c), or it is a place for text.
+    if ((frame->clipboard_cmds & SL_CLIP_CMD_PASTE) && !g_clipboard.manager_open && sl_clipboard_has_text())
+        sl_clipboard_notify_pasted(ctx);
     if (frame->clipboard_cmds & SL_CLIP_CMD_OPEN_MANAGER) {
         frame->clipboard_cmds &= ~SL_CLIP_CMD_OPEN_MANAGER;
         g_clipboard.manager_open = 1u;
@@ -726,13 +857,22 @@ static void sl_render_row(sl_ctx_t *ctx, sl_cb_draw_t *d, uint32_t idx, uint32_t
     }
 
     // the text, its first line, and under it the age and the size
-    uint32_t tx = kx + 26u + 14u, tw = right > tx ? right - tx : 0u;
+    uint32_t tx = kx + 26u + 14u;
+    if (it->px) {   // the picture before its name, in a well
+        uint32_t ty = y + (CB_ROW_H - THUMB_H) / 2u;
+        sl_clip_box(&d->t, (int32_t)tx, (int32_t)ty, THUMB_W, THUMB_H, THUMB_R, d->night ? 0x02050Eu : 0xA3AEC0u, 64u);
+        sl_clip_thumb_draw(&d->t, &it->thumb, (int32_t)tx, (int32_t)ty, THUMB_W, THUMB_H, THUMB_R, d->night);
+        tx += THUMB_W + 14u;
+    }
+    uint32_t tw = right > tx ? right - tx : 0u;
     char line[256], meta[96], age[40], size[40];
-    sl_fit_line(g_face.row, it->text ? it->text : "", it->len, tw, line, sizeof(line));
+    const char *text = it->px ? sl_image_title(it) : it->text ? it->text : "";
+    sl_fit_line(g_face.row, text, it->px ? (uint32_t)strlen(text) : it->len, tw, line, sizeof(line));
     sl_age(it->created_ns, now_ns, age, sizeof(age));
     uint32_t lines = it->text ? sl_lines(it->text, it->len) : 1u;
     uint32_t chars = it->text ? sl_utf8_chars(it->text, it->len) : 0u;
-    if (lines > 1u) snprintf(size, sizeof(size), sl_tr_n("clip.lines", lines), (unsigned)lines);
+    if (it->px) snprintf(size, sizeof(size), "%u \xc3\x97 %u", (unsigned)it->w, (unsigned)it->h);
+    else if (lines > 1u) snprintf(size, sizeof(size), sl_tr_n("clip.lines", lines), (unsigned)lines);
     else snprintf(size, sizeof(size), sl_tr_n("clip.chars", chars), (unsigned)chars);
     snprintf(meta, sizeof(meta), "%s \xc2\xb7 %s", age, size);
     sl_text(d, g_face.row, (int32_t)tx, (int32_t)(y + 15u), line, d->ink.r, d->ink.g, d->ink.b);
@@ -833,6 +973,12 @@ static void sl_render_pill(sl_ctx_t *ctx, sl_cb_draw_t *d, float progress) {
         sl_draw_mask(d, ctx, g_face.check, (int32_t)(x + 12u), (int32_t)(y + (h - g_face.check->height) / 2u), NEON_R,
                      NEON_G, NEON_B);
         tx = x + 12u + g_face.check->width + 8u;
+    } else if (!done && g_feedback.thumb.px) {
+        sl_clip_box(&d->t, (int32_t)(x + 10u), (int32_t)(y + (h - PILL_THUMB_H) / 2u), PILL_THUMB_W, PILL_THUMB_H,
+                    PILL_THUMB_R, 0x141A2Cu, 255u);
+        sl_clip_thumb_draw(&d->t, &g_feedback.thumb, (int32_t)(x + 10u), (int32_t)(y + (h - PILL_THUMB_H) / 2u),
+                           PILL_THUMB_W, PILL_THUMB_H, PILL_THUMB_R, 1u);
+        tx = x + 10u + PILL_THUMB_W + 8u;
     } else if (!done) {
         sl_ui_ctx_surface(ctx, SL_UI_SURF_NEON_DOT, x + 10u, y + (h - 8u) / 2u, 8u, 8u, 4u);
         tx = x + 26u;
@@ -863,7 +1009,8 @@ static void sl_render_plain(sl_ctx_t *ctx) {
     for (uint32_t r = 0u; r < visible; r++) {
         uint32_t idx = start + r, iy = ly + r * (CB_ROW_H + CB_ROW_GAP);
         if (idx == g_clipboard.manager_selected) sl_fill_rect(ctx, cx + 10u, iy, cw - 20u, CB_ROW_H, 52u, 84u, 130u);
-        sl_clipboard_compact_label(g_clipboard.items[idx].text, line, sizeof(line));
+        const sl_clipboard_item_t *it = &g_clipboard.items[idx];
+        sl_clipboard_compact_label(it->px ? sl_image_title(it) : it->text, line, sizeof(line));
         sl_draw_text(ctx, cx + 16u, iy + 24u, line, 230u, 236u, 245u);
     }
     if (g_clipboard.count == 0u) sl_draw_text(ctx, cx + 16u, ly + 20u, sl_tr("clip.empty_title"), 150u, 164u, 184u);

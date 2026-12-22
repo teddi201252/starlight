@@ -20,6 +20,7 @@
 #include "app_host.h"
 #include "desktop.h"
 #include "i18n.h"
+#include "clipboard.h"
 #include "notify.h"
 #include "peos/peos.h"
 #include "peos/png.h"
@@ -145,6 +146,13 @@ static void save(sl_ctx_t *ctx, int32_t x0, int32_t y0, int32_t x1, int32_t y1) 
             peos_write_file(path, strlen(path), png, len, PEOS_O_CREAT | PEOS_O_TRUNC | PEOS_O_WRITE) >= 0)
             ok = 1;
         free(png);
+        // On the clipboard too, ready for Caps+S (phase 16): R G B A -> 0xAARRGGBB
+        uint32_t *px = (uint32_t *)(void *)rgba;
+        for (size_t i = 0; i < (size_t)w * h; i++) {
+            uint32_t v = px[i];
+            px[i] = (v & 0xFF00FF00u) | (v & 0xFFu) << 16 | ((v >> 16) & 0xFFu);
+        }
+        (void)sl_clipboard_set_image(px, w, h, sl_tr("clip.screenshot"));
         free(rgba);
     }
     if (ok) {

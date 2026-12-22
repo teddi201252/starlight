@@ -2222,7 +2222,8 @@ static uint8_t sl_ui_field_menu_pass(sl_ui_ctx_t *ui, uint32_t id, int hovered, 
         if (!peos_undo_can(ui->undo, id, 0u)) off |= 1u << SL_UI_FMENU_UNDO;
         if (!peos_undo_can(ui->undo, id, 1u)) off |= 1u << SL_UI_FMENU_REDO;
         if (!sel) off |= (1u << SL_UI_FMENU_CUT) | (1u << SL_UI_FMENU_COPY) | (1u << SL_UI_FMENU_DELETE);
-        if (!sl_clipboard_has_text()) off |= (1u << SL_UI_FMENU_PASTE) | (1u << SL_UI_FMENU_PASTE_FROM);
+        if (!sl_clipboard_has_text()) off |= 1u << SL_UI_FMENU_PASTE;
+        if (!sl_clipboard_has_any()) off |= 1u << SL_UI_FMENU_PASTE_FROM;
         if (*len == 0u) off |= 1u << SL_UI_FMENU_SELECT_ALL;
         ui->field_menu_off = off;
         sl_ui_field_menu_layout(ui);
@@ -2789,6 +2790,10 @@ static uint8_t sl_ui_text_apply_paste(sl_ui_ctx_t *ui, uint32_t id,
                                       char *text, uint32_t *len, uint32_t text_cap, uint32_t *caret) {
     uint32_t clip_len = 0u;
     if (!ui || !text || !len || !caret || text_cap < 2u) return 0u;
+    if (sl_clipboard_kind() == SL_CLIPBOARD_IMAGE) {   // only text goes here
+        sl_clipboard_notify_text_only(ui->ctx);
+        return 0u;
+    }
     const char *clip_text = sl_clipboard_current_text(&clip_len);
     return sl_ui_text_apply_bytes(ui, id, text, len, text_cap, caret, clip_text, clip_len);
 }
