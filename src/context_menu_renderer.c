@@ -21,7 +21,9 @@ static struct {
     uint32_t key_gap;
     uint32_t radius;
     uint32_t row_radius;
-} g_m_menu = { 6u, 38u, 14u, 32u, 18u, 12u };
+    uint32_t sep_gap;   // above and below the line between two groups (1 px)
+    uint32_t sep_x;     // the line's margin inside the padding
+} g_m_menu = { 6u, 38u, 14u, 32u, 18u, 12u, 4u, 10u };
 void sl_skin_metrics_menu(const sl_skin_t *skin) {
     static const sl_mbind_t b[] = {
         { "pad", &g_m_menu.pad, 6, 0 },
@@ -30,6 +32,8 @@ void sl_skin_metrics_menu(const sl_skin_t *skin) {
         { "key_gap", &g_m_menu.key_gap, 32, 0 },
         { "radius", &g_m_menu.radius, 18, 0 },
         { "row_radius", &g_m_menu.row_radius, 12, 0 },
+        { "sep_gap", &g_m_menu.sep_gap, 4, 0 },
+        { "sep_x", &g_m_menu.sep_x, 10, 0 },
     };
     sl_metrics_bind(skin, "menu", b, sizeof(b) / sizeof(b[0]));
 }
@@ -56,8 +60,53 @@ uint32_t sl_context_menu_pad(sl_ctx_t *ctx) { return sl_ui_ctx_face(ctx) ? SL_ME
 
 uint32_t sl_context_menu_row_h(sl_ctx_t *ctx) { return sl_ui_ctx_face(ctx) ? SL_MENU_ROW_H : 20u; }
 
-uint32_t sl_context_menu_height(sl_ctx_t *ctx, uint32_t rows) {
-    return rows * sl_context_menu_row_h(ctx) + 2u * sl_context_menu_pad(ctx);
+const char *sl_context_menu_text(const char *label, uint8_t *off) {
+    if (label[0] == SL_CONTEXT_MENU_GROUP) label++;
+    uint8_t o = label[0] == '~';
+    if (off) *off = o;
+    return o ? label + 1 : label;
+}
+
+static uint8_t sl_menu_group(sl_context_menu_label_fn label_fn, void *ud, uint32_t option) {
+    char label[128];
+    label[0] = '\0';
+    if (label_fn) label_fn(option, label, sizeof(label), ud);
+    return label[0] == SL_CONTEXT_MENU_GROUP;
+}
+
+static uint32_t sl_menu_sep_h(void) { return 2u * g_m_menu.sep_gap + 1u; }
+
+uint32_t sl_context_menu_row_top(sl_ctx_t *ctx, sl_context_menu_label_fn label_fn, void *label_userdata, uint32_t start,
+                                 uint32_t row) {
+    uint32_t top = sl_context_menu_pad(ctx) + row * sl_context_menu_row_h(ctx);
+    for (uint32_t i = 1u; i <= row; i++) {
+        if (sl_menu_group(label_fn, label_userdata, start + i)) top += sl_menu_sep_h();
+    }
+    return top;
+}
+
+uint32_t sl_context_menu_height(sl_ctx_t *ctx, sl_context_menu_label_fn label_fn, void *label_userdata,
+                                uint32_t option_count, uint32_t visible) {
+    if (visible > option_count) visible = option_count;
+    uint32_t most = 0u;   // a scrolled menu keeps its height: the most lines any part of it shows
+    for (uint32_t s = 0u; visible && s + visible <= option_count; s++) {
+        uint32_t n = 0u;
+        for (uint32_t i = 1u; i < visible; i++) n += sl_menu_group(label_fn, label_userdata, s + i);
+        if (n > most) most = n;
+    }
+    return visible * sl_context_menu_row_h(ctx) + most * sl_menu_sep_h() + 2u * sl_context_menu_pad(ctx);
+}
+
+// The line between two groups: the border's colour; on a dark ground, where
+// the border is made to vanish, a step towards the secondary text's.
+static void sl_menu_sep_color(uint8_t out[3]) {
+    const sl_ui_color_t *b = sl_ui_runtime_color(SL_UI_COLOR_BORDER);
+    const sl_ui_color_t *t = sl_ui_runtime_color(SL_UI_COLOR_TEXT_SECONDARY);
+    const sl_ui_color_t *g = sl_ui_runtime_color(SL_UI_COLOR_BG_PANEL);
+    int k = ((int)g->r * 2 + (int)g->g * 5 + (int)g->b) / 8 < 96 ? 34 : 0;
+    out[0] = (uint8_t)((int)b->r + (((int)t->r - (int)b->r) * k + 128) / 256);
+    out[1] = (uint8_t)((int)b->g + (((int)t->g - (int)b->g) * k + 128) / 256);
+    out[2] = (uint8_t)((int)b->b + (((int)t->b - (int)b->b) * k + 128) / 256);
 }
 
 uint32_t sl_context_menu_width(sl_ctx_t *ctx, sl_context_menu_label_fn label_fn, void *label_userdata,
@@ -67,7 +116,7 @@ uint32_t sl_context_menu_width(sl_ctx_t *ctx, sl_context_menu_label_fn label_fn,
         char label[128];
         label[0] = '\0';
         label_fn(i, label, sizeof(label), label_userdata);
-        char *text = label[0] == '~' ? label + 1 : label;
+        char *text = label + (sl_context_menu_text(label, NULL) - label);
         char *tab = strchr(text, '\t');
         uint32_t w;
         if (tab) {
@@ -82,12 +131,19 @@ uint32_t sl_context_menu_width(sl_ctx_t *ctx, sl_context_menu_label_fn label_fn,
     return 2u * pad + 2u * SL_MENU_TEXT_X + widest;
 }
 
-int32_t sl_context_menu_row_at(sl_ctx_t *ctx, uint32_t x, uint32_t y, uint32_t list_w, uint32_t h, uint32_t row_h,
-                               uint32_t rows, uint32_t cx, uint32_t cy) {
-    uint32_t pad = sl_context_menu_pad(ctx);
-    if (row_h == 0u || cx < x + pad || cx >= x + list_w - pad || cy < y + pad || cy >= y + h - pad) return -1;
-    uint32_t row = (cy - y - pad) / row_h;
-    return row < rows ? (int32_t)row : -1;
+int32_t sl_context_menu_row_at(sl_ctx_t *ctx, sl_context_menu_label_fn label_fn, void *label_userdata, uint32_t x,
+                               uint32_t y, uint32_t list_w, uint32_t h, uint32_t start, uint32_t rows, uint32_t cx,
+                               uint32_t cy) {
+    uint32_t pad = sl_context_menu_pad(ctx), row_h = sl_context_menu_row_h(ctx);
+    if (cx < x + pad || cx >= x + list_w - pad || cy < y + pad || cy >= y + h - pad) return -1;
+    uint32_t top = y + pad;
+    for (uint32_t i = 0u; i < rows; i++) {
+        if (i && sl_menu_group(label_fn, label_userdata, start + i)) top += sl_menu_sep_h();
+        if (cy < top) return -1;   // on the line
+        if (cy < top + row_h) return (int32_t)i;
+        top += row_h;
+    }
+    return -1;
 }
 
 void sl_context_menu_draw(sl_ctx_t *ctx,
@@ -131,15 +187,23 @@ void sl_context_menu_draw(sl_ctx_t *ctx,
     const slsk_font_t *key_face = face ? sl_menu_key_face(ctx) : NULL;
     if (!key_face) key_face = face;
     uint32_t key_cell = key_face ? ((uint32_t)key_face->px * 72u + 50u) / 100u : cell_h;
-    for (uint32_t i = 0u; i < visible_items; i++) {
+    uint32_t iy = y + pad;
+    for (uint32_t i = 0u; i < visible_items; i++, iy += row_h) {
         uint32_t opt_idx = start_idx + i;
         if (opt_idx >= option_count) break;
-        uint32_t iy = y + pad + i * row_h;
         char label[128];
         label[0] = '\0';
         if (label_fn) label_fn(opt_idx, label, sizeof(label), label_userdata);
         // "~" first: an option that is there but cannot be chosen now (SLUI SDK 1.0.13)
-        uint8_t off = label[0] == '~';
+        uint8_t off = 0u;
+        const char *text = sl_context_menu_text(label, &off);
+        if (i && label[0] == SL_CONTEXT_MENU_GROUP) {   // the line above a group
+            uint8_t c[3];
+            sl_menu_sep_color(c);
+            uint32_t in = pad + (face ? g_m_menu.sep_x : 0u);
+            if (list_w > 2u * in) sl_fill_rect(ctx, x + in, iy + g_m_menu.sep_gap, list_w - 2u * in, 1u, c[0], c[1], c[2]);
+            iy += sl_menu_sep_h();
+        }
         uint8_t hover = (!off && (hover_row >= 0) && ((uint32_t)hover_row == i)) ? 1u : 0u;
         if (hover && list_w > 8u) {
             if (face) sl_ui_ctx_surface(ctx, SL_UI_SURF_INSET, x + pad, iy, list_w - 2u * pad, row_h, SL_MENU_ROW_RADIUS);
@@ -162,7 +226,6 @@ void sl_context_menu_draw(sl_ctx_t *ctx,
                     }
                 }
             }
-            const char *text = off ? label + 1 : label;
             const sl_ui_color_t *ink = sl_ui_runtime_color(off ? SL_UI_COLOR_TEXT_DISABLED : SL_UI_COLOR_TEXT_PRIMARY);
             if (face) (void)sl_draw_text_face(ctx, face, (int32_t)(x + pad + SL_MENU_TEXT_X), (int32_t)(ty + cell_h), text,
                                               ink->r, ink->g, ink->b);

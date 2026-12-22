@@ -2019,7 +2019,9 @@ static void sl_ui_field_menu_label(uint32_t i, char *out, size_t cap, void *user
     if (i < SL_UI_FMENU_COUNT) {
         uint8_t off = (ui->field_menu_off >> i) & 1u;
         size_t o = 0u;
-        if (off && cap > 1u) out[o++] = '~';
+        // the groups: undo and redo, the clipboard's, all of the text
+        if ((i == SL_UI_FMENU_CUT || i == SL_UI_FMENU_SELECT_ALL) && cap > 1u) out[o++] = SL_CONTEXT_MENU_GROUP;
+        if (off && cap > o + 1u) out[o++] = '~';
         const char *t = sl_tr(k_fmenu_keys[i]);
         size_t n = strlen(t);
         if (n > cap - 1u - o) n = cap - 1u - o;
@@ -2042,11 +2044,13 @@ static void sl_ui_field_menu_label(uint32_t i, char *out, size_t cap, void *user
     uint32_t k = i - SL_UI_FMENU_COUNT;
     for (const char *c = app; c && *c; c++) {   // the k-th piece of "a|b|c"
         if (k == 0u) {
-            size_t n = 0u;
+            size_t n = 0u, o = 0u;
+            // the app's options are a group of their own
+            if (i == SL_UI_FMENU_COUNT && *c != SL_CONTEXT_MENU_GROUP && cap > 1u) out[o++] = SL_CONTEXT_MENU_GROUP;
             while (c[n] && c[n] != '|') n++;
-            if (n > cap - 1u) n = cap - 1u;
-            memcpy(out, c, n);
-            out[n] = '\0';
+            if (n > cap - 1u - o) n = cap - 1u - o;
+            memcpy(out + o, c, n);
+            out[o + n] = '\0';
             return;
         }
         if (*c == '|') k--;
@@ -2066,7 +2070,7 @@ static void sl_ui_field_menu_layout(sl_ui_ctx_t *ui) {
     // as an app's context menu: the same measures (context_menu_renderer.c)
     uint32_t row_h = sl_context_menu_row_h(ui->ctx);
     uint32_t w = sl_context_menu_width(ui->ctx, sl_ui_field_menu_label, ui, count);
-    uint32_t h = sl_context_menu_height(ui->ctx, count);
+    uint32_t h = sl_context_menu_height(ui->ctx, sl_ui_field_menu_label, ui, count, count);
     if (w < 180u) w = 180u;
     uint32_t x = ui->field_menu_anchor_x, y = ui->field_menu_anchor_y;
     if (ui->win) {
@@ -2119,16 +2123,17 @@ void sl_ui_field_menu_input(sl_ui_ctx_t *ui, const peos_input_event_t *events, u
     ui->field_menu_press = 0u;
     ui->mouse_released = 0u;
     if (!inside || ui->field_menu_row_h == 0u) return;
-    int32_t at = sl_context_menu_row_at(ui->ctx, ui->field_menu_x, ui->field_menu_y, ui->field_menu_w, ui->field_menu_h,
-                                        ui->field_menu_row_h, UINT32_MAX, ui->cursor_x, ui->cursor_y);
-    if (at < 0) return;   // the menu's margin
-    uint32_t row = (uint32_t)at;
     const char *app = NULL;
     uint32_t count = sl_ui_field_menu_count(ui, &app);
-    if (row >= count) return;
+    int32_t at = sl_context_menu_row_at(ui->ctx, sl_ui_field_menu_label, ui, ui->field_menu_x, ui->field_menu_y,
+                                        ui->field_menu_w, ui->field_menu_h, 0u, count, ui->cursor_x, ui->cursor_y);
+    if (at < 0) return;   // the menu's margin, a line
+    uint32_t row = (uint32_t)at;
     char label[128];
     sl_ui_field_menu_label(row, label, sizeof(label), ui);
-    if (label[0] == '~') return;   // off: the menu stays
+    uint8_t off = 0u;
+    (void)sl_context_menu_text(label, &off);
+    if (off) return;   // the menu stays
     if (row < SL_UI_FMENU_COUNT) {
         ui->field_menu_pick = row + 1u;   // the field does it in its pass, then closes the menu
         return;
@@ -2142,8 +2147,8 @@ static void sl_ui_field_menu_draw(sl_ui_ctx_t *ui) {
     if (!ui->field_menu_id || !ui->field_menu_w) return;
     const char *app = NULL;
     uint32_t count = sl_ui_field_menu_count(ui, &app);
-    int32_t hover = sl_context_menu_row_at(ui->ctx, ui->field_menu_x, ui->field_menu_y, ui->field_menu_w,
-                                           ui->field_menu_h, ui->field_menu_row_h, count, ui->cursor_x, ui->cursor_y);
+    int32_t hover = sl_context_menu_row_at(ui->ctx, sl_ui_field_menu_label, ui, ui->field_menu_x, ui->field_menu_y,
+                                           ui->field_menu_w, ui->field_menu_h, 0u, count, ui->cursor_x, ui->cursor_y);
     sl_context_menu_draw(ui->ctx, ui->field_menu_x, ui->field_menu_y, ui->field_menu_w, ui->field_menu_h,
                          ui->field_menu_row_h, count, 0u, count, hover, 0u, sl_ui_field_menu_label, ui);
 }

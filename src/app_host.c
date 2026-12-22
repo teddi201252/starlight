@@ -254,7 +254,11 @@ typedef struct {
     uint32_t context_popup_w;
     uint32_t context_popup_h;
     uint32_t context_popup_row_h;
+    uint32_t context_popup_visible;   // the rows it shows at once
     uint32_t context_scroll_idx;
+    uint32_t context_ask_id;          // HOST CONTEXT_OPEN: opened once its options came
+    uint32_t context_ask_x;
+    uint32_t context_ask_y;
 } orbit_ui_state_t;
 
 typedef struct {
@@ -2620,6 +2624,18 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             shell->body_changed = 1u;
             return 1;
         }
+        if (orbit_token_is(host_tok, host_len, "CONTEXT_OPEN")) {   // "HOST CONTEXT_OPEN id x y" (SLUI SDK 1.0.44)
+            uint32_t id = 0u, x = 0u, y = 0u;
+            if (!orbit_parse_u32(&p, &id) || !orbit_parse_u32(&p, &x) || !orbit_parse_u32(&p, &y)) {
+                orbit_send_ui_error(shell, ORBIT_SLUI_ERR_MALFORMED, "context_open_invalid_args");
+                return 1;
+            }
+            shell->ui.context_ask_id = id;
+            shell->ui.context_ask_x = x;
+            shell->ui.context_ask_y = y;
+            shell->body_changed = 1u;
+            return 1;
+        }
         if (orbit_token_is(host_tok, host_len, "DRAG_FILE")) {   // "HOST DRAG_FILE <path>" (SLUI SDK 1.0.21)
             char path[256];
             p = orbit_skip_spaces(p);
@@ -3718,6 +3734,7 @@ static void orbit_reset_buffer(orbit_shell_t *shell) {
     shell->ui.active_panel_id = 0u;
     shell->ui.nav_focus_id = 0u;
     shell->ui.context_open_id = 0u;
+    shell->ui.context_ask_id = 0u;
     shell->ui.context_popup_w = 0u;
     shell->ui.context_popup_h = 0u;
     shell->ui.mouse_r_down = 0u;
@@ -3783,7 +3800,8 @@ static void orbit_feed_char(orbit_shell_t *shell, char c) {
     uint8_t proto = shell->pending_line && shell->pending_len >= 6u && shell->pending_line[0] == '@' &&
                     shell->pending_line[1] == 'S' && shell->pending_line[2] == 'L' && shell->pending_line[3] == 'U' &&
                     shell->pending_line[4] == 'I' && shell->pending_line[5] == ' ';
-    if ((uint8_t)c < 32u && !(c == '\t' && proto)) return;
+    // (a menu's options have a tab before a key and SLUI_MENU_GROUP before a group)
+    if ((uint8_t)c < 32u && !((c == '\t' || c == SL_CONTEXT_MENU_GROUP) && proto)) return;
     if (shell->surface.active && shell->pending_len == 0u && c != '@') {
         shell->surface.active = 0u;
     }
@@ -4703,14 +4721,21 @@ static void orbit_context_compute_popup(sl_ctx_t *ctx, const orbit_shell_t *shel
     if (popup_w > 420u) popup_w = 420u;
     if (popup_w > body_w) popup_w = body_w;
 
-    uint32_t fit_below = (body_y + body_h > anchor_y) ? ((body_y + body_h - anchor_y) / row_h) : 0u;
-    uint32_t fit_above = (anchor_y > body_y) ? ((anchor_y - body_y) / row_h) : 0u;
+    // The rows that fit under and over the pointer, with their groups' lines.
+    uint32_t room_below = (body_y + body_h > anchor_y) ? (body_y + body_h - anchor_y) : 0u;
+    uint32_t room_above = (anchor_y > body_y) ? (anchor_y - body_y) : 0u;
+    uint32_t pads = 2u * sl_context_menu_pad(ctx), fit_below = 0u, fit_above = 0u;
+    for (uint32_t n = 1u; n <= desired_items; n++) {
+        uint32_t need = sl_context_menu_height(ctx, orbit_context_label_cb, &src, option_count, n) - pads;
+        if (need <= room_below) fit_below = n;
+        if (need <= room_above) fit_above = n;
+    }
     uint8_t open_above = 0u;
     uint32_t fit_items = fit_below;
     if (fit_items == 0u && fit_above > 0u) {
         fit_items = fit_above;
         open_above = 1u;
-    } else if (fit_above > fit_below && fit_above > 0u) {
+    } else if (fit_below < desired_items && fit_above > fit_below) {
         fit_items = fit_above;
         open_above = 1u;
     }
@@ -4720,7 +4745,7 @@ static void orbit_context_compute_popup(sl_ctx_t *ctx, const orbit_shell_t *shel
     if (visible_items > fit_items) visible_items = fit_items;
     if (visible_items == 0u) visible_items = 1u;
 
-    uint32_t popup_h = sl_context_menu_height(ctx, visible_items);
+    uint32_t popup_h = sl_context_menu_height(ctx, orbit_context_label_cb, &src, option_count, visible_items);
     uint32_t px = anchor_x;
     uint32_t py = open_above ? ((anchor_y >= popup_h) ? (anchor_y - popup_h) : body_y) : anchor_y;
     if (px + popup_w > body_x + body_w) px = body_x + body_w - popup_w;
@@ -6211,6 +6236,22 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
             }
         }
 
+        if (shell->ui.context_ask_id != 0u) {   // the app opens one (HOST CONTEXT_OPEN), once its options are here
+            size_t ask_idx = 0u;
+            if (shell->ui.mouse_pressed) {
+                shell->ui.context_ask_id = 0u;   // the person went on: too late for it
+            } else if (shell->ui.mouse_r_pressed) {
+                shell->body_changed = 1u;   // this pass closed the menus: it opens in the next
+            } else if (orbit_context_find_zone_by_id(shell, shell->ui.context_ask_id, &ask_idx)) {
+                shell->ui.context_open_id = shell->ui.context_ask_id;
+                shell->ui.context_open_anchor_x = body_x + (shell->ui.context_ask_x < body_w ? shell->ui.context_ask_x : body_w);
+                shell->ui.context_open_anchor_y = body_y + (shell->ui.context_ask_y < body_h ? shell->ui.context_ask_y : body_h);
+                shell->ui.context_scroll_idx = 0u;
+                shell->ui.ui.select_open_id = 0u;
+                shell->ui.context_ask_id = 0u;
+            }
+        }
+
         if (shell->ui.context_open_id != 0u) {
             size_t zone_idx = 0u;
             if (orbit_context_find_zone_by_id(shell, shell->ui.context_open_id, &zone_idx)) {
@@ -6228,6 +6269,7 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
                                             &shell->ui.context_popup_row_h,
                                             &visible_items,
                                             &max_start);
+                shell->ui.context_popup_visible = visible_items;
                 if (shell->ui.context_scroll_idx > max_start) shell->ui.context_scroll_idx = max_start;
 
                 uint8_t popup_hovered = 0u;
@@ -6279,15 +6321,21 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
                     uint8_t has_scrollbar = (zone->min_v > visible_items && shell->ui.context_popup_w > 20u) ? 1u : 0u;
                     uint32_t scrollbar_w = has_scrollbar ? 8u : 0u;
                     uint32_t list_w = (shell->ui.context_popup_w > scrollbar_w) ? (shell->ui.context_popup_w - scrollbar_w) : shell->ui.context_popup_w;
-                    int32_t at = sl_context_menu_row_at(ctx, px, py, list_w, shell->ui.context_popup_h,
-                                                        shell->ui.context_popup_row_h, visible_items, cx, cy);
+                    orbit_context_label_source_t label_src = { zone };
+                    int32_t at = sl_context_menu_row_at(ctx, orbit_context_label_cb, &label_src, px, py, list_w,
+                                                        shell->ui.context_popup_h, shell->ui.context_scroll_idx,
+                                                        visible_items, cx, cy);
+                    if (at < 0 && cx >= px && cy >= py && cx < px + pw && cy < py + ph)
+                        goto context_stays;   // a line between two groups, the margin: nothing to choose
                     if (at >= 0) {
                         uint32_t item = (uint32_t)at;
                         uint32_t picked = shell->ui.context_scroll_idx + item;
                         if (item < visible_items && picked < zone->min_v) {
                             char opt[128];
                             orbit_select_option_text(zone->text, picked, opt, sizeof(opt));
-                            if (opt[0] == '~') goto context_stays;   // there, but not now: nothing happens
+                            uint8_t off = 0u;
+                            (void)sl_context_menu_text(opt, &off);
+                            if (off) goto context_stays;   // there, but not now: nothing happens
                             orbit_send_ui_event_context_menu(shell, zone->id, picked);
                         }
                     }
@@ -6711,7 +6759,7 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
                 uint32_t pw = shell->ui.context_popup_w;
                 uint32_t ph = shell->ui.context_popup_h;
                 uint32_t row_h = shell->ui.context_popup_row_h;
-                uint32_t visible_items = (ph > 2u && row_h > 0u) ? ((ph - 2u) / row_h) : 0u;
+                uint32_t visible_items = shell->ui.context_popup_visible;
                 uint32_t option_count = zone->min_v;
                 if (visible_items == 0u) visible_items = 1u;
                 if (visible_items > option_count) visible_items = option_count;
@@ -6722,14 +6770,10 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
                 uint32_t max_start = (option_count > visible_items) ? (option_count - visible_items) : 0u;
                 uint32_t start_idx = shell->ui.context_scroll_idx;
                 if (start_idx > max_start) start_idx = max_start;
-                int32_t hover_row = -1;
-                {
-                    uint32_t cx = shell->ui.ui.cursor_x;
-                    uint32_t cy = shell->ui.ui.cursor_y;
-                    hover_row = sl_context_menu_row_at(ctx, px, py, list_w, ph, row_h, visible_items, cx, cy);
-                }
-                orbit_context_label_source_t label_src;
-                label_src.zone = zone;
+                orbit_context_label_source_t label_src = { zone };
+                int32_t hover_row = sl_context_menu_row_at(ctx, orbit_context_label_cb, &label_src, px, py, list_w, ph,
+                                                           start_idx, visible_items, shell->ui.ui.cursor_x,
+                                                           shell->ui.ui.cursor_y);
                 sl_context_menu_draw(ctx,
                                      px, py, pw, ph,
                                      row_h,

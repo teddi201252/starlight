@@ -2205,9 +2205,10 @@ static void sl_launcher_context_label_cb(uint32_t option_index, char *out, size_
 // The dock's menu row at y (UINT32_MAX: none, the menu's margin).
 static uint32_t sl_launcher_ctx_row(const sl_ctx_t *ctx, uint32_t y) {
     sl_ctx_t *c = (sl_ctx_t *)(uintptr_t)ctx;
-    uint32_t pad = sl_context_menu_pad(c), row_h = sl_context_menu_row_h(c);
-    if (y < g_launcher_ctx_y + pad || row_h == 0u) return UINT32_MAX;
-    return (y - g_launcher_ctx_y - pad) / row_h;
+    int32_t row = sl_context_menu_row_at(c, sl_launcher_context_label_cb, NULL, g_launcher_ctx_x, g_launcher_ctx_y,
+                                         g_launcher_ctx_w, g_launcher_ctx_h, 0u, g_launcher_ctx_rows,
+                                         g_launcher_ctx_x + sl_context_menu_pad(c), y);
+    return row < 0 ? UINT32_MAX : (uint32_t)row;
 }
 
 // Opens the popup (menu or card) whose rows are already in place, as wide as
@@ -2216,7 +2217,7 @@ static void sl_launcher_popup_open(sl_ctx_t *ctx, size_t item_index, uint32_t an
     uint32_t action_count = g_launcher_ctx_rows;
     uint32_t menu_w = sl_context_menu_width(ctx, sl_launcher_context_label_cb, NULL, action_count);
     if (menu_w < SL_LAUNCHER_CTX_MIN_W) menu_w = SL_LAUNCHER_CTX_MIN_W;
-    uint32_t menu_h = sl_context_menu_height(ctx, action_count);
+    uint32_t menu_h = sl_context_menu_height(ctx, sl_launcher_context_label_cb, NULL, action_count, action_count);
     // A dock tile's menu beside the dock, not over the tile under the pointer
     // (release 0.18.0 plan, point 2).
     if (item_index < g_launcher_count && anchor_x < sl_launcher_reserved_left(ctx) + 8u)
@@ -4484,7 +4485,8 @@ int sl_launcher_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
         uint32_t pad = sl_context_menu_pad(ctx), row_h = sl_context_menu_row_h(ctx);
         for (uint32_t r = 0u; r < g_launcher_ctx_rows; r++) {
             if (g_launcher_ctx_info && (int32_t)r != g_launcher_info_details_row) continue;
-            sl_focus_add(l, (int32_t)(g_launcher_ctx_x + pad), (int32_t)(g_launcher_ctx_y + pad + r * row_h),
+            sl_focus_add(l, (int32_t)(g_launcher_ctx_x + pad),
+                         (int32_t)(g_launcher_ctx_y + sl_context_menu_row_top(ctx, sl_launcher_context_label_cb, NULL, 0u, r)),
                          g_launcher_ctx_w > 2u * pad ? g_launcher_ctx_w - 2u * pad : g_launcher_ctx_w, row_h, 12u, 1u,
                          SL_FOCUS_ID(SL_FOCUS_SRC_MENU, r));
         }
