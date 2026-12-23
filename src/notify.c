@@ -254,7 +254,7 @@ static int sl_note_card_hit(uint32_t x, uint32_t y) {
            y >= SL_NOTIFY_TOP && y < SL_NOTIFY_TOP + g_note.card_h;
 }
 
-static int sl_note_open(sl_ctx_t *ctx, const sl_note_t *n);
+static int sl_note_open(sl_ctx_t *ctx, const sl_note_t *n, const char *where);
 
 int sl_notify_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     if (!ctx) return 0;
@@ -270,7 +270,7 @@ int sl_notify_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
         uint64_t now = peos_time_ns();
         if (g_note.until_ns > now) g_note.until_ns = now;
         printf("starlight: notification closed (click)\n");
-        (void)sl_note_open(ctx, &g_note.shown);
+        (void)sl_note_open(ctx, &g_note.shown, "");
         return 1;
     }
     uint32_t cx = sl_center_x(ctx);
@@ -291,7 +291,7 @@ int sl_notify_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
             return 1;
         }
         sl_note_t copy = *note;
-        if (sl_note_open(ctx, &copy)) {   // its file or its app; the row goes, and the centre closes
+        if (sl_note_open(ctx, &copy, " (centre)")) {   // its file or its app; the row goes, and the centre closes
             sl_center_remove(ctx, (uint32_t)row);
             sl_center_set(ctx, 0u);
         }
@@ -323,14 +323,15 @@ int sl_notify_handle_key(sl_ctx_t *ctx, const peos_input_event_t *ev) {
 static char g_note_open[160], g_note_open_with[96];
 
 // A note's click: its file in its app, or its source's app. 1 when done.
-static int sl_note_open(sl_ctx_t *ctx, const sl_note_t *n) {
+// where: "" (its card) or " (centre)", for the log.
+static int sl_note_open(sl_ctx_t *ctx, const sl_note_t *n, const char *where) {
     if (n->open[0] && n->open_with[0]) {
         sl_app_host_open_with(n->open_with, n->open);
-        printf("starlight: notification: opened %s\n", n->open);
+        printf("starlight: notification: opened %s%s\n", n->open, where);
         return 1;
     }
     if (sl_windows_open_app_title(ctx, n->source)) {
-        printf("starlight: notification: opened %s\n", n->source);
+        printf("starlight: notification: opened %s%s\n", n->source, where);
         return 1;
     }
     return 0;
