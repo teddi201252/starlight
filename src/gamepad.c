@@ -1,6 +1,8 @@
 // Game controllers for the apps (docs/gamepad-plan.md, phase 5): see gamepad.h.
 #include "gamepad.h"
 
+#include "i18n.h"
+#include "notify.h"
 #include "starlight_internal.h"
 #include "peos/gamepad.h"
 #include "peos/peos.h"
@@ -30,6 +32,8 @@ static uint32_t g_wakes;     // frames the descriptor had something for (the log
 // The Guide button is Starlight's (docs/gamepad-desktop-plan.md, question 1,
 // phase 3): never sent to an app; pressed, it opens or closes the panel
 // (guide.c). While the panel is open no app gets the controllers.
+static uint8_t g_seen_first;     // the controllers that were there at the start: read
+static uint8_t g_news;           // the slots connected since, not told yet (sl_gamepad_notify)
 static uint32_t g_guide_prev;   // the slots whose Guide was down
 static uint8_t g_guide_pressed;
 static uint8_t g_panel;
@@ -74,8 +78,14 @@ typedef struct {
     uint32_t prev;          // the buttons last seen for the desktop
     uint8_t a_click;        // A went down as a click (pointer mode): its release is the button's
     uint8_t x_click;        // X or Menu went down as the right button
+    uint8_t osk_held;       // the keys it holds on the keyboard on the screen (bits of k_osk_keys)
     int16_t sticks[4];
 } sl_pad_desk_slot_t;
+
+static const struct { uint32_t bit; uint16_t key; const char *name; } k_osk_keys[] = {
+    {PEOS_GAMEPAD_BTN_B, PEOS_KEY_BACKSPACE, "delete"}, {PEOS_GAMEPAD_BTN_X, PEOS_KEY_SPACE, "space"},
+    {PEOS_GAMEPAD_BTN_MENU, PEOS_KEY_ENTER, "enter"},
+};
 
 static sl_pad_desk_slot_t g_desk[PEOS_GAMEPAD_MAX];
 static peos_input_event_t g_keyq[SL_PAD_KEYQ];
@@ -386,18 +396,20 @@ static void sl_pad_desk_state(uint32_t slot, const peos_gamepad_state_t *st) {
         }
         g_rt_down[slot] = rt;
     }
+    // What it held on the keyboard on the screen, let go: also when the
+    // keyboard closed meanwhile (Enter opened an app: it repeated for good).
+    for (uint32_t i = 0u; i < 3u; i++) {
+        if (!(up & k_osk_keys[i].bit) || !(d->osk_held & (1u << i))) continue;
+        sl_pad_key(k_osk_keys[i].key, 0u);
+        d->osk_held &= (uint8_t)~(1u << i);
+        up &= ~k_osk_keys[i].bit;
+    }
     if (g_osk) {   // the keyboard on the screen: these buttons are its keys
-        static const struct { uint32_t bit; uint16_t key; } osk_keys[] = {
-            {PEOS_GAMEPAD_BTN_B, PEOS_KEY_BACKSPACE}, {PEOS_GAMEPAD_BTN_X, PEOS_KEY_SPACE},
-            {PEOS_GAMEPAD_BTN_MENU, PEOS_KEY_ENTER},
-        };
-        static const char *const osk_names[] = { "delete", "space", "enter" };
         for (uint32_t i = 0u; i < 3u; i++) {
-            if (down & osk_keys[i].bit) {
-                sl_pad_key(osk_keys[i].key, 1u);
-                printf("starlight: osk: pad %s\n", osk_names[i]);   // the tests (the key's own line is the drawn key's)
-            }
-            if (up & osk_keys[i].bit) sl_pad_key(osk_keys[i].key, 0u);
+            if (!(down & k_osk_keys[i].bit)) continue;
+            sl_pad_key(k_osk_keys[i].key, 1u);
+            d->osk_held |= (uint8_t)(1u << i);
+            printf("starlight: osk: pad %s\n", k_osk_keys[i].name);   // the tests (the key's own line is the drawn key's)
         }
         if (down & PEOS_GAMEPAD_BTN_Y) g_osk_hide = 1u;
         down &= ~(uint32_t)(PEOS_GAMEPAD_BTN_B | PEOS_GAMEPAD_BTN_X | PEOS_GAMEPAD_BTN_MENU | PEOS_GAMEPAD_BTN_Y);
@@ -657,10 +669,8 @@ void sl_gamepad_set_hub(int shown) {
     g_hub = shown ? 1u : 0u;
     g_hub_stick = -1;
     g_lbrb = 0;
-    if (shown) {   // its tiles: the ring, no pointer
-        sl_pad_set_mode(1u);
-        g_mode_known = 0u;
-    }
+    if (shown) sl_pad_set_mode(1u);   // its tiles: the ring, no pointer
+    g_mode_known = 0u;   // an app opened over it gets the cross; the desktop alone, the ring
 }
 
 int sl_gamepad_take_lbrb(void) {
@@ -721,6 +731,7 @@ void sl_gamepad_tick(void) {
                 if (!s->present) {
                     memset(s, 0, sizeof(*s));
                     memset(&g_desk[r->slot], 0, sizeof(g_desk[r->slot]));
+                    if (g_seen_first) g_news |= (uint8_t)(1u << r->slot);
                 }
                 s->present = 1u;
                 s->kind = r->kind;
@@ -733,6 +744,7 @@ void sl_gamepad_tick(void) {
                     sl_pad_desk_state(r->slot, &rest);   // gone with a button down: let go
                 }
                 s->present = 0u;
+                g_news &= (uint8_t)~(1u << r->slot);
                 g_rumbled &= ~(1u << r->slot);
                 if (g_target) sl_pad_send_disconnect(g_target, r->slot);
             } else if (r->type == PEOS_GAMEPAD_STATE) {
@@ -752,6 +764,25 @@ void sl_gamepad_tick(void) {
         if (k < SL_PAD_READ_MAX) break;
     }
     if (got_any || ready) g_wakes++;
+    g_seen_first = 1u;
+}
+
+// A controller connected while Starlight runs: a notification with its name
+// and its battery; a click opens its tab in Settings.
+void sl_gamepad_notify(sl_ctx_t *ctx) {
+    for (uint32_t i = 0u; g_news && i < PEOS_GAMEPAD_MAX; i++) {
+        if (!(g_news & (1u << i))) continue;
+        g_news &= (uint8_t)~(1u << i);
+        const peos_gamepad_info_t *info = &g_slots[i].info;
+        char name[sizeof(info->name) + 1u], text[96];
+        snprintf(name, sizeof(name), "%.*s", (int)sizeof(info->name), info->name);
+        if ((info->flags & PEOS_GAMEPAD_HAS_BATTERY) && info->battery <= 100u)
+            snprintf(text, sizeof(text), sl_tr("pad.connected_battery"), (unsigned)info->battery);
+        else snprintf(text, sizeof(text), "%s", sl_tr("pad.connected"));
+        sl_notify_post_open(ctx, name[0] ? name : sl_tr("guide.controller"), text, SL_NOTIFY_PAD_TAB,
+                            "/system/apps/impostazioni.app");
+        printf("starlight: pad: slot %u connected, told\n", (unsigned)i);
+    }
 }
 
 void sl_gamepad_app_active(void *app, int active) {

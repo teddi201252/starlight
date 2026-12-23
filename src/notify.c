@@ -105,7 +105,7 @@ static struct {
     uint8_t center_open;
     const void *focus_task;
     const slsk_font_t *source_f, *text_f, *small_f, *title_f;
-    const slsk_entry_t *bell, *globe;
+    const slsk_entry_t *bell, *globe, *pad;
 } g_note = { .listen = -1 };
 
 static int sl_note_same(const char *a, const char *b) {
@@ -396,6 +396,7 @@ static int sl_note_assets(sl_ctx_t *ctx) {
     const slsk_entry_t *d = sl_skin_find(&ctx->skin, "ui-22-mid");
     g_note.bell = sl_skin_find(&ctx->skin, "bell-22");
     g_note.globe = sl_skin_find(&ctx->skin, "globe-22");
+    g_note.pad = sl_skin_find(&ctx->skin, "hub-pad-22");
     if (!a || !b || !c || !d || !g_note.bell || !g_note.globe) return 0;
     g_note.source_f = sl_skin_font(&ctx->skin, a);
     g_note.text_f = sl_skin_font(&ctx->skin, b);
@@ -567,11 +568,13 @@ static void sl_note_named(sl_target_t *t, const char *name, const sl_surf_style_
     sl_note_surface(t, &s, x, y, w, h, r);
 }
 
-// The icon in its circle: a globe for the network, a bell for the rest.
-static void sl_note_icon(sl_ctx_t *ctx, sl_target_t *t, int32_t x, int32_t y, uint32_t size, const char *source) {
+// The icon in its circle: a globe for the network, a controller for one that
+// connected, a bell for the rest.
+static void sl_note_icon(sl_ctx_t *ctx, sl_target_t *t, int32_t x, int32_t y, uint32_t size, const sl_note_t *note) {
     static const sl_surf_style_t circle = { 0x1C, 0x24, 0x40, 0, { { 0 } } };
     sl_note_named(t, "notify-icon", &circle, x, y, size, size, size / 2u);
-    const slsk_entry_t *m = sl_note_same(source, "netd") ? g_note.globe : g_note.bell;
+    const slsk_entry_t *m = sl_note_same(note->source, "netd") ? g_note.globe
+                          : g_note.pad && strcmp(note->open, SL_NOTIFY_PAD_TAB) == 0 ? g_note.pad : g_note.bell;
     const sl_ui_color_t *n = sl_ui_runtime_color(SL_UI_COLOR_NEON);
     sl_blit_mask(t, sl_skin_data(&ctx->skin, m), m->width, m->height, m->width, x + (int32_t)(size - m->width) / 2,
                  y + (int32_t)(size - m->height) / 2, n->r, n->g, n->b, 255u);
@@ -599,7 +602,7 @@ static void sl_note_draw_card(sl_ctx_t *ctx, sl_target_t *t, int32_t off) {
     int32_t x = (int32_t)g_note.card_x + off, y = (int32_t)SL_NOTIFY_TOP;
     sl_note_named(t, "notify-card", &k_night_card, x, y, g_note.card_w, g_note.card_h, SL_NOTIFY_H / 2u);
     int32_t ix = x + (int32_t)SL_NOTIFY_PAD, iy = y + (int32_t)(g_note.card_h - SL_NOTIFY_ICON) / 2;
-    sl_note_icon(ctx, t, ix, iy, SL_NOTIFY_ICON, g_note.shown.source);
+    sl_note_icon(ctx, t, ix, iy, SL_NOTIFY_ICON, &g_note.shown);
     sl_note_lines(t, g_note.shown.source, g_note.line1, g_note.line2, ix + (int32_t)(SL_NOTIFY_ICON + SL_NOTIFY_GAP),
                   x + (int32_t)(g_note.card_w - SL_NOTIFY_PAD), y + (int32_t)g_note.card_h / 2, sl_tr("notify.now"));
 }
@@ -623,7 +626,7 @@ static void sl_note_draw_center(sl_ctx_t *ctx, sl_target_t *t) {
     for (uint32_t i = 0; i < g_note.history_count && i < SL_CENTER_ROWS; i++) {
         const sl_note_t *note = &g_note.history[(g_note.history_head + SL_NOTIFY_HISTORY - 1u - i) % SL_NOTIFY_HISTORY];
         if (i) sl_fill_rect(ctx, (uint32_t)x + 30u, (uint32_t)ry, SL_CENTER_W - 60u, 1u, 0x23, 0x2B, 0x45);
-        sl_note_icon(ctx, t, x + 30, ry + 16, 44u, note->source);
+        sl_note_icon(ctx, t, x + 30, ry + 16, 44u, note);
         // One line, cut with "..." (a click on the row opens its app), and
         // the close mark at the right.
         int32_t tx = x + 30 + 44 + 16, tright = right - (int32_t)SL_CENTER_X_W;

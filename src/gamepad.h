@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include "peos/peos.h"
+#include "starlight_internal.h"
 
 void sl_gamepad_init(void);
 void sl_gamepad_shutdown(void);
@@ -23,6 +24,8 @@ void sl_gamepad_shutdown(void);
 int64_t sl_gamepad_fd(void);
 // Once a frame: what came, to the active app that listens.
 void sl_gamepad_tick(void);
+// The controllers connected since the last call: a notification each.
+void sl_gamepad_notify(sl_ctx_t *ctx);
 // The idle wait ends when a record can be read.
 void sl_gamepad_wake(void);
 

@@ -376,6 +376,7 @@ int main(int argc, char **argv) {
 
         sl_app_host_tick(&ctx);
         sl_gamepad_tick();   // after the apps' lines: a "GAMEPAD 1" in them is known
+        sl_gamepad_notify(&ctx);
         if (sl_gamepad_take_guide()) sl_guide_toggle(&ctx);   // the Guide button: its panel
         {   // Settings, Controller: "open Artemis at the start", once
             static uint8_t hub_started;

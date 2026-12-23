@@ -5354,6 +5354,7 @@ static void sl_dock_label_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t
 
 void sl_dock_label_render(sl_ctx_t *ctx) {
     if (!ctx || !sl_dock_ready(ctx) || g_launcher_hover_index == (size_t)-1 || g_dock_hover_in_mgr) return;
+    if (sl_hub_on()) return;   // Artemis (or its app in full screen) is over the dock: no name of a tile
     sl_dock_layout_t L;
     sl_dock_layout(ctx, &L);
     char label[26];

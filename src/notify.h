@@ -22,6 +22,8 @@ int sl_notify_handle_key(sl_ctx_t *ctx, const peos_input_event_t *ev);
 void sl_notify_post(sl_ctx_t *ctx, const char *source, const char *text);
 // The same, a click on it (the card or its row in the centre) opening file
 // with the app of bundle (a screenshot in Orion: shot.c).
+// As file, with Settings: its Controller tab (the card has a controller, not a bell).
+#define SL_NOTIFY_PAD_TAB "tab:controller"
 void sl_notify_post_open(sl_ctx_t *ctx, const char *source, const char *text, const char *file, const char *bundle);
 // Open or close the centre (the clock widget).
 void sl_notify_toggle_center(sl_ctx_t *ctx);
