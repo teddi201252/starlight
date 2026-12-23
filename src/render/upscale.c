@@ -139,7 +139,7 @@ static void blit_32(const sl_upscale_t *u, const uint8_t *src, size_t src_stride
     for (uint32_t j = 0; j < ph; j++) {
         uint32_t Y = py + j;
         uint32_t sy = u->y0[Y];
-        uint8_t *out = dst + (size_t)Y * dst_stride + (size_t)px * 4u;
+        uint8_t *out = dst + (size_t)j * dst_stride;
         if (ta != sy) {
             if (tb == sy) {
                 uint32_t *t = ha; ha = hb; hb = t;
@@ -165,8 +165,8 @@ static void blit_32(const sl_upscale_t *u, const uint8_t *src, size_t src_stride
     }
 }
 
-void sl_upscale_blit(const sl_upscale_t *u, const uint8_t *src, size_t src_stride, uint8_t *dst, size_t dst_stride,
-                     uint32_t bytespp, uint32_t px, uint32_t py, uint32_t pw, uint32_t ph) {
+void sl_upscale_blit_to(const sl_upscale_t *u, const uint8_t *src, size_t src_stride, uint8_t *dst, size_t dst_stride,
+                        uint32_t bytespp, uint32_t px, uint32_t py, uint32_t pw, uint32_t ph) {
     if (!u || !src || !dst || pw == 0u || ph == 0u) return;
     if (px + pw > u->pw || py + ph > u->ph) return;
     if (bytespp == 4u && u->line0) {
@@ -177,7 +177,7 @@ void sl_upscale_blit(const sl_upscale_t *u, const uint8_t *src, size_t src_strid
     for (uint32_t j = 0; j < ph; j++) {
         uint32_t Y = py + j;
         const uint8_t *row0 = src + (size_t)u->y0[Y] * src_stride;
-        uint8_t *out = dst + (size_t)Y * dst_stride + (size_t)px * bytespp;
+        uint8_t *out = dst + (size_t)j * dst_stride;
         const uint32_t *x0 = u->x0 + px;
         if (bytespp == 2u) {
             uint16_t *o = (uint16_t *)(void *)out;
@@ -196,6 +196,29 @@ void sl_upscale_blit(const sl_upscale_t *u, const uint8_t *src, size_t src_strid
             }
         }
     }
+}
+
+void sl_upscale_blit(const sl_upscale_t *u, const uint8_t *src, size_t src_stride, uint8_t *dst, size_t dst_stride,
+                     uint32_t bytespp, uint32_t px, uint32_t py, uint32_t pw, uint32_t ph) {
+    if (!dst) return;
+    sl_upscale_blit_to(u, src, src_stride, dst + (size_t)py * dst_stride + (size_t)px * bytespp, dst_stride, bytespp,
+                       px, py, pw, ph);
+}
+
+void sl_upscale_blit_around(const sl_upscale_t *u, const uint8_t *src, size_t src_stride, uint8_t *dst,
+                            size_t dst_stride, uint32_t bytespp, uint32_t px, uint32_t py, uint32_t pw, uint32_t ph,
+                            uint32_t hole_x, uint32_t hole_y, uint32_t hole_w, uint32_t hole_h) {
+    uint32_t x1 = px + pw, y1 = py + ph;
+    uint32_t hx0 = hole_x > px ? hole_x : px, hx1 = hole_x + hole_w < x1 ? hole_x + hole_w : x1;
+    uint32_t hy0 = hole_y > py ? hole_y : py, hy1 = hole_y + hole_h < y1 ? hole_y + hole_h : y1;
+    if (hx0 >= hx1 || hy0 >= hy1) {
+        sl_upscale_blit(u, src, src_stride, dst, dst_stride, bytespp, px, py, pw, ph);
+        return;
+    }
+    sl_upscale_blit(u, src, src_stride, dst, dst_stride, bytespp, px, py, pw, hy0 - py);           // above
+    sl_upscale_blit(u, src, src_stride, dst, dst_stride, bytespp, px, hy0, hx0 - px, hy1 - hy0);   // left
+    sl_upscale_blit(u, src, src_stride, dst, dst_stride, bytespp, hx1, hy0, x1 - hx1, hy1 - hy0);  // right
+    sl_upscale_blit(u, src, src_stride, dst, dst_stride, bytespp, px, hy1, pw, y1 - hy1);          // below
 }
 
 uint32_t sl_upscale_to_logical_x(const sl_upscale_t *u, int64_t px) {
