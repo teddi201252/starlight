@@ -181,8 +181,8 @@ static struct {
     uint32_t crop_x, crop_y;       // columns and rows cut off the hardware image (screen edge)
     uint8_t saved[SL_SW_CURSOR_MAX_SIDE * SL_SW_CURSOR_MAX_SIDE * 4u];
     // With the interface scaled: the picture is the screen's (w, h, hx, hy in
-    // screen pixels, from the skin's "-2x" one), drawn on the screen after the
-    // frame is enlarged (sl_cursor_draw_screen); on_screen: drawn this frame.
+    // screen pixels, from the skin's "-2x" one), put on the screen with the
+    // enlarged frame (sl_cursor_put_screen); on_screen: drawn this frame.
     uint8_t screen, on_screen;
 } g_cur = { .kind = -1 };
 
@@ -376,7 +376,7 @@ static int sl_sw_cursor_rect(const sl_ctx_t *ctx, uint32_t x, uint32_t y, uint32
 
 void sl_render_cursor(sl_ctx_t *ctx) {
     if (!ctx || !ctx->frame || g_cur.kind < 0) return;
-    if (g_cur.screen) {   // drawn on the screen after the frame is enlarged
+    if (g_cur.screen) {   // put on the screen with the enlarged frame
         g_cur.on_screen = 1u;
         return;
     }
@@ -418,25 +418,49 @@ void sl_sw_cursor_capture(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     ctx->cursor_saved_valid = 1u;
 }
 
-// The cursor on the screen (the interface scaled): over the rects just
-// enlarged onto it, which hold the frame without it.
-void sl_cursor_draw_screen(const sl_ctx_t *ctx, uint8_t *dst, size_t stride, const peos_fb_rect_t *rects, size_t n) {
-    if (!ctx || !dst || !g_cur.screen || !g_cur.on_screen || g_cur.kind < 0) return;
+// The cursor on the screen (the interface scaled). The framebuffer is what
+// is being shown: enlarging the frame over the cursor and drawing it again
+// afterwards left it out for as long as the other rects took, and an app
+// that redraws all the time (a game) made it blink. So its place is made in
+// memory, the frame enlarged with the cursor on it, and written whole; the
+// rects then go around it (sl_upscale_blit_around). Written first, so that a
+// moved cursor is in its new place before the old one is painted over.
+// 0: no cursor there; else the screen rect the others must leave alone.
+int sl_cursor_put_screen(const sl_ctx_t *ctx, uint8_t *dst, size_t stride, const peos_fb_rect_t *rects, size_t n,
+                         peos_fb_rect_t *place) {
+    static uint8_t patch[SL_SW_CURSOR_MAX_SIDE * SL_SW_CURSOR_MAX_SIDE * 4u];
+    if (!ctx || !dst || !g_cur.screen || !g_cur.on_screen || g_cur.kind < 0) return 0;
+    int64_t sx, sy;
+    sl_cursor_screen_pos(ctx, ctx->cursor_x, ctx->cursor_y, &sx, &sy);
+    int64_t x0 = sx < 0 ? 0 : sx, y0 = sy < 0 ? 0 : sy;
+    int64_t x1 = sx + g_cur.w, y1 = sy + g_cur.h;
+    if (x1 > (int64_t)ctx->upscale.pw) x1 = ctx->upscale.pw;
+    if (y1 > (int64_t)ctx->upscale.ph) y1 = ctx->upscale.ph;
+    if (x0 >= x1 || y0 >= y1) return 0;
+    uint32_t w = (uint32_t)(x1 - x0), h = (uint32_t)(y1 - y0), bpp = ctx->bytespp;
+    size_t patch_stride = (size_t)w * bpp;
+    sl_upscale_blit_to(&ctx->upscale, ctx->frame, ctx->row_stride, patch, patch_stride, bpp, (uint32_t)x0,
+                       (uint32_t)y0, w, h);
     slsk_entry_t e;
     peos_memset(&e, 0, sizeof(e));
     e.kind = SLSK_KIND_PREMUL;
     e.width = (uint16_t)g_cur.w;
     e.height = (uint16_t)g_cur.h;
-    int64_t sx, sy;
-    sl_cursor_screen_pos(ctx, ctx->cursor_x, ctx->cursor_y, &sx, &sy);
-    for (size_t i = 0; i < n; i++) {
-        sl_target_t t = { dst, stride, (uint8_t)ctx->bytespp, (int32_t)rects[i].x, (int32_t)rects[i].y,
-                          (int32_t)(rects[i].x + rects[i].width), (int32_t)(rects[i].y + rects[i].height) };
-        if (t.clip_x1 > (int32_t)ctx->upscale.pw) t.clip_x1 = (int32_t)ctx->upscale.pw;
-        if (t.clip_y1 > (int32_t)ctx->upscale.ph) t.clip_y1 = (int32_t)ctx->upscale.ph;
-        if (sx >= t.clip_x1 || sy >= t.clip_y1 || sx + g_cur.w <= t.clip_x0 || sy + g_cur.h <= t.clip_y0) continue;
-        sl_blit_sprite(&t, &e, g_cur.px, (int32_t)sx, (int32_t)sy, g_cur.w, g_cur.h);
+    sl_target_t t = { patch, patch_stride, (uint8_t)bpp, 0, 0, (int32_t)w, (int32_t)h };
+    sl_blit_sprite(&t, &e, g_cur.px, (int32_t)(sx - x0), (int32_t)(sy - y0), g_cur.w, g_cur.h);
+    for (size_t i = 0; i < n; i++) {   // only what is presented: the part of it in each rect
+        int64_t rx0 = rects[i].x > x0 ? rects[i].x : x0, ry0 = rects[i].y > y0 ? rects[i].y : y0;
+        int64_t rx1 = (int64_t)rects[i].x + rects[i].width, ry1 = (int64_t)rects[i].y + rects[i].height;
+        if (rx1 > x1) rx1 = x1;
+        if (ry1 > y1) ry1 = y1;
+        if (rx0 >= rx1) continue;
+        for (int64_t y = ry0; y < ry1; y++) {
+            peos_memcpy(dst + (size_t)y * stride + (size_t)rx0 * bpp,
+                        patch + (size_t)(y - y0) * patch_stride + (size_t)(rx0 - x0) * bpp, (size_t)(rx1 - rx0) * bpp);
+        }
     }
+    *place = (peos_fb_rect_t){ .x = (uint32_t)x0, .y = (uint32_t)y0, .width = w, .height = h };
+    return 1;
 }
 
 void sl_sw_cursor_restore(sl_ctx_t *ctx) {

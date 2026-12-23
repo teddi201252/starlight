@@ -64,7 +64,8 @@ void sl_sw_cursor_restore(sl_ctx_t *ctx);
 void sl_sw_cursor_dirty(sl_ctx_t *ctx);
 // With the interface scaled, the cursor on the screen over the rects just
 // enlarged (phase 17 of docs/skin-colors-plan.md).
-void sl_cursor_draw_screen(const sl_ctx_t *ctx, uint8_t *dst, size_t stride, const peos_fb_rect_t *rects, size_t n);
+int sl_cursor_put_screen(const sl_ctx_t *ctx, uint8_t *dst, size_t stride, const peos_fb_rect_t *rects, size_t n,
+                         peos_fb_rect_t *place);
 void sl_hw_cursor_sync_pos(sl_ctx_t *ctx);
 
 void sl_windows_create_test(sl_ctx_t *ctx, size_t count);

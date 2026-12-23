@@ -1805,14 +1805,20 @@ static int sl_present_scaled(sl_ctx_t *ctx, peos_fb_rect_t *rects, size_t rect_c
                              &h)) {
             continue;
         }
-        sl_upscale_blit(&ctx->upscale, ctx->frame, ctx->row_stride, dst, dst_stride, ctx->bytespp, x, y, w, h);
         rects[out].x = x;
         rects[out].y = y;
         rects[out].width = w;
         rects[out].height = h;
         out++;
     }
-    sl_cursor_draw_screen(ctx, dst, dst_stride, rects, out);   // the cursor at the screen's own size
+    // The cursor at the screen's own size, then everything around it: never
+    // off the screen in between.
+    peos_fb_rect_t cur = { 0 };
+    (void)sl_cursor_put_screen(ctx, dst, dst_stride, rects, out, &cur);
+    for (size_t i = 0; i < out; i++) {
+        sl_upscale_blit_around(&ctx->upscale, ctx->frame, ctx->row_stride, dst, dst_stride, ctx->bytespp, rects[i].x,
+                               rects[i].y, rects[i].width, rects[i].height, cur.x, cur.y, cur.width, cur.height);
+    }
     uint64_t copy_ns = peos_time_ns() - copy_start_ns;
     uint64_t flush_start_ns = peos_time_ns();
     int64_t r = ctx->fb_direct
