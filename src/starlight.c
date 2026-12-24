@@ -18,6 +18,7 @@
 #include "focus.h"
 #include "guide.h"
 #include "shot.h"
+#include "rec.h"
 #include "osk.h"
 #include "dictate.h"
 #include "artemis.h"
@@ -349,6 +350,7 @@ int main(int argc, char **argv) {
             sl_sw_cursor_restore(&ctx);
         }
         sl_focus_frame_begin(&ctx);   // the controller's ring, under the pointer (focus.h)
+        sl_rec_frame_begin(&ctx);     // a recording's line and time, under both (rec.h)
         // Damage from here to the cursor redraw is real activity; the software
         // cursor's own restore/redraw happens every frame and does not count.
         uint32_t dirty_mark = sl_dirty_request_count();
@@ -413,6 +415,7 @@ int main(int argc, char **argv) {
         sl_notify_tick(&ctx);
         sl_stick_tick(&ctx);   // a stick mounted: Curiosity on it, if asked
         sl_music_tick(&ctx);
+        sl_rec_tick(&ctx);       // a recording of the screen: its process, its time
         sl_sysmenu_tick(&ctx);   // power off at the end of an installation
         sl_energy_tick(&ctx);    // the screen dark after a while, the battery
         sl_fps_tick(&ctx);
@@ -441,6 +444,7 @@ int main(int argc, char **argv) {
         sl_energy_wake();
         sl_intro_wake();
         sl_shot_wake();
+        sl_rec_wake();
 
         // The damage is complete here: from now on, nothing adds to it until
         // the cursor (which restores what it covers next frame). Every layer
@@ -451,6 +455,7 @@ int main(int argc, char **argv) {
         // Composed, the pointer not on it yet: the screen captures that are due
         // (capture.c; nothing when none runs).
         sl_capture_frame(&ctx, sl_dirty_request_count() != dirty_mark);
+        sl_rec_frame(&ctx, sl_dirty_request_count() != dirty_mark);   // a recording takes it too, with the pointer (rec.c)
         sl_shot_frame(&ctx);   // the screenshot tool freezes this frame, without itself (shot.c)
         if (ctx.check_damage) (void)sl_dirty_check(&ctx, sl_compose);
         sl_fps_account(&ctx, frame_start_ns);
@@ -462,6 +467,7 @@ int main(int argc, char **argv) {
 
         int frame_active = (sl_dirty_request_count() != dirty_mark) || windows_waiting ||
                            ctx.cursor_x != old_x || ctx.cursor_y != old_y;
+        if (!sl_energy_screen_off() && !sl_intro_active()) sl_rec_render(&ctx);   // after the copy: never in the video
         if (!sl_energy_screen_off() && !sl_intro_active()) sl_focus_render(&ctx);
         if (sl_energy_screen_off() || sl_intro_active() || ctx.cursor_hidden) {
             ctx.cursor_saved_valid = 0u;   // dark, the start on the screen, or the controller's cross: no cursor
@@ -479,6 +485,7 @@ int main(int argc, char **argv) {
 
     }
 
+    sl_rec_finish(&ctx, "the session ends");
     sl_tween_reset();
     sl_clipboard_shutdown();
     if (ctx.skin_loaded) sl_skin_free(&ctx.skin);

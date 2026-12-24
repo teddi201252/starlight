@@ -5,6 +5,7 @@
 #include "desktop.h"
 #include "i18n.h"
 #include "music.h"
+#include "rec.h"
 #include "notify.h"
 #include "render/pixels.h"
 #include "window.h"
@@ -98,7 +99,7 @@ void sl_energy_tick(sl_ctx_t *ctx) {
     uint8_t on_battery = pct >= 0 && !(flags & PEOS_BATTERY_AC);
     uint32_t minutes = on_battery ? ctx->screen_off_battery_min : ctx->screen_off_ac_min;
     // Music playing, a game in front: the screen stays on (counted from now).
-    if (sl_music_playing() || sl_energy_fullscreen_app()) {
+    if (sl_music_playing() || sl_rec_active() || sl_energy_fullscreen_app()) {
         g_en.last_input_ns = now;
         g_en.deadline = 0u;
         return;
@@ -116,7 +117,7 @@ void sl_energy_tick(sl_ctx_t *ctx) {
 void sl_energy_wake(void) {
     // Music or a game: looked at again now and then, the screen's time
     // counting from there.
-    if (sl_music_playing() || sl_energy_fullscreen_app()) {
+    if (sl_music_playing() || sl_rec_active() || sl_energy_fullscreen_app()) {
         sl_wake_at(sl_frame_time_ns() + 30000000000ull);
         return;
     }

@@ -58,6 +58,10 @@ void sl_cursor_skin_changed(sl_ctx_t *ctx);
 // Once a frame: pick the cursor for what is under the mouse.
 void sl_cursor_update(sl_ctx_t *ctx);
 void sl_render_cursor(sl_ctx_t *ctx);
+// The pointer in a picture of the screen (rec.c): its rect in the frame and
+// which one it is (0: none shown); drawn into t, whose 0,0 is the frame's ox,oy.
+int sl_cursor_place(const sl_ctx_t *ctx, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h, int *kind);
+void sl_cursor_draw_into(const sl_ctx_t *ctx, const sl_target_t *t, int32_t ox, int32_t oy);
 void sl_sw_cursor_capture(sl_ctx_t *ctx, uint32_t x, uint32_t y);
 void sl_sw_cursor_restore(sl_ctx_t *ctx);
 // The software cursor's rectangle now, marked dirty.

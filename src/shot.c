@@ -10,6 +10,9 @@
 // by a damped spring (d'' = -K d - C d'), kicked by the corner's motion
 // across the cord. While a cord swings the next frame is asked for
 // (sl_shot_wake); at rest nothing is drawn again.
+//
+// The bar chooses Photo or Video (phase 17; it opens on Photo). With Video
+// it has the two sounds, and Enter starts a recording of the box (rec.c).
 #include "shot.h"
 
 #include <stdio.h>
@@ -24,6 +27,7 @@
 #include "notify.h"
 #include "peos/peos.h"
 #include "peos/png.h"
+#include "rec.h"
 #include "render/blit.h"
 #include "render/pixels.h"
 #include "starlight_internal.h"
@@ -35,7 +39,13 @@
 #define DOT 10u           // its dot in the accent
 #define GRAB 16           // how near a corner a press takes it
 #define MIN_SIDE 16       // the smallest box
-#define BAR_W 380u
+#define BAR_W_PHOTO 506u
+#define BAR_W_VIDEO 622u
+#define BAR_PAD 8u
+#define BAR_STEP 10u      // between its things
+#define SEG_W 160u        // Photo | Video
+#define HALF_W 78u
+#define HALF_H 32u
 #define BAR_H 52u
 #define BAR_GAP 18u
 #define BTN_H 36u
@@ -49,11 +59,13 @@
 
 enum { OFF = 0, FREEZE = 1, OPEN = 2 };
 enum { DRAG_NONE = -1, DRAG_MOVE = 4 };   // 0..3: a corner (TL, TR, BL, BR)
-enum { BTN_NONE = 0, BTN_CANCEL = 1, BTN_TAKE = 2 };
+enum { BTN_NONE = 0, BTN_CANCEL, BTN_TAKE, BTN_PHOTO, BTN_VIDEO, BTN_SYSTEM, BTN_MIC };
 
 static struct {
     int state;
     int whole;
+    int video;                // the bar on Video
+    uint32_t sound;           // SL_REC_*: what the video hears
     uint8_t *frozen;          // the screen as it was (the frame's bytes and stride)
     size_t stride;
     uint32_t w, h;
@@ -113,6 +125,8 @@ void sl_shot_start(sl_ctx_t *ctx, int whole) {
     if (!ctx || g.state != OFF || !ctx->frame || ctx->bytespp != 4u) return;
     g.state = FREEZE;   // the next composed frame, without the tool, is the picture
     g.whole = whole;
+    g.video = 0;              // always on Photo: Caps+F and Enter take a picture
+    g.sound = SL_REC_SYSTEM;  // the microphone only when asked
     printf("starlight: screenshot: %s\n", whole ? "the whole screen" : "choose a box");
     sl_dirty_mark_full();
 }
@@ -336,22 +350,31 @@ static void cord(sl_ctx_t *ctx, int32_t cx, int32_t cy, int32_t cw, int32_t ch, 
 
 typedef struct {
     uint32_t x, y;                        // the bar
+    uint32_t w;
+    uint32_t seg_x, sys_x, mic_x;         // the two sounds: with Video
+    uint32_t size_x0, size_x1;            // the size is written in the middle of this
     uint32_t cancel_x, take_x, cancel_w, take_w, btn_y;
 } bar_t;
 
 static void bar_layout(bar_t *b) {
-    int32_t bx = (g.x0 + g.x1) / 2 - (int32_t)BAR_W / 2;
+    b->w = g.video ? BAR_W_VIDEO : BAR_W_PHOTO;
+    int32_t bx = (g.x0 + g.x1) / 2 - (int32_t)b->w / 2;
     int32_t by = g.y1 + (int32_t)BAR_GAP;
     if (by + (int32_t)BAR_H > (int32_t)g.h - 8) by = g.y0 - (int32_t)BAR_GAP - (int32_t)BAR_H;   // no room under: over it
     if (by < 8) by = g.y1 - (int32_t)BAR_GAP - (int32_t)BAR_H;                                     // nor over: inside
     if (bx < 8) bx = 8;
-    if (bx + (int32_t)BAR_W > (int32_t)g.w - 8) bx = (int32_t)g.w - 8 - (int32_t)BAR_W;
+    if (bx + (int32_t)b->w > (int32_t)g.w - 8) bx = (int32_t)g.w - 8 - (int32_t)b->w;
     b->x = (uint32_t)bx;
     b->y = (uint32_t)by;
-    b->take_w = 104u;
+    b->take_w = g.video ? 134u : 104u;
     b->cancel_w = 110u;
-    b->take_x = b->x + BAR_W - 8u - b->take_w;
-    b->cancel_x = b->take_x - 10u - b->cancel_w;
+    b->take_x = b->x + b->w - BAR_PAD - b->take_w;
+    b->cancel_x = b->take_x - BAR_STEP - b->cancel_w;
+    b->mic_x = b->cancel_x - BAR_STEP - BTN_H;
+    b->sys_x = b->mic_x - BAR_STEP - BTN_H;
+    b->seg_x = b->x + BAR_PAD;
+    b->size_x0 = b->seg_x + SEG_W + BAR_STEP;
+    b->size_x1 = (g.video ? b->sys_x : b->cancel_x) - BAR_STEP;
     b->btn_y = b->y + (BAR_H - BTN_H) / 2u;
 }
 
@@ -364,6 +387,10 @@ static int button_at(uint32_t x, uint32_t y) {
     bar_layout(&b);
     if (in(x, y, b.take_x, b.btn_y, b.take_w, BTN_H)) return BTN_TAKE;
     if (in(x, y, b.cancel_x, b.btn_y, b.cancel_w, BTN_H)) return BTN_CANCEL;
+    if (in(x, y, b.seg_x, b.btn_y, SEG_W / 2u, BTN_H)) return BTN_PHOTO;
+    if (in(x, y, b.seg_x + SEG_W / 2u, b.btn_y, SEG_W / 2u, BTN_H)) return BTN_VIDEO;
+    if (g.video && in(x, y, b.sys_x, b.btn_y, BTN_H, BTN_H)) return BTN_SYSTEM;
+    if (g.video && in(x, y, b.mic_x, b.btn_y, BTN_H, BTN_H)) return BTN_MIC;
     return BTN_NONE;
 }
 
@@ -396,6 +423,11 @@ int sl_shot_cursor(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
 
 static void take(sl_ctx_t *ctx) {
     int32_t x0 = g.x0, y0 = g.y0, x1 = g.x1, y1 = g.y1;
+    if (g.video) {   // the live screen again, and from this very frame the recording
+        close_tool();
+        sl_rec_start(ctx, x0, y0, x1, y1, g.sound);
+        return;
+    }
     save(ctx, x0, y0, x1, y1);
     close_tool();
 }
@@ -420,6 +452,9 @@ static void drag_to(int32_t x, int32_t y) {
         g.x0 = nx, g.y0 = ny, g.x1 = nx + bw, g.y1 = ny + bh;
         return;
     }
+    // the pointer stops at the screen's last pixel: the side is past it (the whole screen)
+    if (x >= W - 1) x = W;
+    if (y >= H - 1) y = H;
     // a corner: its two sides, never past the opposite ones
     if (g.drag & 1) g.x1 = x > g.x0 + MIN_SIDE ? x : g.x0 + MIN_SIDE;
     else g.x0 = x < g.x1 - MIN_SIDE ? x : g.x1 - MIN_SIDE;
@@ -456,7 +491,8 @@ void sl_shot_input(sl_ctx_t *ctx, const sl_input_frame_t *in_) {
             return;
         }
         int c = corner_at(x, y);
-        if (c >= 0) {
+        if (b) {   // the bar over the box (a box as tall as the screen): its button, below
+        } else if (c >= 0) {
             g.drag = c;
         } else if (inside(x, y)) {
             g.drag = DRAG_MOVE;
@@ -465,6 +501,17 @@ void sl_shot_input(sl_ctx_t *ctx, const sl_input_frame_t *in_) {
         }
     }
     int changed = 0;
+    if (in_->mouse_left_pressed) {
+        int b = button_at(x, y);
+        if (b == BTN_PHOTO || b == BTN_VIDEO) g.video = b == BTN_VIDEO;
+        if (b == BTN_SYSTEM) g.sound ^= SL_REC_SYSTEM;
+        if (b == BTN_MIC) g.sound ^= SL_REC_MIC;
+        if (b >= BTN_PHOTO) {
+            changed = 1;
+            printf("starlight: screenshot bar: %s, sound%s%s\n", g.video ? "video" : "photo",
+                   (g.sound & SL_REC_SYSTEM) ? " system" : "", (g.sound & SL_REC_MIC) ? " microphone" : "");
+        }
+    }
     if (g.drag != DRAG_NONE && (in_->mouse_moved || in_->mouse_left_pressed || in_->mouse_left_released)) {
         drag_to((int32_t)x, (int32_t)y);
         changed = 1;
@@ -497,7 +544,7 @@ static void tok_rgb(sl_ui_color_token_t tok, uint8_t rgb[3]) {
 }
 
 // A button: its surface, its word and its key, both in the middle.
-static void button(sl_ctx_t *ctx, uint32_t x, uint32_t y, uint32_t w, int primary, int hover, const char *word,
+static void button(sl_ctx_t *ctx, uint32_t x, uint32_t y, uint32_t w, int primary, int hover, int dot, const char *word,
                    const char *key) {
     uint8_t ink[3], dim[3];
     if (primary) {
@@ -508,10 +555,52 @@ static void button(sl_ctx_t *ctx, uint32_t x, uint32_t y, uint32_t w, int primar
         tok_rgb(SL_UI_COLOR_TEXT_PRIMARY, ink);
     }
     for (int k = 0; k < 3; k++) dim[k] = ink[k];
-    uint32_t ww = sl_text_width(g.ui, word), kw = sl_text_width(g.small, key), tw = ww + 10u + kw;
+    uint32_t ww = sl_text_width(g.ui, word), kw = sl_text_width(g.small, key), tw = ww + 10u + kw + (dot ? 9u + 10u : 0u);
     int32_t tx = (int32_t)(x + (w > tw ? (w - tw) / 2u : 0u)), cy = (int32_t)(y + BTN_H / 2u);
+    if (dot) {   // "record"
+        uint8_t red[3];
+        sl_rec_red(primary, red);
+        sl_rec_shape(ctx, (float)tx + 4.5f, (float)cy, 4.5f, 4.5f, 4.5f, 0.0f, red);
+        tx += 9 + 10;
+    }
     text_mid(ctx, g.ui, tx, cy, word, ink);
     text_mid(ctx, g.small, tx + (int32_t)ww + 10, cy, key, dim);
+}
+
+static void icon(sl_ctx_t *ctx, const char *name, int32_t x, int32_t cy, const uint8_t rgb[3]) {
+    const slsk_entry_t *e = sl_skin_find(&ctx->skin, name);
+    sl_target_t t = sl_target_from_ctx(ctx);
+    if (e) sl_blit_mask(&t, sl_skin_data(&ctx->skin, e), e->width, e->height, e->width, x, cy - (int32_t)e->height / 2, rgb[0], rgb[1], rgb[2], 255u);
+}
+
+// Photo or Video: a half of the choice, its icon (16) and its word.
+static void half(sl_ctx_t *ctx, uint32_t x, uint32_t y, int on, int hover, const char *mask, const char *word) {
+    uint8_t ink[3];
+    tok_rgb(SL_UI_COLOR_TEXT_PRIMARY, ink);
+    if (on) {
+        sl_ui_ctx_surface(ctx, hover ? SL_UI_SURF_NIGHT_GLOW : SL_UI_SURF_NIGHT_FLAT, x, y, HALF_W, HALF_H, HALF_H / 2u);
+        sl_ui_night_ink(ink);
+    } else if (hover) {   // lit, with no shadow on the other half
+        sl_surf_style_t st = { 0xF2, 0xF5, 0xF9, 0, { { 0 } } };
+        if (sl_ui_runtime_night()) st.fill_r = 0x2Fu, st.fill_g = 0x3Au, st.fill_b = 0x52u;
+        sl_skin_style("shot-half-hi", &st);
+        uint8_t rgb[3] = { st.fill_r, st.fill_g, st.fill_b };
+        int square = !strcmp(sl_skin_metric_word(&ctx->skin, "controls", "radius", "auto"), "0");
+        sl_rec_shape(ctx, (float)x + HALF_W / 2.0f, (float)y + HALF_H / 2.0f, HALF_W / 2.0f, HALF_H / 2.0f, square ? 0.0f : HALF_H / 2.0f, 0.0f, rgb);
+    }
+    int32_t tw = (int32_t)sl_text_width(g.ui, word), tx = (int32_t)x + ((int32_t)HALF_W - 16 - 7 - tw) / 2, cy = (int32_t)(y + HALF_H / 2u);
+    icon(ctx, mask, tx, cy, ink);
+    text_mid(ctx, g.ui, tx + 16 + 7, cy, word, ink);
+}
+
+// One of the sounds: lit when recorded, else its icon crossed out.
+static void sound(sl_ctx_t *ctx, uint32_t x, uint32_t y, int on, int hover, const char *mask, const char *mask_off) {
+    uint8_t ink[3];
+    if (on) sl_ui_night_ink(ink);
+    else tok_rgb(SL_UI_COLOR_TEXT_SECONDARY, ink);
+    sl_ui_ctx_surface(ctx, on ? (hover ? SL_UI_SURF_NIGHT_GLOW : SL_UI_SURF_NIGHT_FLAT) : (hover ? SL_UI_SURF_RAISED_HI : SL_UI_SURF_RAISED),
+                      x, y, BTN_H, BTN_H, BTN_H / 2u);
+    icon(ctx, on ? mask : mask_off, (int32_t)x + ((int32_t)BTN_H - 18) / 2, (int32_t)(y + BTN_H / 2u), ink);
 }
 
 static void draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void *userdata) {
@@ -549,17 +638,25 @@ static void draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void *user
         sl_ui_ctx_surface(ctx, SL_UI_SURF_NEON_DOT, (uint32_t)hx + (HANDLE - DOT) / 2u, (uint32_t)hy + (HANDLE - DOT) / 2u, DOT, DOT,
                           DOT / 2u);
     }
-    // the bar: the size, Annulla, Scatta
+    // the bar: Foto or Video, the size, the sounds, Annulla, Scatta or Registra
     bar_t b;
     bar_layout(&b);
-    sl_ui_ctx_surface(ctx, SL_UI_SURF_RAISED, b.x, b.y, BAR_W, BAR_H, BAR_H / 2u);
+    sl_ui_ctx_surface(ctx, SL_UI_SURF_RAISED, b.x, b.y, b.w, BAR_H, BAR_H / 2u);
     char size[32];
     snprintf(size, sizeof(size), "%d \xC3\x97 %d", (int)(g.x1 - g.x0), (int)(g.y1 - g.y0));
     uint8_t ink[3];
     tok_rgb(SL_UI_COLOR_TEXT_PRIMARY, ink);
-    text_mid(ctx, g.mono, (int32_t)b.x + 18, (int32_t)(b.y + BAR_H / 2u), size, ink);
-    button(ctx, b.cancel_x, b.btn_y, b.cancel_w, 0, g.hover == BTN_CANCEL, sl_tr("shot.cancel"), "Esc");
-    button(ctx, b.take_x, b.btn_y, b.take_w, 1, g.hover == BTN_TAKE, sl_tr("shot.take"), sl_tr("shot.key_take"));
+    uint32_t sw = sl_text_width(g.mono, size), room = b.size_x1 - b.size_x0;
+    text_mid(ctx, g.mono, (int32_t)(b.size_x0 + (room > sw ? (room - sw) / 2u : 0u)), (int32_t)(b.y + BAR_H / 2u), size, ink);
+    sl_ui_ctx_surface(ctx, SL_UI_SURF_INSET, b.seg_x, b.btn_y, SEG_W, BTN_H, BTN_H / 2u);
+    half(ctx, b.seg_x + 2u, b.btn_y + 2u, !g.video, g.hover == BTN_PHOTO, "shot-photo", sl_tr("shot.photo"));
+    half(ctx, b.seg_x + 2u + HALF_W, b.btn_y + 2u, g.video, g.hover == BTN_VIDEO, "shot-video", sl_tr("shot.video"));
+    if (g.video) {
+        sound(ctx, b.sys_x, b.btn_y, (g.sound & SL_REC_SYSTEM) != 0u, g.hover == BTN_SYSTEM, "shot-sys", "shot-sys-off");
+        sound(ctx, b.mic_x, b.btn_y, (g.sound & SL_REC_MIC) != 0u, g.hover == BTN_MIC, "shot-mic", "shot-mic-off");
+    }
+    button(ctx, b.cancel_x, b.btn_y, b.cancel_w, 0, g.hover == BTN_CANCEL, 0, sl_tr("shot.cancel"), "Esc");
+    button(ctx, b.take_x, b.btn_y, b.take_w, 1, g.hover == BTN_TAKE, g.video, sl_tr(g.video ? "shot.record" : "shot.take"), sl_tr("shot.key_take"));
     sl_clip_clear(ctx);
 }
 

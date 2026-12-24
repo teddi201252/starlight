@@ -393,6 +393,49 @@ void sl_render_cursor(sl_ctx_t *ctx) {
                    (int32_t)ctx->cursor_y - (int32_t)g_cur.hy, g_cur.w, g_cur.h);
 }
 
+// The pointer as part of a picture of the screen (a recording, rec.c): where
+// it is in the frame, and drawn into t, whose 0,0 is the frame's ox,oy.
+int sl_cursor_place(const sl_ctx_t *ctx, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h, int *kind) {
+    if (!ctx || g_cur.kind < 0 || g_cur.kind == SL_CUR_NONE || ctx->cursor_hidden) return 0;
+    *kind = g_cur.kind;
+    return sl_sw_cursor_rect(ctx, ctx->cursor_x, ctx->cursor_y, x, y, w, h);
+}
+
+void sl_cursor_draw_into(const sl_ctx_t *ctx, const sl_target_t *t, int32_t ox, int32_t oy) {
+    static uint8_t small[SL_SW_CURSOR_MAX_SIDE * SL_SW_CURSOR_MAX_SIDE * 4u];
+    if (!ctx || g_cur.kind < 0) return;
+    const uint8_t *px = g_cur.px;
+    uint32_t w = g_cur.w, h = g_cur.h, hx = g_cur.hx, hy = g_cur.hy;
+    if (g_cur.screen && ctx->upscale.pw && ctx->upscale.ph) {   // the screen's picture, in the frame's pixels
+        uint32_t lw = (uint32_t)(((uint64_t)w * ctx->upscale.lw + ctx->upscale.pw - 1u) / ctx->upscale.pw);
+        uint32_t lh = (uint32_t)(((uint64_t)h * ctx->upscale.lh + ctx->upscale.ph - 1u) / ctx->upscale.ph);
+        if (!lw || !lh || lw > w || lh > h) return;
+        for (uint32_t y = 0u; y < lh; y++) {
+            for (uint32_t x = 0u; x < lw; x++) {   // the average of the pixels under each
+                uint32_t x0 = x * w / lw, x1 = (x + 1u) * w / lw, y0 = y * h / lh, y1 = (y + 1u) * h / lh, s[4] = { 0u }, n = 0u;
+                if (x1 <= x0) x1 = x0 + 1u;
+                if (y1 <= y0) y1 = y0 + 1u;
+                for (uint32_t j = y0; j < y1; j++)
+                    for (uint32_t i = x0; i < x1; i++, n++)
+                        for (int k = 0; k < 4; k++) s[k] += g_cur.px[((size_t)j * w + i) * 4u + (size_t)k];
+                for (int k = 0; k < 4; k++) small[((size_t)y * lw + x) * 4u + (size_t)k] = (uint8_t)(s[k] / n);
+            }
+        }
+        hx = hx * lw / w;
+        hy = hy * lh / h;
+        w = lw;
+        h = lh;
+        px = small;
+    }
+    slsk_entry_t e;
+    peos_memset(&e, 0, sizeof(e));
+    e.kind = SLSK_KIND_PREMUL;
+    e.width = (uint16_t)w;
+    e.height = (uint16_t)h;
+    sl_target_t to = *t;
+    sl_blit_sprite(&to, &e, px, (int32_t)ctx->cursor_x - (int32_t)hx - ox, (int32_t)ctx->cursor_y - (int32_t)hy - oy, w, h);
+}
+
 void sl_sw_cursor_dirty(sl_ctx_t *ctx) {
     uint32_t x, y, w, h;
     if (sl_sw_cursor_rect(ctx, ctx->cursor_x, ctx->cursor_y, &x, &y, &w, &h)) sl_dirty_add(ctx, x, y, w, h);

@@ -482,6 +482,12 @@ static int32_t sl_desk_mask(const sl_ctx_t *ctx, sl_target_t *t, const slsk_entr
     return x + (int32_t)m->width;
 }
 
+static int32_t g_desk_bar_left;
+
+int32_t sl_desk_bar_left(void) {
+    return g_desk_bar_left;
+}
+
 static uint32_t g_desk_time_x;   // the time's left edge in the bar (0: not drawn)
 
 uint32_t sl_desk_time_x(void) {
@@ -587,7 +593,8 @@ static void sl_desk_draw_bar(sl_ctx_t *ctx, const struct tm *now) {
     (void)sl_desk_mask(ctx, &t, net_icon, r, cy, net_ink);
     // What plays (design/orfeus): a pill left of the network; a click opens the mini player.
     g_desk.music_version = sl_music_version();
-    (void)sl_music_draw_pill(ctx, &t, r - 22, cy, g_desk.dark_bar);
+    int32_t left = sl_music_draw_pill(ctx, &t, r - 22, cy, g_desk.dark_bar);
+    g_desk_bar_left = left < r - 22 ? left : r;
 }
 
 // Digits stacked: hours over minutes, right-aligned; then day and date.

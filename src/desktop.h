@@ -24,6 +24,8 @@ void sl_desk_free(sl_ctx_t *ctx);
 void sl_desk_local_hhmm(const sl_ctx_t *ctx, char *out, size_t cap);
 // The local date and time (the screenshots' names).
 void sl_desk_local_tm(const sl_ctx_t *ctx, struct tm *out);
+// Where the bar's things on the right begin (the music's pill, the network...); 0: not drawn yet.
+int32_t sl_desk_bar_left(void);
 // The network in words (the address, or "asking", "offline"): 1 with an address.
 int sl_desk_net_text(char *out, size_t cap);
 

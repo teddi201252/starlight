@@ -19,6 +19,7 @@
 #include "gesture.h"
 #include "guide.h"
 #include "shot.h"
+#include "rec.h"
 #include "osk.h"
 #include "dictate.h"
 #include "artemis.h"
@@ -1338,6 +1339,7 @@ void sl_cursor_update(sl_ctx_t *ctx) {
     int k = -1;
     if (g_drag_active) k = SL_CUR_MOVE;
     if (k < 0) k = sl_shot_cursor(ctx, x, y);
+    if (k < 0) k = sl_rec_cursor(x, y);
     if (k < 0) k = sl_guide_cursor(ctx, x, y);
     if (k < 0) k = sl_osk_cursor(ctx, x, y);
     if (k < 0) k = sl_sysmenu_cursor(ctx, x, y);
@@ -1361,11 +1363,14 @@ int sl_handle_input(sl_ctx_t *ctx) {
     // The screen dark: the first key or move only lights it again.
     if (sl_energy_input(ctx, &input)) return input.quit_requested ? 1 : 0;
     // The screenshot tool (shot.c): asked by its keys; open, everything is its own.
-    if (input.shot && !sl_shot_active()) sl_shot_start(ctx, input.shot == 2u);
+    // While the screen is recorded Caps+F ends the recording (rec.c).
+    if (input.shot == 1u && sl_rec_active()) sl_rec_stop(ctx, "Caps+F");
+    else if (input.shot && !sl_shot_active()) sl_shot_start(ctx, input.shot == 2u);
     if (sl_shot_active()) {
         sl_shot_input(ctx, &input);
         return input.quit_requested ? 1 : 0;
     }
+    if (input.mouse_left_pressed && sl_rec_click(ctx, ctx->cursor_x, ctx->cursor_y)) input.mouse_left_pressed = 0u;
     // A mouse gesture (Caps held, the pointer moved; gesture.c): while it is
     // drawn the mouse's moves are its, not the apps' nor the dock's.
     // The Guide panel open (guide.c): the mouse and the keys are its own.

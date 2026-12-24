@@ -5,6 +5,7 @@
 
 #include "render/skin_metrics.h"
 #include "sysmenu.h"
+#include "rec.h"
 
 #include "desktop.h"
 #include "render/blit.h"
@@ -239,6 +240,7 @@ static void sm_set_dialog(sl_ctx_t *ctx, uint8_t dialog) {
 // Every app is asked to close (as with its close button), then the machine.
 static void sm_power_now(sl_ctx_t *ctx, int reboot) {
     printf("[STARLIGHT] %s requested\n", reboot ? "reboot" : "power off");
+    sl_rec_finish(ctx, "the computer is turning off");   // its file closed well first
     sl_windows_destroy_all();
     if (reboot) (void)peos_reboot();
     else (void)peos_poweroff();
