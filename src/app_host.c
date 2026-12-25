@@ -1,4 +1,5 @@
 #include "app_host.h"
+#include "app_log.h"
 #include "starlight_internal.h"
 #include "context_menu_renderer.h"
 #include "keyboard_layout.h"
@@ -3822,7 +3823,7 @@ static void orbit_feed_char(orbit_shell_t *shell, char c) {
                 // window opened were lost). Orbit's terminal is the exception:
                 // what its commands print is shown in it, not logged.
                 if (line[0] && (shell->ui.enabled || !orbit_is_terminal(shell)))
-                    printf("[%s] %s\n", shell->title, line);
+                    sl_app_log(shell->title, line, strlen(line));
                 orbit_push_line_n(shell, line, shell->pending_len);
             }
         }
