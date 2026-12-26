@@ -497,8 +497,11 @@ int sl_input_poll(sl_ctx_t *ctx, sl_input_frame_t *out) {
     // mouse itself used shows the pointer again.
     {
         static uint8_t prev_endpoint;
-        if (has_abs || mev.dx || mev.dy || mev.wheel_x || mev.wheel_y || mev.buttons != prev_endpoint)
+        if (has_abs || mev.dx || mev.dy || mev.wheel_x || mev.wheel_y || mev.buttons != prev_endpoint) {
             sl_gamepad_mouse_used();
+            out->used = 1u;
+        }
+        if (n) out->used = 1u;
         if (n) sl_gamepad_keyboard_used();   // the keyboard's own keys (the controllers' come after)
         prev_endpoint = mev.buttons;
         // The cross on Starlight's pieces (the ring) or on the app in front.

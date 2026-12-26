@@ -22,8 +22,9 @@ void sl_gamepad_init(void);
 void sl_gamepad_shutdown(void);
 // The descriptor (-1 without one): sl_frame_pace waits on it with the input.
 int64_t sl_gamepad_fd(void);
-// Once a frame: what came, to the active app that listens.
-void sl_gamepad_tick(void);
+// Once a frame: what came, to the active app that listens. Whoever takes it,
+// it counts as an input for the screen's light (energy.h).
+void sl_gamepad_tick(sl_ctx_t *ctx);
 // The controllers connected since the last call: a notification each.
 void sl_gamepad_notify(sl_ctx_t *ctx);
 // The idle wait ends when a record can be read.

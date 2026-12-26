@@ -1,6 +1,7 @@
 // Game controllers for the apps (docs/gamepad-plan.md, phase 5): see gamepad.h.
 #include "gamepad.h"
 
+#include "energy.h"
 #include "i18n.h"
 #include "notify.h"
 #include "starlight_internal.h"
@@ -37,6 +38,7 @@ static uint8_t g_news;           // the slots connected since, not told yet (sl_
 static uint32_t g_guide_prev;   // the slots whose Guide was down
 static uint8_t g_guide_pressed;
 static uint8_t g_panel;
+static uint8_t g_lit;           // the slots whose press only lit the dark screen: nobody gets it until let go
 // The keyboard on the screen (osk.c; phase 4): while it is open B, X and
 // Menu are Backspace, Space and Enter; LT and Y are its own.
 static uint8_t g_osk;
@@ -711,7 +713,21 @@ void sl_gamepad_take_osk(uint8_t *shift, uint8_t *hide) {
     g_osk_hide = 0u;
 }
 
-void sl_gamepad_tick(void) {
+// Touched: not the small noise of a stick or a trigger left alone, which
+// some controllers send all the time.
+#define SL_PAD_TRIGGER_USED 8192u
+static uint8_t sl_pad_touched(const peos_gamepad_state_t *st) {
+    if (st->buttons) return 1u;
+    for (uint32_t t = 0u; t < 2u; t++) {
+        if (st->triggers[t] > SL_PAD_TRIGGER_USED) return 1u;
+    }
+    for (uint32_t ax = 0u; ax < 4u; ax++) {
+        if (st->sticks[ax] > SL_PAD_DEAD || st->sticks[ax] < -SL_PAD_DEAD) return 1u;
+    }
+    return 0u;
+}
+
+void sl_gamepad_tick(sl_ctx_t *ctx) {
     if (g_fd < 0) return;
     int ready = sl_wake_fd_ready(g_fd);
     uint32_t got_any = 0u;
@@ -744,6 +760,7 @@ void sl_gamepad_tick(void) {
                     sl_pad_desk_state(r->slot, &rest);   // gone with a button down: let go
                 }
                 s->present = 0u;
+                g_lit &= (uint8_t)~(1u << r->slot);
                 g_news &= (uint8_t)~(1u << r->slot);
                 g_rumbled &= ~(1u << r->slot);
                 if (g_target) sl_pad_send_disconnect(g_target, r->slot);
@@ -751,6 +768,11 @@ void sl_gamepad_tick(void) {
                 s->kind = r->kind;
                 s->seq = r->seq;
                 s->state = r->u.state;
+                // The screen's light: also what an app takes for itself (a game
+                // played with the controller had the screen go dark, 2026-12-26).
+                if (!sl_pad_touched(&s->state)) g_lit &= (uint8_t)~(1u << r->slot);
+                else if (sl_energy_used(ctx)) g_lit |= (uint8_t)(1u << r->slot);
+                if (g_lit & (1u << r->slot)) continue;
                 {
                     uint32_t bit = 1u << r->slot;
                     uint32_t down = (s->state.buttons & PEOS_GAMEPAD_BTN_GUIDE) ? bit : 0u;

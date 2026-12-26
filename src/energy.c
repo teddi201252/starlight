@@ -34,22 +34,27 @@ static void sl_energy_screen_on(sl_ctx_t *ctx) {
     printf("starlight: screen on\n");
 }
 
-int sl_energy_input(sl_ctx_t *ctx, const sl_input_frame_t *in) {
-    if (!ctx || !in) return 0;
-    uint8_t any = in->key_event_count || in->mouse_moved || in->mouse_left_pressed || in->mouse_left_released ||
-                  in->mouse_right_pressed || in->mouse_right_released || in->mouse_wheel_x || in->mouse_wheel_y ||
-                  in->clipboard_cmds || in->window_cmds;
-    if (!any) return 0;
+int sl_energy_used(sl_ctx_t *ctx) {
+    if (!ctx) return 0;
     g_en.last_input_ns = peos_time_ns();
     if (!g_en.off) return 0;
     sl_energy_screen_on(ctx);
     return 1;   // it only lit the screen: the app under it does not get it
 }
 
-// The window in front shows its own full surface (a game): the screen stays on.
+int sl_energy_input(sl_ctx_t *ctx, const sl_input_frame_t *in) {
+    // used: what the devices sent, whoever takes it after; the rest is made
+    // from it (a key held, the controller's pointer)
+    if (!ctx || !in || !(in->used || in->key_event_count || in->mouse_updated)) return 0;
+    return sl_energy_used(ctx);
+}
+
+// The window in front is in full screen or shows its own full surface (a
+// game, a video): the screen stays on.
 static uint8_t sl_energy_fullscreen_app(void) {
     sl_window_t *w = sl_window_get_focused();
-    return (w && !w->minimized && w->task && w->task->userdata && sl_app_host_fullscreen(w->task->userdata)) ? 1u : 0u;
+    if (!w || w->minimized) return 0u;
+    return (w->fullscreen || (w->task && w->task->userdata && sl_app_host_fullscreen(w->task->userdata))) ? 1u : 0u;
 }
 
 static void sl_energy_battery(sl_ctx_t *ctx, int32_t pct, uint32_t flags) {

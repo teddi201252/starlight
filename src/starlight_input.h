@@ -6,6 +6,7 @@
 
 typedef struct {
     uint8_t quit_requested;
+    uint8_t used;                   // a device sent something: any key, button, wheel or motion (energy.c)
     uint8_t mouse_updated;
     uint8_t mouse_moved;
     uint8_t mouse_left_pressed;
