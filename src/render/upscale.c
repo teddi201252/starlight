@@ -2,6 +2,9 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 
 void sl_upscale_logical_size(uint32_t pw, uint32_t ph, uint32_t scale_pct, uint32_t *lw, uint32_t *lh) {
     if (scale_pct < 100u) scale_pct = 100u;
@@ -102,6 +105,42 @@ static inline uint32_t lerp2(uint32_t a, uint32_t b, uint32_t f) {
     return rb | ag;
 }
 
+// A row between two others: four pixels at a time where the processor can
+// (every x86-64), the same numbers as lerp2. One pixel at a time a game in
+// full screen on the MacBook (1920x1200 onto 2880x1800, 64 times a second)
+// kept a whole core busy.
+static void rows_between(const uint32_t *a, const uint32_t *b, uint32_t *o, uint32_t n, uint32_t f) {
+    uint32_t i = 0;
+#ifdef __SSE2__
+    const __m128i zero = _mm_setzero_si128(), wb = _mm_set1_epi16((short)f), wa = _mm_set1_epi16((short)(256u - f));
+    for (; i + 4u <= n; i += 4u) {
+        __m128i va = _mm_loadu_si128((const __m128i *)(const void *)(a + i));
+        __m128i vb = _mm_loadu_si128((const __m128i *)(const void *)(b + i));
+        __m128i lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(va, zero), wa),
+                                   _mm_mullo_epi16(_mm_unpacklo_epi8(vb, zero), wb));
+        __m128i hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(va, zero), wa),
+                                   _mm_mullo_epi16(_mm_unpackhi_epi8(vb, zero), wb));
+        _mm_storeu_si128((__m128i *)(void *)(o + i),
+                         _mm_packus_epi16(_mm_srli_epi16(lo, 8), _mm_srli_epi16(hi, 8)));
+    }
+#endif
+    for (; i < n; i++) o[i] = lerp2(a[i], b[i], f);
+}
+
+#ifdef __SSE2__
+// Two screen pixels, each between the logical one at its place and the next.
+static inline __m128i two_between(const uint32_t *row, const uint32_t *x0, const uint8_t *fx) {
+    const __m128i zero = _mm_setzero_si128();
+    __m128i p = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)(const void *)(row + x0[0])), zero);
+    __m128i q = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)(const void *)(row + x0[1])), zero);
+    // the left ones of the two, the right ones
+    __m128i l = _mm_unpacklo_epi64(p, q), r = _mm_unpackhi_epi64(p, q);
+    __m128i wr = _mm_unpacklo_epi64(_mm_set1_epi16((short)fx[0]), _mm_set1_epi16((short)fx[1]));
+    __m128i wl = _mm_sub_epi16(_mm_set1_epi16(256), wr);
+    return _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(l, wl), _mm_mullo_epi16(r, wr)), 8);
+}
+#endif
+
 // One logical row enlarged across the screen columns px..px+pw: copied
 // (whole ratios) or interpolated horizontally.
 static void line_32(const sl_upscale_t *u, const uint32_t *row, uint32_t *out, uint32_t px, uint32_t pw) {
@@ -122,7 +161,14 @@ static void line_32(const sl_upscale_t *u, const uint32_t *row, uint32_t *out, u
         return;
     }
     const uint8_t *fx = u->fx + px;
-    for (uint32_t i = 0; i < pw; i++) {
+    uint32_t i = 0;
+#ifdef __SSE2__
+    // up to where the last logical pixel is read: it has none after it
+    for (; i + 4u <= pw && x0[i + 3u] + 1u < u->lw; i += 4u)
+        _mm_storeu_si128((__m128i *)(void *)(out + i),
+                         _mm_packus_epi16(two_between(row, x0 + i, fx + i), two_between(row, x0 + i + 2u, fx + i + 2u)));
+#endif
+    for (; i < pw; i++) {
         uint32_t k = x0[i], f = fx[i];
         out[i] = f ? lerp2(row[k], row[k + 1u], f) : row[k];
     }
@@ -160,8 +206,7 @@ static void blit_32(const sl_upscale_t *u, const uint8_t *src, size_t src_stride
             line_32(u, (const uint32_t *)(const void *)(src + (size_t)sy1 * src_stride), hb, px, pw);
             tb = sy1;
         }
-        uint32_t *o = (uint32_t *)(void *)out;
-        for (uint32_t i = 0; i < pw; i++) o[i] = lerp2(ha[i], hb[i], fy);
+        rows_between(ha, hb, (uint32_t *)(void *)out, pw, fy);
     }
 }
 

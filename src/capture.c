@@ -47,6 +47,10 @@ typedef struct {
     uint32_t out_w, out_h;     // the image's at the last frame
     uint32_t slot_seq[PEOS_CAPTURE_SHM_SLOTS];   // the frame each slot holds
     sl_cap_rect_t hist[PEOS_CAPTURE_SHM_SLOTS];  // the damage of frame n, at n % 3
+    // The mouse pointer in the last frame (what the user shares shows it, as
+    // elsewhere): which, where in the source (clipped), where in the image.
+    int ptr_kind;              // -1: none in it
+    sl_cap_rect_t ptr_src, ptr_img;
     uint32_t *xmap;            // the source's x of each image x (scaled)
     uint32_t xmap_len;
     // In the log at the stop: the cost of copying.
@@ -363,6 +367,8 @@ void sl_capture_start(sl_ctx_t *ctx, void *app, uint32_t source, uint32_t fps, u
     c->last_ns = 0u;
     c->pending = 1u;   // the first frame at once: what is there now
     c->pending_full = 1u;
+    c->ptr_kind = -1;
+    c->ptr_src = c->ptr_img = (sl_cap_rect_t){ 0u, 0u, 0u, 0u };
     c->held = 0u;
     c->seq = 0u;
     c->src_w = c->src_h = c->out_w = c->out_h = 0u;
@@ -531,6 +537,96 @@ static sl_cap_rect_t sl_cap_diff(sl_cap_app_t *c, const sl_cap_src_t *s, uint8_t
     return box;
 }
 
+// The same, but not in the hole (where the last frame has the pointer): what
+// is under it is made again in every frame, and at rest it is no change.
+static sl_cap_rect_t sl_cap_diff_around(sl_cap_app_t *c, const sl_cap_src_t *s, uint8_t bpp, const uint8_t *prev, uint32_t ow,
+                                        uint32_t oh, sl_cap_rect_t r, sl_cap_rect_t hole) {
+    if (hole.x0 < r.x0) hole.x0 = r.x0;
+    if (hole.y0 < r.y0) hole.y0 = r.y0;
+    if (hole.x1 > r.x1) hole.x1 = r.x1;
+    if (hole.y1 > r.y1) hole.y1 = r.y1;
+    if (hole.x1 <= hole.x0 || hole.y1 <= hole.y0) return sl_cap_diff(c, s, bpp, prev, ow, oh, r);
+    const sl_cap_rect_t part[4] = { { r.x0, r.y0, r.x1, hole.y0 }, { r.x0, hole.y0, hole.x0, hole.y1 },
+                                    { hole.x1, hole.y0, r.x1, hole.y1 }, { r.x0, hole.y1, r.x1, r.y1 } };
+    sl_cap_rect_t box = { 0u, 0u, 0u, 0u };
+    for (uint32_t i = 0u; i < 4u; i++)
+        if (part[i].x1 > part[i].x0 && part[i].y1 > part[i].y0)
+            box = sl_cap_rect_union(box, sl_cap_diff(c, s, bpp, prev, ow, oh, part[i]));
+    return box;
+}
+
+// ------------------------------------------------------------ the pointer
+
+// Which pointer is over the source and where, in the source's pixels, cut to
+// it; -1 when none is: hidden, elsewhere, over a window in front of this one.
+// ox, oy: the source's corner in the frame.
+static int sl_cap_pointer(const sl_ctx_t *ctx, const sl_cap_app_t *c, const sl_cap_src_t *s, sl_cap_rect_t *r, int64_t *ox,
+                          int64_t *oy) {
+    uint32_t x, y, w, h;
+    int kind = -1;
+    *r = (sl_cap_rect_t){ 0u, 0u, 0u, 0u };
+    *ox = *oy = 0;
+    if (!sl_cursor_place(ctx, &x, &y, &w, &h, &kind)) return -1;
+    if (c->kind == PEOS_CAPTURE_KIND_WINDOW) {
+        const sl_window_t *win = sl_windows_top_at(ctx->cursor_x, ctx->cursor_y);
+        if (!win || win->serial != c->source) return -1;
+        sl_win_rect_t in = sl_window_inside(win);
+        *ox = in.x;
+        *oy = in.y;
+    }
+    int64_t x0 = (int64_t)x - *ox, y0 = (int64_t)y - *oy, x1 = x0 + w, y1 = y0 + h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (int64_t)s->w) x1 = s->w;
+    if (y1 > (int64_t)s->h) y1 = s->h;
+    if (x1 <= x0 || y1 <= y0) return -1;
+    *r = (sl_cap_rect_t){ (uint32_t)x0, (uint32_t)y0, (uint32_t)x1, (uint32_t)y1 };
+    return kind;
+}
+
+static int sl_cap_same_rect(sl_cap_rect_t a, sl_cap_rect_t b) {
+    return a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1;
+}
+
+// The source's rect r in the image's pixels, rounded out.
+static sl_cap_rect_t sl_cap_to_image(sl_cap_rect_t r, const sl_cap_src_t *s, uint32_t ow, uint32_t oh) {
+    sl_cap_rect_t d = { 0u, 0u, 0u, 0u };
+    if (r.x1 <= r.x0 || r.y1 <= r.y0) return d;
+    d.x0 = (uint32_t)((uint64_t)r.x0 * ow / s->w);
+    d.y0 = (uint32_t)((uint64_t)r.y0 * oh / s->h);
+    d.x1 = (uint32_t)(((uint64_t)r.x1 * ow + s->w - 1u) / s->w) + 1u;
+    d.y1 = (uint32_t)(((uint64_t)r.y1 * oh + s->h - 1u) / s->h) + 1u;
+    if (d.x1 > ow) d.x1 = ow;
+    if (d.y1 > oh) d.y1 = oh;
+    return d;
+}
+
+// The pointer into the image: drawn over the source's pixels aside, then taken
+// into the image as they are (the same pixels of the source).
+static void sl_cap_draw_pointer(const sl_ctx_t *ctx, const sl_cap_src_t *s, sl_cap_rect_t src, int64_t ox, int64_t oy,
+                                uint8_t *dst, uint32_t pitch, uint32_t ow, uint32_t oh, sl_cap_rect_t img) {
+    uint32_t w = src.x1 - src.x0, h = src.y1 - src.y0;
+    uint32_t *px = (uint32_t *)malloc((size_t)w * h * 4u);
+    if (!px) return;
+    for (uint32_t y = 0u; y < h; y++) {
+        const uint8_t *row = s->px + (size_t)(src.y0 + y) * s->stride;
+        if (ctx->bytespp == 4u) memcpy(px + (size_t)y * w, (const uint32_t *)(const void *)row + src.x0, (size_t)w * 4u);
+        else for (uint32_t x = 0u; x < w; x++) px[(size_t)y * w + x] = sl_cap_px(row, src.x0 + x, ctx->bytespp);
+    }
+    sl_target_t t = { (uint8_t *)px, (size_t)w * 4u, 4u, 0, 0, (int32_t)w, (int32_t)h };
+    sl_cursor_draw_into(ctx, &t, (int32_t)(ox + src.x0), (int32_t)(oy + src.y0));
+    for (uint32_t y = img.y0; y < img.y1; y++) {
+        uint32_t sy = (uint32_t)((uint64_t)y * s->h / oh);
+        if (sy < src.y0 || sy >= src.y1) continue;
+        uint32_t *out = (uint32_t *)(void *)(dst + (size_t)y * pitch);
+        for (uint32_t x = img.x0; x < img.x1; x++) {
+            uint32_t sx = (uint32_t)((uint64_t)x * s->w / ow);
+            if (sx >= src.x0 && sx < src.x1) out[x] = px[(size_t)(sy - src.y0) * w + (sx - src.x0)];
+        }
+    }
+    free(px);
+}
+
 static void sl_cap_produce(sl_ctx_t *ctx, sl_cap_app_t *c, uint64_t now) {
     if (!c->pending) return;
     uint64_t due = c->last_ns ? c->last_ns + c->interval_ns : 0u;
@@ -571,33 +667,36 @@ static void sl_cap_produce(sl_ctx_t *ctx, sl_cap_app_t *c, uint64_t now) {
         full = 1u;
         memset(c->slot_seq, 0, sizeof(c->slot_seq));   // their images are of another size
     }
+    sl_cap_rect_t ptr_src;
+    int64_t ox, oy;
+    int kind = sl_cap_pointer(ctx, c, &s, &ptr_src, &ox, &oy);
+    sl_cap_rect_t ptr = sl_cap_to_image(ptr_src, &s, ow, oh);
+    uint8_t moved = kind != c->ptr_kind || !sl_cap_same_rect(ptr_src, c->ptr_src);
     sl_cap_rect_t d = { 0u, 0u, ow, oh };
     if (!full) {   // the source's damage in the image's pixels, rounded out
         sl_cap_rect_t p = c->pend;
         if (p.x1 > s.w) p.x1 = s.w;
         if (p.y1 > s.h) p.y1 = s.h;
-        if (p.x1 <= p.x0 || p.y1 <= p.y0) {
+        if ((p.x1 <= p.x0 || p.y1 <= p.y0) && !moved) {
             c->pending = 0u;   // outside of it: nothing changed
             return;
         }
-        d.x0 = (uint32_t)((uint64_t)p.x0 * ow / s.w);
-        d.y0 = (uint32_t)((uint64_t)p.y0 * oh / s.h);
-        d.x1 = (uint32_t)(((uint64_t)p.x1 * ow + s.w - 1u) / s.w) + 1u;
-        d.y1 = (uint32_t)(((uint64_t)p.y1 * oh + s.h - 1u) / s.h) + 1u;
-        if (d.x1 > ow) d.x1 = ow;
-        if (d.y1 > oh) d.y1 = oh;
+        d = sl_cap_to_image(p, &s, ow, oh);
     }
     uint32_t prev_slot = (n - 1u) % PEOS_CAPTURE_SHM_SLOTS;
     if (!full && c->seq && c->slot_seq[prev_slot] == c->seq) {   // only what really changed
         const uint8_t *prev = c->base + PEOS_CAPTURE_SHM_HEADER_BYTES + (size_t)prev_slot * c->slot_size;
-        d = sl_cap_diff(c, &s, ctx->bytespp, prev, ow, oh, d);
-        if (d.x1 <= d.x0 || d.y1 <= d.y0) {   // drawn again the same: no frame
+        d = sl_cap_diff_around(c, &s, ctx->bytespp, prev, ow, oh, d, c->ptr_img);
+        if ((d.x1 <= d.x0 || d.y1 <= d.y0) && !moved) {   // drawn again the same: no frame
             c->pending = 0u;
             c->pend = (sl_cap_rect_t){ 0u, 0u, 0u, 0u };
             c->same++;
             return;
         }
     }
+    // Where the pointer was, and is (made again in every frame).
+    if (moved) d = sl_cap_rect_union(d, sl_cap_rect_union(c->ptr_img, ptr));
+    else if (d.x0 < ptr.x1 && ptr.x0 < d.x1 && d.y0 < ptr.y1 && ptr.y0 < d.y1) d = sl_cap_rect_union(d, ptr);
     uint32_t slot = n % PEOS_CAPTURE_SHM_SLOTS;
     // What the slot lacks: frame n - 3 is there, so the damage of n - 2, n - 1 and n.
     sl_cap_rect_t region = { 0u, 0u, ow, oh };
@@ -609,6 +708,13 @@ static void sl_cap_produce(sl_ctx_t *ctx, sl_cap_app_t *c, uint64_t now) {
     uint8_t *dst = c->base + PEOS_CAPTURE_SHM_HEADER_BYTES + (size_t)slot * c->slot_size;
     uint64_t t0 = peos_time_ns();
     sl_cap_copy(c, &s, ctx->bytespp, dst, ow, oh, region);
+    if (kind >= 0) {
+        sl_cap_copy(c, &s, ctx->bytespp, dst, ow, oh, ptr);   // without the one it had, whole
+        sl_cap_draw_pointer(ctx, &s, ptr_src, ox, oy, dst, c->pitch, ow, oh, ptr);
+    }
+    c->ptr_kind = kind;
+    c->ptr_src = ptr_src;
+    c->ptr_img = ptr;
     uint64_t took = peos_time_ns() - t0;
 
     peos_capture_slot_t *si = &c->hdr->slots[slot];
@@ -659,6 +765,16 @@ void sl_capture_frame(sl_ctx_t *ctx, int screen_changed) {
         if (c->kind == PEOS_CAPTURE_KIND_SCREEN && screen_changed) {
             uint32_t x, y, w, h;
             if (sl_dirty_bounds(ctx, &x, &y, &w, &h)) sl_cap_add(c, x, y, w, h);
+        }
+        if (!c->pending) {   // the pointer alone moved
+            sl_cap_src_t s;
+            sl_cap_rect_t r;
+            int64_t ox, oy;
+            const sl_window_t *win = c->kind == PEOS_CAPTURE_KIND_WINDOW ? sl_window_by_serial(c->source) : NULL;
+            if (c->kind == PEOS_CAPTURE_KIND_WINDOW ? sl_cap_window_src(win, &s) : sl_cap_screen_src(ctx, &s)) {
+                int kind = sl_cap_pointer(ctx, c, &s, &r, &ox, &oy);
+                if (kind != c->ptr_kind || !sl_cap_same_rect(r, c->ptr_src)) c->pending = 1u;
+            }
         }
         sl_cap_produce(ctx, c, now);
     }

@@ -297,6 +297,8 @@ static sl_win_rect_t sl_window_inner_rect(const sl_window_t *win) {
     return r;
 }
 
+sl_win_rect_t sl_window_inside(const sl_window_t *win) { return sl_window_inner_rect(win); }
+
 static const slsk_entry_t *sl_window_body_sprite(const sl_window_t *win) {
     if (g_frame.ready != 1u) return NULL;
     return win->focused ? g_frame.body_active : g_frame.body_inactive;

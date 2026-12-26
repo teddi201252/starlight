@@ -1153,12 +1153,12 @@ static int sl_update_fb_info(sl_ctx_t *ctx) {
 }
 
 // The resolution of display.cfg: a driver that changes the mode now
-// (virtio-gpu) takes it; on any other card the frame is made at that size
-// and enlarged (sl_frame_setup). Never the Intel "logical sizing": it shows
+// (virtio-gpu; a Mac's Intel GPU, whose display enlarges it) takes it; on any
+// other card the frame is made at that size and enlarged (sl_frame_setup). Never the Intel "logical sizing": it shows
 // a corner of the screen.
 static void sl_set_display_mode(sl_ctx_t *ctx) {
     peos_fb_modes_t m;
-    if (peos_fb_modes(&m) == 0 && (m.flags & PEOS_FB_MODES_LIVE)) {
+    if (peos_fb_modes(&m) == 0 && (m.flags & (PEOS_FB_MODES_LIVE | PEOS_FB_MODES_SCALER))) {
         (void)peos_fb_set_mode(ctx->display_width, ctx->display_height);
     }
 }

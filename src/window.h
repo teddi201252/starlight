@@ -172,6 +172,7 @@ int sl_window_render(sl_window_t *win);
 void sl_window_paint_rect(const sl_window_t *win, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
 void sl_window_body_rect(const sl_window_t *win, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
 // Everything the window touches on screen, shadow included.
+sl_win_rect_t sl_window_inside(const sl_window_t *win);   // the app's part, in the frame
 sl_win_rect_t sl_window_outer_rect(const sl_window_t *win);
 // Mark the window dirty: all of it (moved, focus changed) or the body only
 // (the app redrew).

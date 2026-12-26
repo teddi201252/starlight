@@ -169,14 +169,16 @@ static int sl_clip_rect_to_ctx(const sl_ctx_t *ctx,
                                uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
     if (!ctx || !x || !y || !w || !h) return 0;
     if (*w == 0u || *h == 0u) return 0;
-    if (*x >= ctx->fb.width || *y >= ctx->fb.height) return 0;
+    // A place left of or above the screen is negative (two's complement: a
+    // list's row scrolled half out of the top): what shows of it is drawn.
+    int64_t sx0 = (int32_t)*x, sy0 = (int32_t)*y;
+    int64_t sx1 = sx0 + *w, sy1 = sy0 + *h;
+    if (sx0 >= (int64_t)ctx->fb.width || sy0 >= (int64_t)ctx->fb.height || sx1 <= 0 || sy1 <= 0) return 0;
 
-    uint32_t x0 = *x;
-    uint32_t y0 = *y;
-    uint32_t x1 = x0 + *w;
-    uint32_t y1 = y0 + *h;
-    if (x1 < x0) x1 = 0xFFFFFFFFu;
-    if (y1 < y0) y1 = 0xFFFFFFFFu;
+    uint32_t x0 = sx0 < 0 ? 0u : (uint32_t)sx0;
+    uint32_t y0 = sy0 < 0 ? 0u : (uint32_t)sy0;
+    uint32_t x1 = sx1 > 0xFFFFFFFFll ? 0xFFFFFFFFu : (uint32_t)sx1;
+    uint32_t y1 = sy1 > 0xFFFFFFFFll ? 0xFFFFFFFFu : (uint32_t)sy1;
 
     uint32_t fb_x1 = ctx->fb.width;
     uint32_t fb_y1 = ctx->fb.height;

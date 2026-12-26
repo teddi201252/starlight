@@ -1436,6 +1436,12 @@ static orbit_ui_cmd_t *orbit_ui_next_cmd(orbit_shell_t *shell, uint8_t type) {
 
 static int orbit_ui_cmd_is_interactive(const orbit_ui_cmd_t *cmd);
 
+// The point in the box, whose corner may be negative (a row half above the window).
+static int orbit_point_in(uint32_t px, uint32_t py, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    int64_t dx = (int64_t)(int32_t)px - (int32_t)x, dy = (int64_t)(int32_t)py - (int32_t)y;
+    return dx >= 0 && dy >= 0 && dx < (int64_t)w && dy < (int64_t)h;
+}
+
 // Each command's clip: the CLIP_PUSHes open around it, one inside the other.
 #define ORBIT_CLIP_DEPTH 16u
 static void orbit_ui_cmd_clips(orbit_ui_cmd_t *cmds, size_t n) {
@@ -2204,7 +2210,7 @@ static const char *orbit_label_place(sl_ui_ctx_t *ui, const orbit_ui_cmd_t *cmd,
 // that is not its own box: it changes how the ones after it draw (a clip, a
 // font, the veil) or draws a popup.
 static uint8_t orbit_ui_cmd_reach(sl_ui_ctx_t *ui, const orbit_ui_cmd_t *cmd, int64_t r[4]) {
-    int64_t x = cmd->x, y = cmd->y;
+    int64_t x = (int32_t)cmd->x, y = (int32_t)cmd->y;   // negative: half above or left of the body
     const int64_t m = SL_UI_SHADOW_REACH;
     switch (cmd->type) {
     case ORBIT_UI_CMD_LABEL:
@@ -4814,25 +4820,20 @@ static uint8_t orbit_clip_intersect(uint32_t ax, uint32_t ay, uint32_t aw, uint3
                                     uint32_t bx, uint32_t by, uint32_t bw, uint32_t bh,
                                     uint32_t *ox, uint32_t *oy, uint32_t *ow, uint32_t *oh) {
     if (!ox || !oy || !ow || !oh || aw == 0u || ah == 0u || bw == 0u || bh == 0u) return 0u;
-    uint32_t ax1 = ax + aw;
-    uint32_t ay1 = ay + ah;
-    uint32_t bx1 = bx + bw;
-    uint32_t by1 = by + bh;
-    if (ax1 < ax) ax1 = 0xFFFFFFFFu;
-    if (ay1 < ay) ay1 = 0xFFFFFFFFu;
-    if (bx1 < bx) bx1 = 0xFFFFFFFFu;
-    if (by1 < by) by1 = 0xFFFFFFFFu;
-
-    uint32_t x0 = (ax > bx) ? ax : bx;
-    uint32_t y0 = (ay > by) ? ay : by;
-    uint32_t x1 = (ax1 < bx1) ? ax1 : bx1;
-    uint32_t y1 = (ay1 < by1) ? ay1 : by1;
+    // a corner may be negative (an app's row half above its window)
+    int64_t x0 = (int32_t)ax > (int32_t)bx ? (int32_t)ax : (int32_t)bx;
+    int64_t y0 = (int32_t)ay > (int32_t)by ? (int32_t)ay : (int32_t)by;
+    int64_t ax1 = (int64_t)(int32_t)ax + aw, bx1 = (int64_t)(int32_t)bx + bw;
+    int64_t ay1 = (int64_t)(int32_t)ay + ah, by1 = (int64_t)(int32_t)by + bh;
+    int64_t x1 = ax1 < bx1 ? ax1 : bx1, y1 = ay1 < by1 ? ay1 : by1;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
     if (x1 <= x0 || y1 <= y0) return 0u;
 
-    *ox = x0;
-    *oy = y0;
-    *ow = x1 - x0;
-    *oh = y1 - y0;
+    *ox = (uint32_t)x0;
+    *oy = (uint32_t)y0;
+    *ow = (uint32_t)(x1 - x0);
+    *oh = (uint32_t)(y1 - y0);
     return 1u;
 }
 
@@ -5411,7 +5412,7 @@ int sl_app_host_cursor(const sl_window_t *win, const void *userdata, uint32_t x,
         if (cmd->type == ORBIT_UI_CMD_VEIL) return SL_CUR_ARROW;
         uint32_t cx = bx + cmd->x, cy = by + cmd->y;
         uint32_t ch = cmd->type == ORBIT_UI_CMD_SLIDER ? 16u : cmd->h;   // a slider has no height of its own
-        if (x < cx || y < cy || x >= cx + cmd->w || y >= cy + ch) continue;
+        if (!orbit_point_in(x, y, cx, cy, cmd->w, ch)) continue;
         if (cmd->has_clip && (x < bx + cmd->clip_x || y < by + cmd->clip_y || x >= bx + cmd->clip_x + cmd->clip_w ||
                               y >= by + cmd->clip_y + cmd->clip_h))
             continue;   // the part of it its clip hides
@@ -6420,10 +6421,21 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
         // the mouse; another origin takes it, as before
         int64_t px_org_x = 0, px_org_y = 0;
         uint8_t px_seen = 0u;
+        const uint32_t mouse_x = shell->ui.ui.cursor_x, mouse_y = shell->ui.ui.cursor_y;
+        // A drag or a menu goes on outside the clip of its control.
+        const uint8_t mouse_free = (shell->ui.mouse_pressed || (!shell->ui.mouse_down && !shell->ui.mouse_released)) &&
+                                   shell->ui.ui.select_open_id == 0u;
         for (size_t i = 0u; i < shell->ui.cmd_count; i++) {
             orbit_ui_cmd_t *cmd = &shell->ui.cmds[i];
             uint32_t x = body_x + cmd->x;
             uint32_t y = body_y + cmd->y;
+            // The part its clip hides does not see the mouse (a row half out of
+            // its column took the clicks of what is above or under the column).
+            uint8_t hidden = mouse_free && cmd->has_clip &&
+                             !orbit_point_in(mouse_x, mouse_y, body_x + cmd->clip_x, body_y + cmd->clip_y, cmd->clip_w,
+                                             cmd->clip_h);
+            shell->ui.ui.cursor_x = hidden ? 0x7FFFFFFFu : mouse_x;
+            shell->ui.ui.cursor_y = hidden ? 0x7FFFFFFFu : mouse_y;
             uint8_t cmd_enabled = orbit_ui_cmd_enabled_for_modal(cmd, modal_select_id);
             if (context_modal_open) cmd_enabled = 0u;
             uint8_t draw_nav_focus = (shell->ui.nav_focus_id != 0u &&
@@ -6434,7 +6446,7 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
             if (cmd_enabled && orbit_ui_cmd_is_focusable(cmd) && shell->ui.mouse_pressed) {
                 uint32_t cx = shell->ui.ui.cursor_x;
                 uint32_t cy = shell->ui.ui.cursor_y;
-                if (cx >= x && cy >= y && cx < (x + cmd->w) && cy < (y + cmd->h)) {
+                if (orbit_point_in(cx, cy, x, y, cmd->w, cmd->h)) {
                     shell->ui.nav_focus_id = cmd->id;
                     if (cmd->type == ORBIT_UI_CMD_TEXT_INPUT || cmd->type == ORBIT_UI_CMD_TEXT_AREA) {
                         shell->ui.ui.focused_id = cmd->id;
@@ -6700,7 +6712,7 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
                     uint8_t hovered = 0u;
                     uint32_t cx = shell->ui.ui.cursor_x;
                     uint32_t cy = shell->ui.ui.cursor_y;
-                    if (cx >= x && cy >= y && cx < (x + cmd->w) && cy < (y + cmd->h)) hovered = 1u;
+                    if (orbit_point_in(cx, cy, x, y, cmd->w, cmd->h)) hovered = 1u;
 
                     if (hovered && shell->ui.mouse_pressed) {
                         shell->ui.active_panel_id = cmd->id;
@@ -6789,6 +6801,8 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
             }
         }
 
+        shell->ui.ui.cursor_x = mouse_x;
+        shell->ui.ui.cursor_y = mouse_y;
         sl_clip_set(ctx, paint_x, paint_y, paint_w, paint_h);
         sl_ui_draw_overlays(&shell->ui.ui);
         if (shell->ui.ui.field_menu_app_pick) {   // one of the app's options in a field's menu

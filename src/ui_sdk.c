@@ -873,9 +873,9 @@ static sl_ui_color_token_t sl_ui_state_text_token(sl_ui_control_state_t state) {
 static int sl_ui_point_in_rect(uint32_t px, uint32_t py,
                                uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (w == 0u || h == 0u) return 0;
-    if (px < x || py < y) return 0;
-    if (px >= x + w || py >= y + h) return 0;
-    return 1;
+    // x and y may be negative (a row half above the window)
+    int64_t dx = (int64_t)(int32_t)px - (int32_t)x, dy = (int64_t)(int32_t)py - (int32_t)y;
+    return dx >= 0 && dy >= 0 && dx < (int64_t)w && dy < (int64_t)h;
 }
 
 void sl_ui_begin(sl_ui_ctx_t *ui, sl_ctx_t *ctx, const sl_window_t *win,

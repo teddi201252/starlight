@@ -34,7 +34,8 @@ void sl_capture_app_gone(void *app);
 void sl_capture_window_drawn(const sl_window_t *win, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 void sl_capture_window_gone(uint32_t serial);
 
-// Once a frame, after it is composed and before the pointer is drawn on it:
+// Once a frame, after it is composed and before the pointer is drawn on it
+// (each capture draws its own: a window's only when the pointer is over it):
 // screen_changed when the frame has damage besides the pointer's. The
 // captures that are due copy their frame and tell their app.
 void sl_capture_frame(sl_ctx_t *ctx, int screen_changed);
