@@ -18,6 +18,7 @@
 #include "i18n.h"
 #include "keyboard_layout.h"
 #include "desktop.h"
+#include "widgets.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -212,6 +213,7 @@ static void sl_focus_top_visible(void);
 static int sl_window_is_closing(const sl_window_t *win);
 static void sl_anim_start_close(app_instance_t *task, int32_t current_y);
 static int sl_windows_open_launcher_item(sl_ctx_t *ctx, size_t launcher_index);
+static const char *sl_system_version(void);
 
 static sl_window_rect_snapshot_t sl_window_snapshot(const sl_window_t *win) {
     sl_window_rect_snapshot_t snap = {0u, 0u, 0u, 0u, 0u};
@@ -473,9 +475,9 @@ static const char *sl_resource_lookup(const sl_bundle_resource_t *resources,
     return NULL;
 }
 
-// The title in the chosen language: title= of the bundle's
-// resources/<language>/String.lang, else of resources/en/, else app.ini's.
-static void sl_localize_title(const char *bundle_dir, char *title, size_t cap) {
+// A sentence of a bundle in the chosen language: key= of its
+// resources/<language>/String.lang, else of resources/en/; else out stays.
+void sl_bundle_text(const char *bundle_dir, const char *key, char *out, size_t cap) {
     const char *codes[2] = {sl_i18n_code(), PEOS_LANG_FALLBACK};
     for (uint32_t i = 0u; i < 2u; i++) {
         char path[320];
@@ -483,9 +485,9 @@ static void sl_localize_title(const char *bundle_dir, char *title, size_t cap) {
         if (peos_is_file(path, strlen(path)) <= 0) continue;
         peos_lang_t lang = {0};
         if (peos_lang_load(&lang, path) == 0) {
-            const char *t = peos_lang_get(&lang, "title");
+            const char *t = peos_lang_get(&lang, key);
             if (t && t[0]) {
-                sl_copy_str(title, cap, t);
+                sl_copy_str(out, cap, t);
                 peos_lang_free(&lang);
                 return;
             }
@@ -517,7 +519,7 @@ static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir,
     raw_cover[0] = '\0';
     sl_bundle_resource_t resources[SL_APP_RESOURCE_MAX];
     size_t resource_count = 0u;
-    uint8_t section_resources = 0u;
+    uint8_t section_resources = 0u, section_other = 0u;
 
     char line[256];
     while (fgets(line, sizeof(line), f)) {
@@ -530,10 +532,12 @@ static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir,
                 p[n - 1u] = '\0';
                 char *section = sl_trim(p + 1);
                 section_resources = (strcmp(section, "resources") == 0) ? 1u : 0u;
+                section_other = !section_resources;   // [widget NAME]: widget_layout.c reads it
             }
             continue;
         }
 
+        if (section_other) continue;
         char *eq = strchr(p, '=');
         if (!eq) continue;
         *eq = '\0';
@@ -616,7 +620,7 @@ static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir,
 
     fclose(f);
     if (raw_exec[0] == '\0') return 0;
-    if (bundle_dir && bundle_dir[0]) sl_localize_title(bundle_dir, out->title, sizeof(out->title));
+    if (bundle_dir && bundle_dir[0]) sl_bundle_text(bundle_dir, "title", out->title, sizeof(out->title));
     if (bundle_dir && bundle_dir[0]) {
         if (!sl_resolve_exec_path(bundle_dir, raw_exec, out->exec, sizeof(out->exec))) {
             return 0;
@@ -1997,9 +2001,9 @@ static void sl_launcher_context_close(sl_ctx_t *ctx) {
 }
 
 // SL_CTX_FULL: "the dock is full" in place of Keep in Dock; it does nothing.
-// SL_CTX_WALLPAPER, _ARRANGE, _SETTINGS: the desktop's menu.
+// SL_CTX_WIDGET, _EDIT, _WALLPAPER, _ARRANGE, _SETTINGS: the desktop's menu.
 enum { SL_CTX_OPEN, SL_CTX_SHOW, SL_CTX_CLOSE, SL_CTX_PIN, SL_CTX_UNPIN, SL_CTX_INFO, SL_CTX_FULL,
-       SL_CTX_WALLPAPER, SL_CTX_ARRANGE, SL_CTX_SETTINGS };
+       SL_CTX_WALLPAPER, SL_CTX_ARRANGE, SL_CTX_SETTINGS, SL_CTX_WIDGET, SL_CTX_EDIT };
 
 static const char *sl_launcher_context_action_name(uint8_t action) {
     switch (action) {
@@ -2012,6 +2016,8 @@ static const char *sl_launcher_context_action_name(uint8_t action) {
         case SL_CTX_WALLPAPER: return sl_tr("desk.menu.wallpaper");
         case SL_CTX_ARRANGE: return sl_tr("desk.menu.arrange");
         case SL_CTX_SETTINGS: return sl_tr("desk.menu.settings");
+        case SL_CTX_WIDGET: return sl_tr("wg.add");
+        case SL_CTX_EDIT: return sl_tr("wg.edit");
         default: return sl_tr("apps.ctx.info");
     }
 }
@@ -2200,7 +2206,11 @@ static void sl_launcher_context_label_cb(uint32_t option_index, char *out, size_
     else if (g_launcher_ctx_actions[option_index] == SL_CTX_FULL && out_cap > 1u) {
         out[0] = '~';   // drawn off: it says why, it does nothing (context_menu_renderer.c)
         sl_copy_str(out + 1, out_cap - 1u, sl_launcher_context_action_name(SL_CTX_FULL));
-    } else sl_copy_str(out, out_cap, sl_launcher_context_action_name(g_launcher_ctx_actions[option_index]));
+    } else {
+        uint8_t line = g_launcher_ctx_actions[option_index] == SL_CTX_WALLPAPER && out_cap > 1u;   // under the widgets' two
+        if (line) out[0] = SL_CONTEXT_MENU_GROUP;
+        sl_copy_str(out + line, out_cap - line, sl_launcher_context_action_name(g_launcher_ctx_actions[option_index]));
+    }
 }
 
 // The dock's menu row at y (UINT32_MAX: none, the menu's margin).
@@ -2330,6 +2340,33 @@ const char *sl_launcher_title_for_bundle(const char *bundle_path) {
     return NULL;
 }
 
+const char *sl_launcher_path_at(size_t i) {
+    return i < g_launcher_count ? g_launcher_items[i].bundle_path : NULL;
+}
+
+// A slot made ready for a widget of that app (widgets.c): its app.ini read
+// now, the rights those of the app that are in caps too, its own paths.
+int sl_launcher_runs_here(const char *min_peos) {
+    const char *sys = sl_system_version();
+    return !min_peos[0] || !sys[0] || store_version_cmp(sys, min_peos) >= 0;
+}
+
+int sl_launcher_widget_slot(size_t slot, const char *bundle_path, const char *args, uint64_t caps) {
+    char manifest_path[320];
+    static sl_app_bundle_t app;
+    if (!sl_join_path(manifest_path, sizeof(manifest_path), bundle_path, SL_APP_MANIFEST) ||
+        !sl_load_app_bundle(manifest_path, bundle_path, &app))
+        return 0;
+    if (!sl_launcher_runs_here(app.min_peos)) return 0;
+    if (!sl_app_host_slot_configure(slot, app.title, app.exec, args) ||
+        !sl_app_host_slot_restrict_caps(slot, app.caps_mask & caps) ||
+        !sl_app_host_slot_restrict_paths(slot, app.paths, app.path_count) ||
+        !sl_app_host_slot_set_bundle(slot, bundle_path))
+        return 0;
+    sl_app_host_slot_set_widget(slot);
+    return 1;
+}
+
 int sl_launcher_open_bundle(sl_ctx_t *ctx, const char *bundle_path) {
     if (!ctx || !bundle_path) return 0;
     for (size_t i = 0u; i < g_launcher_count; i++)
@@ -2376,6 +2413,11 @@ static void sl_desk_menu_activate(sl_ctx_t *ctx, uint8_t action) {
     if (action == SL_CTX_ARRANGE) {
         printf("starlight: desktop menu: arrange\n");
         sl_windows_arrange(ctx);
+        return;
+    }
+    if (action == SL_CTX_WIDGET || action == SL_CTX_EDIT) {
+        printf("starlight: desktop menu: %s\n", action == SL_CTX_EDIT ? "edit" : "add a widget");
+        sl_widgets_edit(ctx, action == SL_CTX_WIDGET);
         return;
     }
     if (settings == (size_t)-1) return;
@@ -3075,6 +3117,7 @@ static int sl_launcher_reconcile_catalog(sl_ctx_t *ctx,
     g_launcher_ctx_item_index = (size_t)-1;
 
     g_dock_pressed = (size_t)-1;
+    sl_widgets_catalog(ctx);   // the widgets of these apps
     sl_dirty_mark_full();
     return 1;
 }
@@ -3656,6 +3699,7 @@ void sl_windows_create_default(sl_ctx_t *ctx) {
 }
 
 void sl_windows_mark_app_dirty(const sl_ctx_t *ctx, const void *userdata) {
+    if (sl_widgets_mark(userdata)) return;   // a widget on the desktop, not a window
     if (!ctx || !userdata || !g_windows || g_window_count == 0u) return;
     uint64_t now = peos_time_ns();
     for (size_t i = 0; i < g_window_count; i++) {
@@ -3667,6 +3711,7 @@ void sl_windows_mark_app_dirty(const sl_ctx_t *ctx, const void *userdata) {
 }
 
 void sl_windows_mark_app_pixels(const sl_ctx_t *ctx, const void *userdata) {
+    if (sl_widgets_mark(userdata)) return;
     if (!ctx || !userdata || !g_windows) return;
     uint64_t now = peos_time_ns();
     for (size_t i = 0; i < g_window_count; i++) {
@@ -3683,6 +3728,7 @@ void sl_windows_set_app_veil(const void *userdata, uint8_t alpha) {
 }
 
 void sl_windows_mark_app_dirty_all(const sl_ctx_t *ctx, const void *userdata) {
+    if (sl_widgets_mark(userdata)) return;
     for (size_t i = 0; ctx && userdata && g_windows && i < g_window_count; i++) {
         if (!g_windows[i].task || g_windows[i].task->userdata != userdata) continue;
         g_windows[i].force_redraw = 1u;
@@ -3896,8 +3942,19 @@ void sl_windows_screen_changed(sl_ctx_t *ctx) {
     sl_dirty_mark_full();
 }
 
+// A window covers all of this part of the desktop (its widget rests).
+int sl_windows_cover(int32_t x, int32_t y, uint32_t w, uint32_t h) {
+    for (size_t i = 0u; g_windows && i < g_window_count; i++) {
+        const sl_window_t *win = &g_windows[i];
+        if (win->minimized || win->anim_opacity < 255u || sl_window_is_closing(win) || sl_window_see_through(win)) continue;
+        sl_win_rect_t in = sl_window_inside(win);
+        if (x >= in.x && y >= in.y && x + (int32_t)w <= in.x + (int32_t)in.w && y + (int32_t)h <= in.y + (int32_t)in.h) return 1;
+    }
+    return 0;
+}
+
 int sl_windows_top_opaque_rect(const sl_ctx_t *ctx, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
-    if (!ctx || !g_windows) return 0;
+    if (!ctx || !g_windows || sl_widgets_editing()) return 0;   // the desktop is being changed: no window is shown
     for (size_t i = g_window_count; i > 0u; i--) {
         const sl_window_t *win = &g_windows[i - 1u];
         if (win->minimized) continue;
@@ -3928,7 +3985,7 @@ int sl_windows_top_opaque_rect(const sl_ctx_t *ctx, uint32_t *x, uint32_t *y, ui
 }
 
 int sl_windows_prepare_render(sl_ctx_t *ctx) {
-    if (!ctx || !g_windows || g_window_count == 0u) return 0;
+    if (!ctx || !g_windows || g_window_count == 0u || sl_widgets_editing()) return 0;
     uint64_t now = peos_time_ns();
     int waiting = 0;
     for (size_t i = 0; i < g_window_count; i++) {
@@ -4042,7 +4099,7 @@ void sl_windows_render_fullscreen(sl_ctx_t *ctx) {
 }
 
 void sl_windows_render_all(sl_ctx_t *ctx) {
-    if (!ctx || !g_windows || g_window_count == 0u) return;
+    if (!ctx || !g_windows || g_window_count == 0u || sl_widgets_editing()) return;
     for (size_t i = 0; i < g_window_count; i++) {
         if (g_windows[i].minimized || g_windows[i].fullscreen) continue;   // full screen: its own layer, over the dock
         sl_window_rect_snapshot_t r = sl_window_snapshot(&g_windows[i]);
@@ -4997,7 +5054,8 @@ int sl_launcher_handle_right_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     // its menu (design/starlight-soft-ui, Finestre).
     if (g_launcher_extra_width == 0u && g_launcher_count > 0u && x >= sl_launcher_reserved_left(ctx) &&
         y >= sl_windows_top(ctx) && !sl_windows_any_at(x, y)) {
-        static const uint8_t desk_actions[] = { SL_CTX_WALLPAPER, SL_CTX_ARRANGE, SL_CTX_SETTINGS };
+        if (sl_widgets_menu_open(ctx, x, y)) return 1;   // on a widget: its own
+        static const uint8_t desk_actions[] = { SL_CTX_WIDGET, SL_CTX_EDIT, SL_CTX_WALLPAPER, SL_CTX_ARRANGE, SL_CTX_SETTINGS };
         peos_memcpy(g_launcher_ctx_actions, desk_actions, sizeof(desk_actions));
         g_launcher_ctx_rows = (uint32_t)sizeof(desk_actions);
         g_launcher_ctx_info = 0u;

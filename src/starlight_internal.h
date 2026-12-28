@@ -90,6 +90,7 @@ void sl_windows_render_fullscreen(sl_ctx_t *ctx);
 void sl_windows_focus_at_cursor(uint32_t x, uint32_t y);
 // The opaque inside of the top window on screen, which covers whatever is
 // under it this frame (none while it fades or if every window is minimized).
+int sl_windows_cover(int32_t x, int32_t y, uint32_t w, uint32_t h);   // one window covers all of it (widgets.c)
 int sl_windows_top_opaque_rect(const sl_ctx_t *ctx, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
 int sl_windows_close_at_cursor(sl_ctx_t *ctx, uint32_t x, uint32_t y);
 // The cursor each part wants at x,y (sl_cursor_kind_t), or -1: not theirs.
@@ -141,6 +142,12 @@ int sl_windows_gestures_off(const sl_window_t *win);
 int sl_launcher_open_bundle(sl_ctx_t *ctx, const char *bundle_path);
 // The app's name in the dock and the app manager, or NULL when there is none.
 const char *sl_launcher_title_for_bundle(const char *bundle_path);
+// For the widgets (widgets.c): the i-th app's bundle ("" none, NULL past the
+// last); an app_host slot for a widget of one; a sentence of its String.lang.
+const char *sl_launcher_path_at(size_t i);
+int sl_launcher_widget_slot(size_t slot, const char *bundle_path, const char *args, uint64_t caps);
+int sl_launcher_runs_here(const char *min_peos);   // 0: it wants a newer PeOS than this
+void sl_bundle_text(const char *bundle_dir, const char *key, char *out, size_t cap);
 void sl_launcher_render(sl_ctx_t *ctx);
 // The label of the hovered dock tile, over everything but a dialog's veil.
 void sl_dock_label_render(sl_ctx_t *ctx);

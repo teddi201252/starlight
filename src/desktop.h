@@ -7,6 +7,8 @@
 // a minute, the calendar at midnight, the bar on focus, address or volume).
 
 #include "starlight.h"
+#include "starlight_input.h"
+#include "widget_layout.h"
 
 #include <time.h>
 
@@ -32,12 +34,28 @@ int sl_desk_net_text(char *out, size_t cap);
 // The widgets answer the mouse on the desktop (outside windows and dock):
 // hover lights them, a click is their shortcut, the volume follows a drag
 // and the wheel. covered: something else is under the mouse.
-void sl_desk_hover(sl_ctx_t *ctx, uint32_t x, uint32_t y, uint8_t covered);
-int sl_desk_press(sl_ctx_t *ctx, uint32_t x, uint32_t y);       // 1: a widget took it
+void sl_desk_hover(sl_ctx_t *ctx, const sl_input_frame_t *in, uint8_t covered);
+int sl_desk_press(sl_ctx_t *ctx, const sl_input_frame_t *in);    // 1: a widget took it
 uint8_t sl_desk_held(void);                                      // a widget is held down
-void sl_desk_drag(sl_ctx_t *ctx, uint32_t x, uint32_t y);
-void sl_desk_release(sl_ctx_t *ctx, uint32_t x, uint32_t y);
-int sl_desk_wheel(sl_ctx_t *ctx, uint32_t x, uint32_t y, int32_t delta);   // 1: taken
+void sl_desk_drag(sl_ctx_t *ctx, const sl_input_frame_t *in);
+void sl_desk_release(sl_ctx_t *ctx, const sl_input_frame_t *in);
+int sl_desk_wheel(sl_ctx_t *ctx, const sl_input_frame_t *in);    // 1: taken
+void sl_desk_let_go(sl_ctx_t *ctx);
+void sl_desk_open(sl_ctx_t *ctx, int i);                         // what a click on PeOS's widget i opens
+
+// The widgets (docs/release-1.0.0-plan.md, phase 18): this file draws them,
+// widgets.c keeps the list, the changing of it and those of the apps.
+enum { SL_DW_CLOCK = 0, SL_DW_CAL, SL_DW_VOL, SL_DW_CPU, SL_DW_NET, SL_DW_COUNT, SL_DW_APP = SL_DW_COUNT };
+#define SL_WG_PEOS "peos:"
+void sl_desk_widget_size(int kind, uint32_t *w, uint32_t *h);
+uint32_t sl_desk_widgets_default(const sl_ctx_t *ctx, sl_wg_item_t *items);   // the desktop as it comes
+void sl_desk_widget_room(const sl_ctx_t *ctx, sl_wg_rect_t *r);               // where they may be
+int sl_desk_widget_at(int32_t x, int32_t y);                                  // the one there, or -1
+void sl_desk_item_shape(const sl_wg_item_t *it, sl_wg_rect_t *r, uint32_t *radius);
+void sl_desk_item_draw(sl_ctx_t *ctx, const sl_wg_item_t *it, uint8_t *px, size_t stride, const sl_wg_rect_t *r,
+                       const sl_wg_rect_t *clip, int dark);
+void sl_desk_relayout(sl_ctx_t *ctx);                                         // the list changed
+void sl_desk_repaint_rect(sl_ctx_t *ctx, const sl_wg_rect_t *r);              // a widget's place again
 // The volume, mute and screen light keys: 1 when taken.
 int sl_desk_handle_key(sl_ctx_t *ctx, const peos_input_event_t *ev);
 // The system volume (0..100), and setting it as the volume widget does

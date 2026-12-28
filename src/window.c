@@ -255,7 +255,7 @@ void sl_window_metrics_load(sl_ctx_t *ctx) {
 void sl_window_paint_rect(const sl_window_t *win, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
     uint32_t top = SL_WIN_PAD_TOP + SL_WIN_BAR_H;
     *x = *y = *w = *h = 0u;
-    if (win && win->fullscreen) {   // all of it is the app's
+    if (win && (win->fullscreen || win->widget)) {   // all of it is the app's
         *x = win->x;
         *y = win->y;
         *w = win->width;
@@ -276,6 +276,14 @@ void sl_window_body_rect(const sl_window_t *win, uint32_t *x, uint32_t *y, uint3
         by = win->y;
         bw = win->width;
         bh = win->height;
+    } else if (win && win->widget) {   // its card, less the margin
+        uint32_t m = win->widget;
+        if (win->width > 2u * m && win->height > 2u * m) {
+            bx = win->x + m;
+            by = win->y + m;
+            bw = win->width - 2u * m;
+            bh = win->height - 2u * m;
+        }
     } else if (win && win->width > 2u * SL_WIN_PAD_X && win->height > SL_WIN_BODY_TOP + SL_WIN_PAD_BOTTOM) {
         bx = win->x + SL_WIN_PAD_X;
         by = win->y + SL_WIN_BODY_TOP;

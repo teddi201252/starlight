@@ -11,6 +11,7 @@
 #include "notify.h"
 #include "music.h"
 #include "focus.h"
+#include "widgets.h"
 #include "i18n.h"
 #include "peos/audio.h"
 #include "peos/calendar_file.h"
@@ -75,8 +76,8 @@ void sl_skin_metrics_desk(const sl_skin_t *skin) {
 #define SL_DESK_CAL_W g_m_desk.cal_w
 #define SL_DESK_CAL_GAP g_m_desk.cal_gap
 #define SL_DESK_POLL_MS 2000u
-// The widgets (tavola Desktop): the volume capsule and the CPU ring in a
-// column right of the clock, the network card near the calendar.
+// The widgets of PeOS (tavola Desktop). Which ones are on the desktop, and
+// where, is the list of widgets.c (docs/release-1.0.0-plan.md, phase 18).
 #define SL_DESK_VOL_W g_m_desk.vol_w
 #define SL_DESK_VOL_H g_m_desk.vol_h
 #define SL_DESK_CPU_S g_m_desk.cpu_s
@@ -87,17 +88,10 @@ void sl_skin_metrics_desk(const sl_skin_t *skin) {
 // 12 + 37 px up and left, the dark one as far down and right (see
 // sl_desk_raised_style; reach = 3 box radii + 1, render/surface.c).
 #define SL_DESK_SHADOW_REACH g_m_desk.shadow_reach
-// Around the calendar's card: its shadows (sl_desk_night_card_style) reach
-// 20 px up and left, 36 down and right under the mouse.
-#define SL_DESK_CAL_PAD g_m_desk.cal_pad
-#define SL_DESK_CAL_PAD_BR g_m_desk.cal_pad_br
 #define SL_DESK_CAL_CARD_MAX_H g_m_desk.cal_card_max_h   // six weeks (sl_desk_draw_calendar)
 #define SL_DESK_NET_BARS 7u
 
-typedef struct { int32_t x, y; uint32_t w, h; } sl_desk_rect_t;
-
-// The widgets (Soft UI plan, phase 10): each one also answers the mouse.
-enum { SL_DW_CLOCK = 0, SL_DW_CAL, SL_DW_VOL, SL_DW_CPU, SL_DW_NET, SL_DW_COUNT };
+typedef sl_wg_rect_t sl_desk_rect_t;
 
 // What the widgets show, as last drawn.
 static struct {
@@ -111,20 +105,21 @@ static struct {
     const slsk_entry_t *wifi_off, *cable, *cable_off;
     const slsk_entry_t *battery[5], *battery_charge;   // bar-battery-0..4 (empty .. full), charging
     const slsk_font_t *w_label, *w_value, *w_small, *mono, *mono_small;
-    sl_desk_rect_t bar_r, clock_r, cal_r;
-    sl_desk_rect_t vol_r, cpu_r, net_r;   // the widgets themselves (0 wide: no room)
-    sl_desk_rect_t cal_card;              // the calendar's card, inside cal_r
-    int8_t hot, pressed;                  // widget under the mouse / held down (SL_DW_*, -1 none)
+    sl_desk_rect_t bar_r;
+    int8_t hot, pressed;                  // widget under the mouse / held down (its place in g_sl_wg, -1 none)
     uint8_t dragging;                     // the pressed widget follows the mouse (the volume)
     int32_t local_volume;                 // set from the desktop, until the poller reads it back
     int32_t unmute_volume;                // the level before the mute key (-1: not muted)
     uint64_t local_volume_until;
     int32_t shown_volume, shown_cpu;      // last drawn
     uint32_t shown_net;                   // feed version of the network card
-    uint8_t dark_bar, dark_clock;    // the wallpaper under them is dark: light text
+    uint8_t dark_bar;                // the wallpaper under it is dark: light text
+    uint32_t cal_h;                  // the calendar's card as last drawn (its month)
+    uint8_t dark[SL_WG_MAX];         // the same under each widget (the clock has no card)
     int64_t minute, day_no;          // last drawn
     const void *focus_task;
     char focus_title[64];
+    uint8_t editing;                 // the bar says "Edit desktop" instead
     uint32_t data_version;
     uint32_t music_version;          // of the music pill, as last drawn
 } g_desk;
@@ -386,11 +381,18 @@ static int sl_desk_ready(sl_ctx_t *ctx) {
     return 1;
 }
 
+// Where the widgets are drawn: the desktop's layer, or, while one is dragged
+// or shown in the panel, the frame or a picture (sl_desk_item_draw).
+static struct {
+    uint8_t *px;
+    size_t stride;
+} g_dst;
+
 static sl_target_t sl_desk_target(const sl_ctx_t *ctx, const sl_desk_rect_t *clip) {
     sl_target_t t;
     memset(&t, 0, sizeof(t));
-    t.px = ctx->desk_frame;
-    t.stride = ctx->bg_frame_stride;
+    t.px = g_dst.px ? g_dst.px : ctx->desk_frame;
+    t.stride = g_dst.px ? g_dst.stride : ctx->bg_frame_stride;
     t.bpp = ctx->bytespp;
     t.clip_x0 = clip->x < 0 ? 0 : clip->x;
     t.clip_y0 = clip->y < 0 ? 0 : clip->y;
@@ -429,41 +431,80 @@ static void sl_desk_clear(sl_ctx_t *ctx, const sl_desk_rect_t *r) {
     sl_dirty_add(ctx, (uint32_t)x0, (uint32_t)y0, (uint32_t)(x1 - x0), (uint32_t)(y1 - y0));
 }
 
-static void sl_desk_layout(sl_ctx_t *ctx) {
-    uint32_t W = ctx->fb.width, H = ctx->fb.height;
-    g_desk.bar_r = (sl_desk_rect_t){ 0, 0, W, SL_DESK_BAR_H };
-    g_desk.clock_r = (sl_desk_rect_t){ (int32_t)SL_DESK_LEFT, (int32_t)SL_DESK_CLOCK_TOP, SL_DESK_CLOCK_W, 380u };
-    // The calendar under the clock as in the design, or beside it if the
-    // screen is not tall enough (6 weeks at most: 330 x 320 with its shadow).
-    uint32_t cal_h = 340u;
-    uint32_t cal_area_w = SL_DESK_CAL_PAD + SL_DESK_CAL_W + SL_DESK_CAL_PAD_BR;
-    uint32_t cal_area_h = SL_DESK_CAL_PAD + SL_DESK_CAL_CARD_MAX_H + SL_DESK_CAL_PAD_BR;
-    if (H >= 484u + cal_h) g_desk.cal_r = (sl_desk_rect_t){ (int32_t)(SL_DESK_LEFT - SL_DESK_CAL_PAD), 464, cal_area_w, cal_area_h };
-    else g_desk.cal_r = (sl_desk_rect_t){ (int32_t)(SL_DESK_LEFT + SL_DESK_CLOCK_W + SL_DESK_CAL_GAP - SL_DESK_CAL_PAD), 52,
-                                          cal_area_w, cal_area_h };
-    // The calendar card's right edge, with the room it always had past it.
-    int32_t cal_right = g_desk.cal_r.x + (int32_t)(SL_DESK_CAL_PAD + SL_DESK_CAL_W + 20u);
-    if (W < (uint32_t)cal_right) g_desk.cal_r.w = 0u;   // no room: no calendar
-    // The widgets as in the design (a column 60 px right of the clock, the
-    // network card right of the calendar), or, with the calendar beside the
-    // clock, the column right of the calendar and the card under it.
-    uint8_t tall = H >= 484u + cal_h;
-    int32_t col = tall ? (int32_t)(SL_DESK_LEFT + SL_DESK_CLOCK_W + 60u)
-                       : cal_right + 10;
-    g_desk.vol_r = (sl_desk_rect_t){ col, 84, SL_DESK_VOL_W, SL_DESK_VOL_H };
-    g_desk.cpu_r = (sl_desk_rect_t){ col, 394, SL_DESK_CPU_S, SL_DESK_CPU_S };
-    g_desk.net_r = tall ? (sl_desk_rect_t){ (int32_t)(SL_DESK_LEFT + SL_DESK_CAL_W + 198u), 600, SL_DESK_NET_W, SL_DESK_NET_H }
-                        : (sl_desk_rect_t){ g_desk.cal_r.x + 20, 430, SL_DESK_NET_W, SL_DESK_NET_H };
-    sl_desk_rect_t *wr[3] = { &g_desk.vol_r, &g_desk.cpu_r, &g_desk.net_r };
-    for (int i = 0; i < 3; i++) {   // a widget that does not fit (with its shadow) is left out
-        if ((uint32_t)(wr[i]->x + (int32_t)wr[i]->w + SL_DESK_SHADOW) > W ||
-            (uint32_t)(wr[i]->y + (int32_t)wr[i]->h + SL_DESK_SHADOW) > H) wr[i]->w = 0u;
+// How big a widget of PeOS is. The clock has no card: as wide as its
+// longest line, the hours or the day's name in this language.
+void sl_desk_widget_size(int kind, uint32_t *w, uint32_t *h) {
+    *w = *h = 0u;
+    if (g_desk.ready != 1u) return;
+    switch (kind) {
+    case SL_DW_CLOCK: {
+        uint32_t most = sl_text_width(g_desk.digits, "00");
+        for (int d = 0; d < 7; d++) {
+            uint32_t dw = sl_text_width(g_desk.day, sl_desk_day(d));
+            if (dw > most) most = dw;
+        }
+        *w = most + 8u < SL_DESK_CLOCK_W ? most + 8u : SL_DESK_CLOCK_W;
+        *h = 356u;
+        return;
     }
-    if (!tall && g_desk.cal_r.w == 0u) g_desk.net_r.w = 0u;
+    case SL_DW_CAL: *w = SL_DESK_CAL_W; *h = SL_DESK_CAL_CARD_MAX_H; return;
+    case SL_DW_VOL: *w = SL_DESK_VOL_W; *h = SL_DESK_VOL_H; return;
+    case SL_DW_CPU: *w = SL_DESK_CPU_S; *h = SL_DESK_CPU_S; return;
+    case SL_DW_NET: *w = SL_DESK_NET_W; *h = SL_DESK_NET_H; return;
+    default: return;
+    }
+}
+
+// The desktop as it comes, before anyone changes it (tavola Desktop): the
+// calendar under the clock, or beside it if the screen is not tall enough
+// (six weeks at most); the volume and the processor in a column 60 px right
+// of the clock, the network right of the calendar, or, with the calendar
+// beside the clock, the column right of the calendar and the network under it.
+uint32_t sl_desk_widgets_default(const sl_ctx_t *ctx, sl_wg_item_t *items) {
+    static const char *const k_ids[SL_DW_COUNT] = { SL_WG_PEOS "clock", SL_WG_PEOS "calendar", SL_WG_PEOS "volume",
+                                                    SL_WG_PEOS "cpu", SL_WG_PEOS "network" };
+    const int32_t left = (int32_t)SL_DESK_LEFT, clock_w = (int32_t)SL_DESK_CLOCK_W, cal_w = (int32_t)SL_DESK_CAL_W;
+    uint8_t tall = ctx->fb.height >= 824u;
+    int32_t cal_x = tall ? left : left + clock_w + (int32_t)SL_DESK_CAL_GAP;
+    int32_t col = tall ? left + clock_w + 60 : cal_x + cal_w + 30;
+    uint32_t w, h;
+    sl_desk_widget_size(SL_DW_CLOCK, &w, &h);
+    const int32_t at[SL_DW_COUNT][2] = {
+        { left + clock_w - (int32_t)w, (int32_t)SL_DESK_CLOCK_TOP },
+        { cal_x, tall ? 484 : 72 },
+        { col, 84 },
+        { col, 394 },
+        { tall ? left + cal_w + 198 : cal_x, tall ? 600 : 430 },
+    };
+    for (uint32_t i = 0u; i < SL_DW_COUNT; i++) {
+        memset(&items[i], 0, sizeof(items[i]));
+        snprintf(items[i].id, sizeof(items[i].id), "%s", k_ids[i]);
+        items[i].inst = i + 1u;
+        items[i].size = SL_WG_MEDIUM;
+        items[i].x = at[i][0];
+        items[i].y = at[i][1];
+    }
+    return SL_DW_COUNT;
+}
+
+// Where widgets may be: right of the dock, under the bar, with the room of
+// their shadows at the screen's edges.
+void sl_desk_widget_room(const sl_ctx_t *ctx, sl_wg_rect_t *r) {
+    int32_t x = (int32_t)SL_DESK_LEFT, y = (int32_t)SL_DESK_BAR_H + 20;
+    int32_t w = (int32_t)ctx->fb.width - SL_DESK_SHADOW - x, h = (int32_t)ctx->fb.height - SL_DESK_SHADOW - y;
+    *r = (sl_wg_rect_t){ x, y, w > 0 ? (uint32_t)w : 0u, h > 0 ? (uint32_t)h : 0u };
+}
+
+static void sl_desk_layout(sl_ctx_t *ctx) {
+    g_desk.bar_r = (sl_desk_rect_t){ 0, 0, ctx->fb.width, SL_DESK_BAR_H };
+    sl_widgets_place(ctx);
+    if (g_desk.hot >= (int32_t)g_sl_wg_n) g_desk.hot = -1;
+    if (g_desk.pressed >= (int32_t)g_sl_wg_n) g_desk.pressed = -1;
     g_desk.shown_volume = g_desk.shown_cpu = -2;
     g_desk.shown_net = 0xFFFFFFFFu;
     g_desk.dark_bar = sl_desk_luma(ctx, &g_desk.bar_r) < 128u;
-    g_desk.dark_clock = sl_desk_luma(ctx, &g_desk.clock_r) < 128u;
+    for (uint32_t i = 0u; i < g_sl_wg_n; i++)
+        g_desk.dark[i] = g_sl_wg[i].at.w && sl_desk_luma(ctx, &g_sl_wg[i].at) < 128u;
 }
 
 // ------------------------------------------------------------------ regions
@@ -516,7 +557,8 @@ static void sl_desk_draw_bar(sl_ctx_t *ctx, const struct tm *now) {
     int32_t x = ctx->fb.height < 800u ? (int32_t)SL_DESK_LEFT : 40;
     x = sl_desk_mask(ctx, &t, g_desk.logo, x, cy, ink) + 14;
     x = sl_text_draw_ex(&t, g_desk.bar_bold, x, text_base, "STARLIGHT", ink[0], ink[1], ink[2], g_desk.bar_caps, g_desk.bar_track) + 14;
-    if (g_desk.focus_title[0]) sl_text_draw_ex(&t, g_desk.bar, x, text_base, g_desk.focus_title, muted[0], muted[1], muted[2], g_desk.bar_caps, g_desk.bar_track);
+    const char *title = sl_widgets_editing() ? sl_tr("wg.edit") : g_desk.focus_title;   // the windows are away meanwhile
+    if (title[0]) sl_text_draw_ex(&t, g_desk.bar, x, text_base, title, muted[0], muted[1], muted[2], g_desk.bar_caps, g_desk.bar_track);
 
     // Right, from the edge leftwards: the time, the volume, the address.
     char clock[8], vol[8], ip[20];
@@ -598,25 +640,25 @@ static void sl_desk_draw_bar(sl_ctx_t *ctx, const struct tm *now) {
 }
 
 // Digits stacked: hours over minutes, right-aligned; then day and date.
-static void sl_desk_draw_clock(sl_ctx_t *ctx, const struct tm *now) {
-    sl_desk_clear(ctx, &g_desk.clock_r);
-    sl_target_t t = sl_desk_target(ctx, &g_desk.clock_r);
+static void sl_desk_draw_clock(const sl_ctx_t *ctx, const struct tm *now, const sl_desk_rect_t *rect, int state, uint8_t dark,
+                               const sl_desk_rect_t *clip) {
+    sl_target_t t = sl_desk_target(ctx, clip);
     uint8_t ink[3], muted[3];
-    sl_desk_colors(g_desk.dark_clock, ink, muted);
+    sl_desk_colors(dark, ink, muted);
     sl_skin_ink("clock-ink", ink);
     sl_skin_ink("clock-muted", muted);
-    int32_t right = g_desk.clock_r.x + (int32_t)SL_DESK_CLOCK_W;
+    int32_t right = rect->x + (int32_t)rect->w;
     char hh[4], mm[4], date[8];
     snprintf(hh, sizeof(hh), "%02d", now->tm_hour);
     snprintf(mm, sizeof(mm), "%02d", now->tm_min);
     snprintf(date, sizeof(date), "%02d/%02d", now->tm_mday, now->tm_mon + 1);
-    int32_t base = g_desk.clock_r.y + 110;
+    int32_t base = rect->y + 110;
     sl_text_draw(&t, g_desk.digits, right - (int32_t)sl_text_width(g_desk.digits, hh), base, hh, ink[0], ink[1], ink[2]);
     base += 122;
     sl_text_draw(&t, g_desk.digits, right - (int32_t)sl_text_width(g_desk.digits, mm), base, mm, ink[0], ink[1], ink[2]);
     const char *day = sl_desk_day(now->tm_wday);
     base += 68;
-    if (g_desk.hot == SL_DW_CLOCK) {   // under the mouse: the day in the accent
+    if (state) {   // under the mouse: the day in the accent
         const sl_ui_color_t *n = sl_ui_runtime_color(SL_UI_COLOR_NEON);
         sl_text_draw(&t, g_desk.day, right - (int32_t)sl_text_width(g_desk.day, day), base, day, n->r, n->g, n->b);
     } else {
@@ -640,6 +682,8 @@ static void sl_desk_surface(sl_ctx_t *ctx, sl_target_t *t, const sl_surf_style_t
     sl_blit_sprite(t, &e, s->px, x - (int32_t)s->pad_l, y - (int32_t)s->pad_t, s->w, s->h);
 }
 
+enum { SL_DESK_REST = 0, SL_DESK_HOT = 1, SL_DESK_DOWN = 2 };
+
 // A widget's look by its state: under the mouse it rises (raised ones) or
 // lights up in the accent (night ones); held down it sinks.
 // The night cards' black shadow fades with the theme's shadow_dark: a
@@ -649,13 +693,13 @@ static uint8_t sl_desk_shade(uint8_t a) {
     return (uint8_t)(((uint32_t)a * dk->a + 127u) / 255u);
 }
 
-static sl_surf_style_t sl_desk_night_card_style(int id) {
-    if (g_desk.pressed == id) {
+static sl_surf_style_t sl_desk_night_card_style(int state) {
+    if (state == SL_DESK_DOWN) {
         sl_surf_style_t st = { 0x0D, 0x11, 0x1E, 1, { { 2, 2, 6, 0, 0x00, 0x00, 0x00, sl_desk_shade(90) } } };
         sl_skin_style("desk-night-card-down", &st);
         return st;
     }
-    if (g_desk.hot == id) {
+    if (state) {
         const sl_ui_color_t *n = sl_ui_runtime_color(SL_UI_COLOR_NEON);
         sl_surf_style_t st = { 0x11, 0x16, 0x26, 2,
                                { { 0, 0, 14, 0, n->r, n->g, n->b, 120 },
@@ -674,20 +718,25 @@ static int sl_desk_days_in(int month, int year) {
     return d[month];
 }
 
-// The month on a night card, weeks from Monday, today in neon.
-static void sl_desk_draw_calendar(sl_ctx_t *ctx, const struct tm *now, const sl_desk_rect_t *clip) {
-    if (g_desk.cal_r.w == 0u) return;
-    sl_target_t t = sl_desk_target(ctx, clip);
-    int year = now->tm_year + 1900, month = now->tm_mon;
+// How the month of now lies on the calendar: the blanks before the 1st
+// (weeks from Monday), its days, and so how tall the card is.
+#define SL_DESK_CAL_ROW 32u
+static uint32_t sl_desk_cal_card_h(const struct tm *now, int *lead, int *days) {
     int first_wday = (now->tm_wday - (now->tm_mday - 1) % 7 + 7) % 7;   // weekday of the 1st, 0 = Sunday
-    int lead = (first_wday + 6) % 7;                                       // blanks before it, weeks from Monday
-    int days = sl_desk_days_in(month, year);
-    int weeks = (lead + days + 6) / 7;
+    *lead = (first_wday + 6) % 7;
+    *days = sl_desk_days_in(now->tm_mon, now->tm_year + 1900);
+    return 24u + 30u + 14u + (uint32_t)((*lead + *days + 6) / 7 + 1) * SL_DESK_CAL_ROW - 12u + 26u;
+}
 
-    int32_t x0 = g_desk.cal_r.x + SL_DESK_CAL_PAD, y0 = g_desk.cal_r.y + SL_DESK_CAL_PAD;
-    uint32_t row = 32u, h = 24u + 30u + 14u + (uint32_t)(weeks + 1) * row - 12u + 26u;
-    g_desk.cal_card = (sl_desk_rect_t){ x0, y0, SL_DESK_CAL_W, h };
-    sl_surf_style_t card = sl_desk_night_card_style(SL_DW_CAL);
+// The month on a night card, weeks from Monday, today in neon.
+static void sl_desk_draw_calendar(sl_ctx_t *ctx, const struct tm *now, const sl_desk_rect_t *rect, int state,
+                                  const sl_desk_rect_t *clip) {
+    sl_target_t t = sl_desk_target(ctx, clip);
+    int month = now->tm_mon, lead, days;
+    const uint32_t row = SL_DESK_CAL_ROW, h = sl_desk_cal_card_h(now, &lead, &days);
+    int32_t x0 = rect->x, y0 = rect->y;
+    g_desk.cal_h = h;
+    sl_surf_style_t card = sl_desk_night_card_style(state);
     sl_desk_surface(ctx, &t, &card, x0, y0, SL_DESK_CAL_W, h, 34u);
 
     uint8_t text[3] = { 0xE8, 0xF4, 0xFF }, head[3] = { 0x9F, 0xB4, 0xD8 };
@@ -744,22 +793,22 @@ static sl_desk_rect_t sl_desk_widget_area(const sl_desk_rect_t *r) {
     return sl_desk_widget_area_reach(r, SL_DESK_SHADOW_REACH);
 }
 
-// The reach of widget id's shadows as it is now (sl_desk_raised_style,
+// The reach of widget i's shadows as it is now (sl_desk_raised_style,
 // sl_desk_night_style): only its value changed, so that is where its old
 // shadow was too. Pressed (a volume being dragged) it is nearly flat.
-static sl_desk_rect_t sl_desk_widget_area_now(const sl_desk_rect_t *r, int id) {
-    uint32_t reach = g_desk.pressed == id ? 14u : g_desk.hot == id ? (uint32_t)SL_DESK_SHADOW_REACH : 38u;
+static sl_desk_rect_t sl_desk_widget_area_now(const sl_desk_rect_t *r, int i) {
+    uint32_t reach = g_desk.pressed == i ? 14u : g_desk.hot == i ? (uint32_t)SL_DESK_SHADOW_REACH : 38u;
     return sl_desk_widget_area_reach(r, reach);
 }
 
 // The theme's raised (day pearl, night navy) or night surface.
-static sl_surf_style_t sl_desk_raised_style(int id) {
+static sl_surf_style_t sl_desk_raised_style(int state) {
     const sl_ui_color_t *bg = sl_ui_runtime_color(SL_UI_COLOR_BG_CANVAS);
     const sl_ui_color_t *dk = sl_ui_runtime_color(SL_UI_COLOR_SHADOW_DARK);
     const sl_ui_color_t *lt = sl_ui_runtime_color(SL_UI_COLOR_SHADOW_LIGHT);
     int8_t d = 9, blur = 20;
-    if (g_desk.pressed == id) d = 3, blur = 8;          // sunk, nearly flat
-    else if (g_desk.hot == id) d = 12, blur = 26;       // a little higher
+    if (state == SL_DESK_DOWN) d = 3, blur = 8;          // sunk, nearly flat
+    else if (state) d = 12, blur = 26;       // a little higher
     sl_surf_style_t st = { bg->r, bg->g, bg->b, 2,
                            { { d, d, (uint8_t)blur, 0, dk->r, dk->g, dk->b, dk->a },
                              { (int8_t)-d, (int8_t)-d, (uint8_t)blur, 0, lt->r, lt->g, lt->b, lt->a } } };
@@ -767,12 +816,12 @@ static sl_surf_style_t sl_desk_raised_style(int id) {
     const sl_ui_color_t *o = sl_ui_runtime_color(SL_UI_COLOR_OUTLINE);
     uint8_t a = sl_ui_outline_alpha(o, dk, lt);
     if (a) st.shadows[st.shadow_count++] = (sl_surf_shadow_t){ 0, 0, 0, SL_SURF_OUTLINE, o->r, o->g, o->b, a };
-    sl_skin_style(g_desk.pressed == id ? "desk-raised-down" : g_desk.hot == id ? "desk-raised-hi" : "desk-raised", &st);
+    sl_skin_style(state == SL_DESK_DOWN ? "desk-raised-down" : state ? "desk-raised-hi" : "desk-raised", &st);
     return st;
 }
 
-static sl_surf_style_t sl_desk_night_style(int id) {
-    if (g_desk.hot == id || g_desk.pressed == id) return sl_desk_night_card_style(id);
+static sl_surf_style_t sl_desk_night_style(int state) {
+    if (state) return sl_desk_night_card_style(state);
     const sl_ui_color_t *dk = sl_ui_runtime_color(SL_UI_COLOR_SHADOW_DARK);
     const sl_ui_color_t *lt = sl_ui_runtime_color(SL_UI_COLOR_SHADOW_LIGHT);
     sl_surf_style_t st = { 0x11, 0x16, 0x26, 2,
@@ -822,7 +871,7 @@ static inline void sl_desk_put(sl_ctx_t *ctx, int32_t x, int32_t y, const uint8_
     if (a <= 0.0f || x < 0 || y < 0 || (uint32_t)x >= ctx->fb.width || (uint32_t)y >= ctx->fb.height) return;
     if (x < g_desk_clip.x || y < g_desk_clip.y || x >= g_desk_clip.x + (int32_t)g_desk_clip.w ||
         y >= g_desk_clip.y + (int32_t)g_desk_clip.h) return;
-    uint8_t *p = ctx->desk_frame + (size_t)y * ctx->bg_frame_stride + (size_t)x * ctx->bytespp;
+    uint8_t *p = g_dst.px + (size_t)y * g_dst.stride + (size_t)x * ctx->bytespp;
     uint32_t k = (uint32_t)(a * 256.0f + 0.5f);
     if (k > 256u) k = 256u;
     p[0] = (uint8_t)((p[0] * (256u - k) + c[2] * k) >> 8);
@@ -841,7 +890,7 @@ static inline void sl_desk_put8(sl_ctx_t *ctx, int32_t x, int32_t y, const uint8
     if (x < g_desk_clip.x || y < g_desk_clip.y || x >= g_desk_clip.x + (int32_t)g_desk_clip.w ||
         y >= g_desk_clip.y + (int32_t)g_desk_clip.h) return;
     if (x < 0 || y < 0 || (uint32_t)x >= ctx->fb.width || (uint32_t)y >= ctx->fb.height) return;
-    uint8_t *p = ctx->desk_frame + (size_t)y * ctx->bg_frame_stride + (size_t)x * ctx->bytespp;
+    uint8_t *p = g_dst.px + (size_t)y * g_dst.stride + (size_t)x * ctx->bytespp;
     k += k >> 7;   // 0..256
     p[0] = (uint8_t)((p[0] * (256u - k) + c[2] * k) >> 8);
     p[1] = (uint8_t)((p[1] * (256u - k) + c[1] * k) >> 8);
@@ -885,12 +934,11 @@ static void sl_desk_shapes(void) {
 
 // The volume: a raised capsule holding a night one, filled from the bottom
 // by a wave up to the level, the value in neon (tavola Desktop).
-static void sl_desk_draw_volume(sl_ctx_t *ctx, int32_t volume, const sl_desk_rect_t *clip) {
-    const sl_desk_rect_t *r = &g_desk.vol_r;
-    if (r->w == 0u) return;
+static void sl_desk_draw_volume(sl_ctx_t *ctx, int32_t volume, const sl_desk_rect_t *r, int state,
+                                const sl_desk_rect_t *clip) {
     sl_desk_shapes();
     sl_target_t t = sl_desk_target(ctx, clip);
-    sl_surf_style_t raised = sl_desk_raised_style(SL_DW_VOL);
+    sl_surf_style_t raised = sl_desk_raised_style(state);
     sl_desk_surface(ctx, &t, &raised, r->x, r->y, r->w, r->h, r->w / 2u);
 
     // The night capsule, then the wave over it below its edge (smooth on
@@ -935,12 +983,10 @@ static void sl_desk_cap(sl_ctx_t *ctx, int32_t ox, int32_t oy, float cx, float c
 }
 
 // The CPU: a ring on a raised square, the load as a neon arc from the top.
-static void sl_desk_draw_cpu(sl_ctx_t *ctx, int32_t cpu, const sl_desk_rect_t *clip) {
-    const sl_desk_rect_t *r = &g_desk.cpu_r;
-    if (r->w == 0u) return;
+static void sl_desk_draw_cpu(sl_ctx_t *ctx, int32_t cpu, const sl_desk_rect_t *r, int state, const sl_desk_rect_t *clip) {
     sl_desk_shapes();
     sl_target_t t = sl_desk_target(ctx, clip);
-    sl_surf_style_t raised = sl_desk_raised_style(SL_DW_CPU);
+    sl_surf_style_t raised = sl_desk_raised_style(state);
     sl_desk_surface(ctx, &t, &raised, r->x, r->y, r->w, r->h, 30u);
 
     const sl_ui_color_t *n = sl_ui_runtime_color(SL_UI_COLOR_NEON);
@@ -988,11 +1034,10 @@ static void sl_desk_rate(char *out, size_t cap, const char *arrow, uint64_t bps)
 
 // The network: a night card with netd's address, the traffic of the last
 // polls as bars, and the rates now.
-static void sl_desk_draw_net(sl_ctx_t *ctx, const sl_desk_widgets_feed_t *f, const sl_desk_rect_t *clip) {
-    const sl_desk_rect_t *r = &g_desk.net_r;
-    if (r->w == 0u) return;
+static void sl_desk_draw_net(sl_ctx_t *ctx, const sl_desk_widgets_feed_t *f, const sl_desk_rect_t *r, int state,
+                             const sl_desk_rect_t *clip) {
     sl_target_t t = sl_desk_target(ctx, clip);
-    sl_surf_style_t night = sl_desk_night_style(SL_DW_NET);
+    sl_surf_style_t night = sl_desk_night_style(state);
     sl_desk_surface(ctx, &t, &night, r->x, r->y, r->w, r->h, 40u);
 
     const sl_ui_color_t *n = sl_ui_runtime_color(SL_UI_COLOR_NEON);
@@ -1035,24 +1080,59 @@ static int sl_desk_overlap(const sl_desk_rect_t *a, const sl_desk_rect_t *b) {
            a->y < b->y + (int32_t)b->h && b->y < a->y + (int32_t)a->h;
 }
 
-// Repaint a region of the layer: back to the wallpaper, then every card
+// Where widget i is, as it looks: the calendar's card is as tall as its month.
+static sl_desk_rect_t sl_desk_item_rect(uint32_t i, const struct tm *now) {
+    sl_desk_rect_t r = g_sl_wg[i].at;
+    int lead, days;
+    if (r.w && sl_widgets_kind(&g_sl_wg[i]) == SL_DW_CAL) r.h = sl_desk_cal_card_h(now, &lead, &days);
+    return r;
+}
+
+static void sl_desk_draw_one(sl_ctx_t *ctx, const sl_wg_item_t *it, const sl_desk_rect_t *r, int state, uint8_t dark,
+                             const struct tm *now, const sl_desk_widgets_feed_t *f, const sl_desk_rect_t *clip) {
+    switch (sl_widgets_kind(it)) {
+    case SL_DW_CLOCK: sl_desk_draw_clock(ctx, now, r, state, dark, clip); break;
+    case SL_DW_CAL: sl_desk_draw_calendar(ctx, now, r, state, clip); break;
+    case SL_DW_VOL: sl_desk_draw_volume(ctx, f->volume, r, state, clip); break;
+    case SL_DW_CPU: sl_desk_draw_cpu(ctx, f->cpu, r, state, clip); break;
+    case SL_DW_NET: sl_desk_draw_net(ctx, f, r, state, clip); break;
+    default: {   // an app's: its card, then what it draws in it (widgets.c)
+        sl_target_t t = sl_desk_target(ctx, clip);
+        sl_surf_style_t st = sl_widgets_night(it) ? sl_desk_night_style(state) : sl_desk_raised_style(state);
+        sl_desk_surface(ctx, &t, &st, r->x, r->y, r->w, r->h, sl_widgets_radius(it));
+        sl_widgets_app_draw(ctx, it, g_dst.px, g_dst.stride, r, clip);
+        break;
+    }
+    }
+}
+
+// Repaint a region of the layer: back to the wallpaper, then every widget
 // that reaches into it, bottom to top, clipped to it. Cards' shadows overlap
 // (the design puts them 30-40 px apart): repainting one must not cut the
 // shadow of its neighbour.
 static void sl_desk_paint(sl_ctx_t *ctx, const sl_desk_rect_t *area, const struct tm *now,
                           const sl_desk_widgets_feed_t *f) {
-    if (area->w == 0u) return;
+    if (area->w == 0u || area->h == 0u) return;
     sl_desk_clear(ctx, area);
     g_desk_clip = *area;
-    sl_desk_rect_t cal = g_desk.cal_r, vol = sl_desk_widget_area(&g_desk.vol_r);
-    sl_desk_rect_t cpu = sl_desk_widget_area(&g_desk.cpu_r), net = sl_desk_widget_area(&g_desk.net_r);
-    if (g_desk.vol_r.w == 0u) vol.w = 0u;
-    if (g_desk.cpu_r.w == 0u) cpu.w = 0u;
-    if (g_desk.net_r.w == 0u) net.w = 0u;
-    if (sl_desk_overlap(area, &cal)) sl_desk_draw_calendar(ctx, now, area);
-    if (sl_desk_overlap(area, &vol)) sl_desk_draw_volume(ctx, f->volume, area);
-    if (sl_desk_overlap(area, &cpu)) sl_desk_draw_cpu(ctx, f->cpu, area);
-    if (sl_desk_overlap(area, &net)) sl_desk_draw_net(ctx, f, area);
+    g_dst.px = ctx->desk_frame;
+    g_dst.stride = ctx->bg_frame_stride;
+    for (uint32_t i = 0u; i < g_sl_wg_n; i++) {
+        if (!g_sl_wg[i].at.w || sl_widgets_lifted(i)) continue;
+        sl_desk_rect_t r = sl_desk_item_rect(i, now), reach = sl_desk_widget_area(&r);
+        if (!sl_desk_overlap(area, &reach)) continue;
+        int state = g_desk.pressed == (int)i ? SL_DESK_DOWN : g_desk.hot == (int)i ? SL_DESK_HOT : SL_DESK_REST;
+        sl_desk_draw_one(ctx, &g_sl_wg[i], &r, state, g_desk.dark[i], now, f, area);
+    }
+    g_dst.px = NULL;   // the layer may be another buffer next time
+}
+
+// The last feed, for a repaint while the poller writes a new one.
+static void sl_desk_feed_or_last(sl_desk_widgets_feed_t *f) {
+    if (sl_desk_widgets_feed(f)) return;
+    memset(f, 0, sizeof(*f));
+    f->volume = g_desk.shown_volume < 0 ? g_feed.volume : g_desk.shown_volume;
+    f->cpu = g_desk.shown_cpu < 0 ? g_feed.cpu : g_desk.shown_cpu;
 }
 
 // Repaint the widgets whose value moved since they were drawn (force: all).
@@ -1064,27 +1144,33 @@ static void sl_desk_draw_widgets(sl_ctx_t *ctx, const struct tm *now, uint8_t fo
         f.volume = g_feed.volume;
         f.cpu = g_feed.cpu;
     }
-    uint8_t vol = force || f.volume != g_desk.shown_volume;
-    uint8_t cpu = force || f.cpu != g_desk.shown_cpu;
-    uint8_t net = force || f.net_version != g_desk.shown_net;
+    uint8_t vol = f.volume != g_desk.shown_volume, cpu = f.cpu != g_desk.shown_cpu, net = f.net_version != g_desk.shown_net;
     g_desk.shown_volume = f.volume;
     g_desk.shown_cpu = f.cpu;
     g_desk.shown_net = f.net_version;
-    sl_desk_rect_t a;
-    if (vol && g_desk.vol_r.w) { a = sl_desk_widget_area_now(&g_desk.vol_r, SL_DW_VOL); sl_desk_paint(ctx, &a, now, &f); }
-    if (cpu && g_desk.cpu_r.w) { a = sl_desk_widget_area_now(&g_desk.cpu_r, SL_DW_CPU); sl_desk_paint(ctx, &a, now, &f); }
-    if (net && g_desk.net_r.w) { a = sl_desk_widget_area_now(&g_desk.net_r, SL_DW_NET); sl_desk_paint(ctx, &a, now, &f); }
+    if (force) {   // all of them, in one go: no neighbour twice
+        sl_desk_rect_t all = { 0, (int32_t)SL_DESK_BAR_H, ctx->fb.width, ctx->fb.height - SL_DESK_BAR_H };
+        sl_desk_paint(ctx, &all, now, &f);
+        return;
+    }
+    for (uint32_t i = 0u; i < g_sl_wg_n; i++) {
+        int k = sl_widgets_kind(&g_sl_wg[i]);
+        if (!g_sl_wg[i].at.w || !((k == SL_DW_VOL && vol) || (k == SL_DW_CPU && cpu) || (k == SL_DW_NET && net))) continue;
+        sl_desk_rect_t a = sl_desk_widget_area_now(&g_sl_wg[i].at, (int)i);
+        sl_desk_paint(ctx, &a, now, &f);
+    }
 }
 
-// The calendar's region, with whatever widgets reach into it.
-static void sl_desk_draw_calendar_region(sl_ctx_t *ctx, const struct tm *now) {
+// The widgets of one kind again (the clock at its minute, the calendar at midnight).
+static void sl_desk_draw_kind(sl_ctx_t *ctx, const struct tm *now, int kind) {
     sl_desk_widgets_feed_t f;
-    if (!sl_desk_widgets_feed(&f)) {
-        memset(&f, 0, sizeof(f));
-        f.volume = g_desk.shown_volume;
-        f.cpu = g_desk.shown_cpu;
+    sl_desk_feed_or_last(&f);
+    for (uint32_t i = 0u; i < g_sl_wg_n; i++) {
+        if (!g_sl_wg[i].at.w || sl_widgets_kind(&g_sl_wg[i]) != kind) continue;
+        // the clock has no shadow; the calendar at its tallest (a month of six weeks before this one)
+        sl_desk_rect_t a = sl_desk_widget_area_reach(&g_sl_wg[i].at, kind == SL_DW_CLOCK ? 8u : (uint32_t)SL_DESK_SHADOW_REACH);
+        sl_desk_paint(ctx, &a, now, &f);
     }
-    sl_desk_paint(ctx, &g_desk.cal_r, now, &f);
 }
 
 // ------------------------------------------------------------------ public
@@ -1142,8 +1228,6 @@ void sl_desk_build(sl_ctx_t *ctx) {
     g_desk.minute = sl_desk_local_seconds(ctx) / 60;
     g_desk.day_no = g_desk.minute / 1440;
     sl_desk_draw_bar(ctx, &now);
-    sl_desk_draw_clock(ctx, &now);
-    sl_desk_draw_calendar_region(ctx, &now);
     sl_desk_draw_widgets(ctx, &now, 1u);
 }
 
@@ -1243,22 +1327,74 @@ void sl_desk_tick(sl_ctx_t *ctx) {
         bar = 1u;
         widgets = 1u;
     }
+    if (g_desk.editing != sl_widgets_editing()) {   // the bar says it
+        g_desk.editing = (uint8_t)sl_widgets_editing();
+        bar = 1u;
+    }
     if (sl_music_version() != g_desk.music_version) bar = 1u;   // what plays changed
     if (minute == g_desk.minute && !bar) return;   // nothing changed: no work
 
     struct tm now;
     sl_desk_now(ctx, &now);
     if (widgets) sl_desk_draw_widgets(ctx, &now, 0u);
+    if (widgets || minute != g_desk.minute) sl_widgets_hand_dirty(ctx);
     sl_desk_draw_bar(ctx, &now);
     if (minute != g_desk.minute) {
         g_desk.minute = minute;
         sl_desk_calendar_reminders(ctx, minute);
-        sl_desk_draw_clock(ctx, &now);
+        sl_desk_draw_kind(ctx, &now, SL_DW_CLOCK);
         if (minute / 1440 != g_desk.day_no) {
             g_desk.day_no = minute / 1440;
-            sl_desk_draw_calendar_region(ctx, &now);
+            sl_desk_draw_kind(ctx, &now, SL_DW_CAL);
         }
     }
+}
+
+// The list changed (a widget added, moved, taken away; an app installed):
+// places again, all of it drawn again.
+void sl_desk_relayout(sl_ctx_t *ctx) {
+    if (!ctx || !ctx->desk_frame || !ctx->bg_frame || g_desk.ready != 1u) return;
+    sl_desk_layout(ctx);
+    struct tm now;
+    sl_desk_now(ctx, &now);
+    sl_desk_draw_widgets(ctx, &now, 1u);
+}
+
+// A part of the layer drawn again (where a widget was, or is now).
+void sl_desk_repaint_rect(sl_ctx_t *ctx, const sl_wg_rect_t *r) {
+    if (!ctx || !ctx->desk_frame || !ctx->bg_frame || g_desk.ready != 1u) return;
+    struct tm now;
+    sl_desk_now(ctx, &now);
+    sl_desk_widgets_feed_t f;
+    sl_desk_feed_or_last(&f);
+    sl_desk_rect_t a = sl_desk_widget_area(r);
+    sl_desk_paint(ctx, &a, &now, &f);
+}
+
+void sl_desk_item_shape(const sl_wg_item_t *it, sl_wg_rect_t *r, uint32_t *radius) {
+    static const uint8_t k_r[SL_DW_COUNT] = { 20u, 34u, 56u, 30u, 40u };
+    int k = sl_widgets_kind(it);
+    *r = it->at;
+    if (k == SL_DW_CAL && g_desk.cal_h && g_desk.cal_h < r->h) r->h = g_desk.cal_h;
+    *radius = k < SL_DW_COUNT ? k_r[k] : sl_widgets_radius(it);
+}
+
+// One widget into another picture of the screen's size (the frame while it is
+// dragged, the panel's previews) at r, inside clip; dark: light texts where a
+// widget has no card of its own (-1: as the wallpaper under r wants).
+void sl_desk_item_draw(sl_ctx_t *ctx, const sl_wg_item_t *it, uint8_t *px, size_t stride, const sl_wg_rect_t *r,
+                       const sl_wg_rect_t *clip, int dark) {
+    if (!ctx || !px || g_desk.ready != 1u || !r->w || !clip->w || !clip->h) return;
+    struct tm now;
+    sl_desk_now(ctx, &now);
+    sl_desk_widgets_feed_t f;
+    sl_desk_feed_or_last(&f);
+    g_dst.px = px;
+    g_dst.stride = stride;
+    g_desk_clip = *clip;
+    if (dark < 0) dark = sl_desk_luma(ctx, r) < 128u;
+    sl_desk_draw_one(ctx, it, r, SL_DESK_REST, (uint8_t)dark, &now, &f, clip);
+    g_dst.px = NULL;
 }
 
 void sl_desk_free(sl_ctx_t *ctx) {
@@ -1315,44 +1451,27 @@ static const sl_desk_widget_t k_widgets[SL_DW_COUNT] = {
     [SL_DW_NET] = { "rete", NULL, NULL, NULL, NULL, NULL, "impostazioni", "desk.app.impostazioni" },
 };
 
-static const sl_desk_rect_t *sl_desk_widget_rect(int id) {
-    switch (id) {
-    case SL_DW_CLOCK: return &g_desk.clock_r;
-    case SL_DW_CAL: return g_desk.cal_r.w ? &g_desk.cal_card : &g_desk.cal_r;
-    case SL_DW_VOL: return &g_desk.vol_r;
-    case SL_DW_CPU: return &g_desk.cpu_r;
-    case SL_DW_NET: return &g_desk.net_r;
-    default: return NULL;
-    }
-}
-
-static int sl_desk_widget_at(int32_t x, int32_t y) {
-    for (int id = SL_DW_COUNT - 1; id >= 0; id--) {
-        const sl_desk_rect_t *r = sl_desk_widget_rect(id);
-        if (!r || r->w == 0u || r->h == 0u) continue;
-        if (x >= r->x && y >= r->y && x < r->x + (int32_t)r->w && y < r->y + (int32_t)r->h) return id;
+int sl_desk_widget_at(int32_t x, int32_t y) {
+    for (int i = (int)g_sl_wg_n - 1; i >= 0; i--) {
+        sl_wg_rect_t r;
+        uint32_t radius;
+        if (!g_sl_wg[i].at.w) continue;
+        sl_desk_item_shape(&g_sl_wg[i], &r, &radius);
+        if (x >= r.x && y >= r.y && x < r.x + (int32_t)r.w && y < r.y + (int32_t)r.h) return i;
     }
     return -1;
 }
 
 // Draw a widget again in its region (its state or its value changed).
-static void sl_desk_repaint(sl_ctx_t *ctx, int id) {
-    if (id < 0 || !ctx->desk_frame || g_desk.ready != 1u) return;
-    struct tm now;
-    sl_desk_now(ctx, &now);
-    if (id == SL_DW_CLOCK) {
-        sl_desk_draw_clock(ctx, &now);
-        return;
-    }
-    sl_desk_widgets_feed_t f;
-    if (!sl_desk_widgets_feed(&f)) {
-        memset(&f, 0, sizeof(f));
-        f.volume = g_desk.shown_volume;
-        f.cpu = g_desk.shown_cpu;
-    }
-    if (id == SL_DW_VOL) g_desk.shown_volume = f.volume;
-    sl_desk_rect_t area = id == SL_DW_CAL ? g_desk.cal_r : sl_desk_widget_area(sl_desk_widget_rect(id));
-    sl_desk_paint(ctx, &area, &now, &f);
+static void sl_desk_repaint(sl_ctx_t *ctx, int i) {
+    if (i < 0 || i >= (int)g_sl_wg_n || !ctx->desk_frame || g_desk.ready != 1u) return;
+    sl_desk_repaint_rect(ctx, &g_sl_wg[i].at);
+}
+
+// All those of a kind (the volume set from its keys).
+static void sl_desk_repaint_kind(sl_ctx_t *ctx, int kind) {
+    for (uint32_t i = 0u; i < g_sl_wg_n; i++)
+        if (g_sl_wg[i].at.w && sl_widgets_kind(&g_sl_wg[i]) == kind) sl_desk_repaint(ctx, (int)i);
 }
 
 static void sl_desk_set_state(sl_ctx_t *ctx, int hot, int pressed) {
@@ -1385,7 +1504,8 @@ static void sl_desk_set_volume(sl_ctx_t *ctx, int32_t v) {
     if (v == g_desk.local_volume && peos_time_ns() < g_desk.local_volume_until) return;
     g_desk.local_volume = v;
     g_desk.local_volume_until = peos_time_ns() + 3u * SL_DESK_POLL_MS * 1000000ull;   // the poller catches up
-    sl_desk_repaint(ctx, SL_DW_VOL);
+    g_desk.shown_volume = v;
+    sl_desk_repaint_kind(ctx, SL_DW_VOL);
     struct tm now;
     sl_desk_now(ctx, &now);
     sl_desk_draw_bar(ctx, &now);   // the number in the bar too
@@ -1393,7 +1513,8 @@ static void sl_desk_set_volume(sl_ctx_t *ctx, int32_t v) {
 
 static void sl_desk_volume_at(sl_ctx_t *ctx, int32_t y) {
     g_desk.unmute_volume = -1;   // a level chosen by hand: mute mutes again
-    int32_t bottom = g_desk.vol_r.y + 15 + SL_DESK_CAP_H;
+    if (g_desk.pressed < 0 || g_desk.pressed >= (int32_t)g_sl_wg_n) return;
+    int32_t bottom = g_sl_wg[g_desk.pressed].at.y + 15 + SL_DESK_CAP_H;
     sl_desk_set_volume(ctx, (bottom - y) * 100 / SL_DESK_CAP_H);
 }
 
@@ -1585,7 +1706,9 @@ static void sl_desk_clock_click(sl_ctx_t *ctx) {
     sl_notify_toggle_center(ctx);
 }
 
-static void sl_desk_activate(sl_ctx_t *ctx, int id) {
+static void sl_desk_activate(sl_ctx_t *ctx, int i) {
+    int id = sl_widgets_kind(&g_sl_wg[i]);
+    if (id >= SL_DW_COUNT) return;   // an app's: widgets.c
     const sl_desk_widget_t *w = &k_widgets[id];
     if (w->click) {
         w->click(ctx);
@@ -1602,17 +1725,40 @@ static void sl_desk_activate(sl_ctx_t *ctx, int id) {
     }
 }
 
-void sl_desk_hover(sl_ctx_t *ctx, uint32_t x, uint32_t y, uint8_t covered) {
-    if (!ctx || g_desk.ready != 1u || g_desk.pressed >= 0) return;
-    sl_desk_set_state(ctx, covered ? -1 : sl_desk_widget_at((int32_t)x, (int32_t)y), -1);
+void sl_desk_open(sl_ctx_t *ctx, int i) {
+    if (ctx && i >= 0 && i < (int)g_sl_wg_n) sl_desk_activate(ctx, i);
 }
 
-int sl_desk_press(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
+// The handlers of widget i, or NULL when it is an app's.
+static const sl_desk_widget_t *sl_desk_handlers(int i) {
+    int k = i >= 0 && i < (int)g_sl_wg_n ? sl_widgets_kind(&g_sl_wg[i]) : SL_DW_APP;
+    return k < SL_DW_COUNT ? &k_widgets[k] : NULL;
+}
+
+void sl_desk_hover(sl_ctx_t *ctx, const sl_input_frame_t *in, uint8_t covered) {
+    if (!ctx || g_desk.ready != 1u || g_desk.pressed >= 0) return;
+    int was = g_desk.hot, now = covered ? -1 : sl_desk_widget_at((int32_t)ctx->cursor_x, (int32_t)ctx->cursor_y);
+    sl_desk_set_state(ctx, now, -1);
+    if (was >= 0 && was != now && !sl_desk_handlers(was)) (void)sl_widgets_app_input(ctx, was, in);   // it left
+    if (now >= 0 && !sl_desk_handlers(now)) (void)sl_widgets_app_input(ctx, now, in);
+}
+
+int sl_desk_press(sl_ctx_t *ctx, const sl_input_frame_t *in) {
     if (!ctx || g_desk.ready != 1u) return 0;
-    int id = sl_desk_widget_at((int32_t)x, (int32_t)y);
-    if (id < 0) return 0;
-    sl_desk_set_state(ctx, id, id);
-    g_desk.dragging = k_widgets[id].press ? k_widgets[id].press(ctx, (int32_t)x, (int32_t)y) : 0u;
+    int32_t x = (int32_t)ctx->cursor_x, y = (int32_t)ctx->cursor_y;
+    int i = sl_desk_widget_at(x, y);
+    if (i < 0) return 0;
+    const sl_desk_widget_t *w = sl_desk_handlers(i);
+    if (w) {
+        sl_desk_set_state(ctx, i, i);
+        g_desk.dragging = w->press ? w->press(ctx, x, y) : 0u;
+    } else {
+        // on one of the app's own controls the card stays up: the control sinks
+        g_desk.dragging = (uint8_t)sl_widgets_app_input(ctx, i, in);
+        if (g_desk.dragging) g_desk.hot = g_desk.pressed = (int8_t)i;
+        else sl_desk_set_state(ctx, i, i);
+    }
+    if (in->mouse_left_released) sl_desk_release(ctx, in);   // pressed and let go in the same frame
     return 1;
 }
 
@@ -1625,49 +1771,69 @@ uint8_t sl_desk_held(void) {
     return g_desk.pressed >= 0;
 }
 
-void sl_desk_drag(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
+void sl_desk_drag(sl_ctx_t *ctx, const sl_input_frame_t *in) {
     if (!ctx || g_desk.pressed < 0) return;
-    int id = g_desk.pressed;
-    if (g_desk.dragging && k_widgets[id].drag) {
-        k_widgets[id].drag(ctx, (int32_t)x, (int32_t)y);
+    int i = g_desk.pressed;
+    int32_t x = (int32_t)ctx->cursor_x, y = (int32_t)ctx->cursor_y;
+    const sl_desk_widget_t *w = sl_desk_handlers(i);
+    if (g_desk.dragging) {
+        if (!w) (void)sl_widgets_app_input(ctx, i, in);
+        else if (w->drag) w->drag(ctx, x, y);
         return;
     }
     // A plain click: sunk while the mouse is on it, up when it leaves.
-    int over = sl_desk_widget_at((int32_t)x, (int32_t)y) == id;
-    if (over != (g_desk.hot == id)) sl_desk_set_state(ctx, over ? id : -1, id);
+    int over = sl_desk_widget_at(x, y) == i;
+    if (over != (g_desk.hot == i)) sl_desk_set_state(ctx, over ? i : -1, i);
 }
 
-void sl_desk_release(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
+void sl_desk_release(sl_ctx_t *ctx, const sl_input_frame_t *in) {
     if (!ctx || g_desk.pressed < 0) return;
-    int id = g_desk.pressed;
+    int i = g_desk.pressed;
     uint8_t dragged = g_desk.dragging;
+    const sl_desk_widget_t *w = sl_desk_handlers(i);
     g_desk.dragging = 0u;
-    int over = sl_desk_widget_at((int32_t)x, (int32_t)y);
+    int over = sl_desk_widget_at((int32_t)ctx->cursor_x, (int32_t)ctx->cursor_y);
+    if (!w) (void)sl_widgets_app_input(ctx, i, in);   // the app had the press: it has this too
     sl_desk_set_state(ctx, over, -1);
+    if (dragged && !w) return;   // it was on one of its controls
     if (dragged) {
-        if (k_widgets[id].release) k_widgets[id].release(ctx);
+        if (w->release) w->release(ctx);
         return;
     }
-    if (over == id) sl_desk_activate(ctx, id);
+    if (over != i) return;
+    if (w) sl_desk_activate(ctx, i);
+    else sl_widgets_app_open(ctx, i);
 }
 
-int sl_desk_wheel(sl_ctx_t *ctx, uint32_t x, uint32_t y, int32_t delta) {
-    if (!ctx || g_desk.ready != 1u || delta == 0) return 0;
-    int id = sl_desk_widget_at((int32_t)x, (int32_t)y);
-    if (id < 0 || !k_widgets[id].wheel) return 0;
-    k_widgets[id].wheel(ctx, delta);
+int sl_desk_wheel(sl_ctx_t *ctx, const sl_input_frame_t *in) {
+    if (!ctx || g_desk.ready != 1u || in->mouse_wheel_y == 0) return 0;
+    int i = sl_desk_widget_at((int32_t)ctx->cursor_x, (int32_t)ctx->cursor_y);
+    if (i < 0) return 0;
+    const sl_desk_widget_t *w = sl_desk_handlers(i);
+    if (!w) return 1;   // an app's had it with the hover
+    if (!w->wheel) return 0;
+    w->wheel(ctx, in->mouse_wheel_y);
     return 1;
+}
+
+// The mouse is nobody's now (the desktop starts being changed).
+void sl_desk_let_go(sl_ctx_t *ctx) {
+    if (!ctx || g_desk.ready != 1u) return;
+    g_desk.dragging = 0u;
+    sl_desk_set_state(ctx, -1, -1);
 }
 
 // The pieces the controller's ring may take (focus.h): the widgets no
 // window covers.
 void sl_desk_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
     if (!ctx || !l || g_desk.ready != 1u) return;
-    for (int id = 0; id < SL_DW_COUNT; id++) {
-        const sl_desk_rect_t *r = sl_desk_widget_rect(id);
-        if (!r || r->w == 0u || r->h == 0u) continue;
-        uint32_t cx = (uint32_t)(r->x + (int32_t)(r->w / 2u)), cy = (uint32_t)(r->y + (int32_t)(r->h / 2u));
+    for (uint32_t i = 0u; i < g_sl_wg_n; i++) {
+        sl_wg_rect_t r;
+        uint32_t radius;
+        if (!g_sl_wg[i].at.w) continue;
+        sl_desk_item_shape(&g_sl_wg[i], &r, &radius);
+        uint32_t cx = (uint32_t)(r.x + (int32_t)(r.w / 2u)), cy = (uint32_t)(r.y + (int32_t)(r.h / 2u));
         if (sl_windows_any_at(cx, cy)) continue;
-        sl_focus_add(l, r->x, r->y, r->w, r->h, 30u, 6u, SL_FOCUS_ID(SL_FOCUS_SRC_DESK, (uint32_t)id));
+        sl_focus_add(l, r.x, r.y, r.w, r.h, radius, 6u, SL_FOCUS_ID(SL_FOCUS_SRC_DESK, i));
     }
 }

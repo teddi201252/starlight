@@ -6,6 +6,7 @@
 #include "perf_stats.h"
 #include "damage.h"
 #include "desktop.h"
+#include "widgets.h"
 #include "notify.h"
 #include "music.h"
 #include "peos/tz.h"
@@ -1344,6 +1345,7 @@ void sl_cursor_update(sl_ctx_t *ctx) {
     if (k < 0) k = sl_osk_cursor(ctx, x, y);
     if (k < 0) k = sl_sysmenu_cursor(ctx, x, y);
     if (k < 0) k = sl_hub_cursor(ctx, x, y);
+    if (k < 0) k = sl_widgets_cursor(ctx, x, y);
     if (k < 0) k = sl_music_cursor(ctx, x, y);
     if (k < 0) k = sl_notify_cursor(ctx, x, y);
     if (k < 0) k = sl_launcher_cursor(ctx, x, y);
@@ -1411,6 +1413,10 @@ int sl_handle_input(sl_ctx_t *ctx) {
         return input.quit_requested ? 1 : 0;
     }
 
+    // The desktop being changed, or a widget's menu open (widgets.c): the
+    // mouse and the keys are all theirs.
+    if (sl_widgets_input(ctx, &input)) return input.quit_requested ? 1 : 0;
+
     // Caps with a key, for the windows (not while one is dragged or resized
     // by the mouse: the mouse finishes first).
     if (input.window_cmds && !g_drag_active && !sl_windows_resizing()) {
@@ -1456,8 +1462,8 @@ int sl_handle_input(sl_ctx_t *ctx) {
     // A widget held down owns the mouse until it is let go (the volume
     // follows a drag).
     if (sl_desk_held()) {
-        if (input.mouse_moved) sl_desk_drag(ctx, ctx->cursor_x, ctx->cursor_y);
-        if (input.mouse_left_released) sl_desk_release(ctx, ctx->cursor_x, ctx->cursor_y);
+        if (input.mouse_moved) sl_desk_drag(ctx, &input);
+        if (input.mouse_left_released) sl_desk_release(ctx, &input);
         return input.quit_requested ? 1 : 0;
     }
 
@@ -1486,9 +1492,8 @@ int sl_handle_input(sl_ctx_t *ctx) {
                                  sl_launcher_covers_point(ctx, ctx->cursor_x, ctx->cursor_y)) ? 1u : 0u;
     // The desktop's widgets are under the mouse when nothing else is.
     uint8_t on_desktop = (!mouse_on_launcher && !sl_windows_any_at(ctx->cursor_x, ctx->cursor_y)) ? 1u : 0u;
-    if (input.mouse_moved) sl_desk_hover(ctx, ctx->cursor_x, ctx->cursor_y, (uint8_t)!on_desktop);
-    if (on_desktop && input.mouse_wheel_y != 0 &&
-        sl_desk_wheel(ctx, ctx->cursor_x, ctx->cursor_y, input.mouse_wheel_y)) {
+    if (input.mouse_moved || (on_desktop && input.mouse_wheel_y != 0)) sl_desk_hover(ctx, &input, (uint8_t)!on_desktop);
+    if (on_desktop && sl_desk_wheel(ctx, &input)) {
         input.mouse_wheel_y = 0;
     }
     // The open app manager: its wheel and its scroll bar (more apps than fit).
@@ -1615,7 +1620,7 @@ int sl_handle_input(sl_ctx_t *ctx) {
             return 0;
         }
 
-        if (on_desktop && sl_desk_press(ctx, ctx->cursor_x, ctx->cursor_y)) {
+        if (on_desktop && sl_desk_press(ctx, &input)) {
             sl_drag_stop();
             return 0;
         }

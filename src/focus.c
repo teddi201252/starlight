@@ -26,7 +26,7 @@ static size_t g_saved_cap;
 
 static const char *const k_src_names[] = {
     "?", "dock", "fin", "app manager", "category", "menu", "bar", "system menu", "dialog", "desktop", "window",
-    "guide", "keyboard", "app search", "hub", "notification",
+    "guide", "keyboard", "app search", "hub", "notification", "widget",
 };
 
 static int sl_focus_collect(sl_ctx_t *ctx, sl_focus_list_t *l) {
@@ -38,6 +38,8 @@ static int sl_focus_collect(sl_ctx_t *ctx, sl_focus_list_t *l) {
     if (sl_sysmenu_focus_items(ctx, l)) return 1;   // its dialog or its menu, alone
     l->n = 0u;
     if (sl_hub_focus_items(ctx, l)) return 1;       // Artemis, alone
+    l->n = 0u;
+    if (sl_widgets_focus_items(ctx, l)) return 1;    // the desktop being changed, or a widget's menu, alone
     l->n = 0u;
     if (sl_launcher_focus_items(ctx, l)) return 1;   // a menu or the app manager, alone
     if (sl_notify_focus_items(ctx, l)) return 1;     // the centre open

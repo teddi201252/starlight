@@ -4,6 +4,7 @@
 #include "app_host.h"
 #include "perf_stats.h"
 #include "desktop.h"
+#include "widgets.h"
 #include "notify.h"
 #include "stick.h"
 #include "music.h"
@@ -200,6 +201,7 @@ static const sl_layer_t k_layers[] = {
     { sl_launcher_render, sl_perf_add_dock },                // dock and app manager
     { sl_notify_render, NULL },
     { sl_music_render, NULL },                               // the mini player, the toast
+    { sl_widgets_render, NULL },                             // the desktop being changed, a widget's menu (widgets.c)
     { sl_hub_render, NULL },                                 // Artemis: over the desktop, under its apps
     { sl_windows_render_fullscreen, sl_perf_add_windows },   // a window in full screen: over all of the above
     { sl_desk_pill_render, NULL },                           // the volume or light pill
@@ -408,6 +410,7 @@ int main(int argc, char **argv) {
         {
             uint64_t d0 = peos_time_ns();
             sl_desk_tick(&ctx);
+            sl_widgets_tick(&ctx);
             sl_perf_add_desk(peos_time_ns() - d0);
         }
         sl_skin_colors_tick(&ctx);   // a skin baked on its thread, when it is ready
@@ -436,6 +439,7 @@ int main(int argc, char **argv) {
         sl_clipboard_wake();
         sl_gesture_wake();
         sl_desk_wake(&ctx);
+        sl_widgets_wake();
         sl_notify_wake();
         sl_stick_wake();
         sl_music_wake();

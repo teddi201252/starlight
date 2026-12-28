@@ -46,6 +46,7 @@ enum {
     SL_FOCUS_SRC_MGR_SEARCH,
     SL_FOCUS_SRC_HUB,
     SL_FOCUS_SRC_NOTE,      // the notification centre's rows (2 i) and their crosses (2 i + 1)
+    SL_FOCUS_SRC_WIDGET,    // the desktop being changed: its buttons, the panel; a widget's menu
 };
 
 #define SL_FOCUS_MAX 160u
@@ -73,6 +74,7 @@ static inline void sl_focus_add(sl_focus_list_t *l, int32_t x, int32_t y, uint32
 int sl_launcher_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l);   // a menu, the app manager, or the dock
 int sl_sysmenu_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l);    // its dialog, its menu, or the logo
 int sl_notify_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l);     // the time (the centre)
+int sl_widgets_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l);    // the desktop being changed, a widget's menu
 void sl_desk_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l);      // the desktop's widgets not covered
 void sl_windows_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l);   // the window in front's buttons
 

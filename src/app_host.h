@@ -37,6 +37,19 @@ void sl_app_host_set_prespawn(int (*fn)(size_t index));
 // The hook's reason for holding a start back, for the app's window (NULL or
 // "": the usual "Cannot start the app.").
 void sl_app_host_set_start_why(const char *why);
+/* An app's widget on the desktop (widgets.c): a slot like any other, whose
+ * window is a widget's (sl_window_t widget). The slot marked as one (after
+ * slot_configure); its process ended and the slot free again; how it is;
+ * covered or shown again ("EVENT ACTIVE 0 covered"); the options of its
+ * CONTEXT_MENU, which go in the widget's menu, and one of them chosen. */
+enum { SL_HOST_WIDGET_STARTING = 0, SL_HOST_WIDGET_SHOWN = 1, SL_HOST_WIDGET_GONE = 2 };
+void sl_app_host_slot_set_widget(size_t index);
+void sl_app_host_slot_stop(size_t index);
+int sl_app_host_widget_state(const void *userdata);
+void sl_app_host_widget_hidden(void *userdata, int hidden);
+const char *sl_app_host_widget_opens(const void *userdata);   /* the file a click opens the app with, or "" */
+int sl_app_host_widget_menu(const void *userdata, uint32_t *id, char *out, size_t cap);
+void sl_app_host_widget_menu_pick(void *userdata, uint32_t id, uint32_t option);
 size_t sl_app_host_next_slot_index(void);
 size_t sl_app_host_slot_count_enabled(void);
 /* An SLUI app that listens (it can be given files: SLUI_EVENT_DROP_FILE). */

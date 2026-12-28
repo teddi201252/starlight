@@ -111,6 +111,7 @@ struct sl_window {
     // go back to.
     uint8_t fullscreen;
     uint32_t fs_x, fs_y, fs_w, fs_h;
+    uint8_t widget;             // an app's widget on the desktop (widgets.c): no frame, its card is under it; the margin around its body
     uint8_t dragging;           // moved by its title bar: shown from the cache
     int8_t pressed_btn;         // title bar button under a press, SL_WIN_BTN_NONE
     uint32_t top_bar_height;    // the title bar: dragging starts here

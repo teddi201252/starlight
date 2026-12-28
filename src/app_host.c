@@ -278,6 +278,7 @@ typedef struct {
     // said hello: from another app's OPEN_FILE.
     char open_file[PEOS_PATH_MAX];
     uint8_t open_pending;
+    uint8_t widget;      // a widget on the desktop, not the app's window
 } orbit_slot_cfg_t;
 
 typedef struct {
@@ -389,6 +390,7 @@ typedef struct {
     // asks the app (EVENT CLOSE_REQUEST) instead of ending it. An app that does
     // not answer (no frame) within ORBIT_CLOSE_FORCE_NS is closed at the next try.
     uint8_t close_guard;
+    char widget_opens[PEOS_PATH_MAX];   // "HOST WIDGET_OPENS file" (SLUI SDK 1.0.46): what a click on the widget opens
     uint8_t minimize_asked;     // "HOST MINIMIZE" (SLUI SDK 1.0.23): its window to the dock, at the next round
     uint32_t caret_sent_id, caret_sent_pos, caret_sent_anchor;   // the last TEXT_CARET told
     // The tip of the control under the mouse (SLUI SDK 1.0.18, TOOLTIP):
@@ -2707,6 +2709,12 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
         if (orbit_token_is(host_tok, host_len, "MINIMIZE")) {   // "HOST MINIMIZE" (SLUI SDK 1.0.23)
             shell->minimize_asked = 1u;
             shell->close_answered = 1u;   // an answer to a CLOSE_REQUEST too
+            return 1;
+        }
+        if (orbit_token_is(host_tok, host_len, "WIDGET_OPENS")) {   // SLUI SDK 1.0.46
+            p = orbit_skip_spaces(p);
+            orbit_copy_unescaped(shell->widget_opens, sizeof(shell->widget_opens), p ? p : "");
+            shell->pixels.quiet_line = 1u;
             return 1;
         }
         if (orbit_token_is(host_tok, host_len, "CLOSE_GUARD")) {   // "HOST CLOSE_GUARD 0|1"
@@ -6396,10 +6404,10 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
 
         {
             const sl_ui_color_t *canvas = sl_ui_theme_color(&shell->ui.ui, SL_UI_COLOR_BG_CANVAS);
-            if (canvas && canvas->a < 255u) {
+            if (canvas && canvas->a < 255u && !win->widget) {
                 sl_fill_rect_a(ctx, body_x, body_y, body_w, body_h,
                                canvas->r, canvas->g, canvas->b, canvas->a);
-            } else if (canvas) {
+            } else if (canvas && !win->widget) {   // a widget's ground is its card
                 sl_fill_rect(ctx, body_x, body_y, body_w, body_h,
                              canvas->r, canvas->g, canvas->b);
             }
@@ -7085,7 +7093,8 @@ void sl_app_host_tick(sl_ctx_t *ctx) {
         g_open_app_requested = 0u;
         if (sl_windows_open_app_bundle_path(ctx, g_open_app_bundle_path) && g_open_app_file[0]) {
             for (size_t i = 0u; i < g_orbit_slot_count; i++) {
-                if (!g_orbit_cfg[i].enabled || strcmp(g_orbit_cfg[i].bundle_dir, g_open_app_bundle_path) != 0) continue;
+                if (!g_orbit_cfg[i].enabled || g_orbit_cfg[i].widget ||
+                    strcmp(g_orbit_cfg[i].bundle_dir, g_open_app_bundle_path) != 0) continue;
                 orbit_copy_str(g_orbit_cfg[i].open_file, sizeof(g_orbit_cfg[i].open_file), g_open_app_file);
                 g_orbit_cfg[i].open_pending = 1u;
                 break;
@@ -7256,6 +7265,7 @@ int sl_app_host_slot_configure(size_t index, const char *title, const char *exec
     g_orbit_cfg[index].caps_mask = 0u;
     g_orbit_cfg[index].paths_restrict = 0u;
     g_orbit_cfg[index].path_count = 0u;
+    g_orbit_cfg[index].widget = 0u;
     if (g_orbit[index] && !g_orbit[index]->initialized) {
         orbit_cfg_apply_to_shell(index);
     }
@@ -7331,6 +7341,56 @@ int sl_app_host_slot_restrict_caps(size_t index, uint64_t caps_mask) {
     g_orbit_cfg[index].caps_restrict = 1u;
     g_orbit_cfg[index].caps_mask = caps_mask;
     return 1;
+}
+
+// ------------------------------------------------- widgets (widgets.c)
+
+void sl_app_host_slot_set_widget(size_t index) {
+    if (index < g_orbit_slot_count) g_orbit_cfg[index].widget = 1u;
+}
+
+void sl_app_host_slot_stop(size_t index) {
+    if (index >= g_orbit_slot_count || !g_orbit[index]) return;
+    if (g_orbit[index]->initialized) orbit_on_close(g_orbit[index]);
+    g_orbit[index]->initialized = 0u;   // the next one in this slot starts clean
+    g_orbit_cfg[index].enabled = 0u;
+    g_orbit_cfg[index].widget = 0u;
+    g_orbit_cfg[index].open_pending = 0u;
+    g_orbit_cfg[index].bundle_dir[0] = '\0';
+}
+
+int sl_app_host_widget_state(const void *userdata) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    if (!shell || !shell->initialized || shell->child_pid <= 0) return SL_HOST_WIDGET_GONE;
+    return shell->ui.enabled && shell->ui.committed ? SL_HOST_WIDGET_SHOWN : SL_HOST_WIDGET_STARTING;
+}
+
+void sl_app_host_widget_hidden(void *userdata, int hidden) {
+    orbit_shell_t *shell = (orbit_shell_t *)userdata;
+    if (shell && shell->child_pid > 0 && shell->ui.enabled) orbit_send_active(shell, 0, hidden);
+}
+
+const char *sl_app_host_widget_opens(const void *userdata) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    return shell ? shell->widget_opens : "";
+}
+
+int sl_app_host_widget_menu(const void *userdata, uint32_t *id, char *out, size_t cap) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    if (!shell || !shell->ui.committed || cap == 0u) return 0;
+    for (size_t i = 0u; i < shell->ui.cmd_count; i++) {
+        const orbit_ui_cmd_t *cmd = &shell->ui.cmds[i];
+        if (cmd->type != ORBIT_UI_CMD_CONTEXT_MENU || !cmd->enabled || cmd->id == 0u || !cmd->text) continue;
+        *id = cmd->id;
+        orbit_copy_str(out, cap, cmd->text);
+        return out[0] != '\0';
+    }
+    return 0;
+}
+
+void sl_app_host_widget_menu_pick(void *userdata, uint32_t id, uint32_t option) {
+    orbit_shell_t *shell = (orbit_shell_t *)userdata;
+    if (shell && shell->child_pid > 0) orbit_send_ui_event_context_menu(shell, id, option);
 }
 
 size_t sl_app_host_next_slot_index(void) {
