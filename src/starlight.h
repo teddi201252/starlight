@@ -83,6 +83,7 @@ typedef struct {
     uint32_t keyboard_repeat_delay_ms;
     uint32_t keyboard_repeat_rate_hz;
     uint32_t clipboard_manager_hold_ms;
+    uint8_t shortcuts_classic;      // settings.cfg shortcuts=classic: Ctrl+C, Alt+Tab, Super (keys_classic.h)
     uint8_t clipboard_feedback_audio_enabled;
     uint8_t start_sound;            // settings.cfg start_sound: start.wav when the desktop shows
     uint8_t start_animation;        // settings.cfg start_animation: the sun rising at the start (intro.c)

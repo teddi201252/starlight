@@ -1,11 +1,13 @@
 #include "i18n.h"
 #include "peos/lang.h"
+#include "peos/shortcuts.h"
 
 #include <stdio.h>
 #include <string.h>
 
 static peos_lang_t g_cur, g_en;
 static char g_code[PEOS_LANG_CODE_MAX];
+static int g_classic;
 
 static void load(peos_lang_t *lang, const char *code) {
     char path[96];
@@ -31,8 +33,22 @@ const char *sl_i18n_code(void) {
     return g_code[0] ? g_code : PEOS_LANG_FALLBACK;
 }
 
+int sl_i18n_set_classic(int on) {
+    on = on ? 1 : 0;
+    if (on == g_classic) return 0;
+    g_classic = on;
+    return 1;
+}
+
 const char *sl_tr(const char *key) {
     if (!key) return "";
+    char k[96];
+    int n = g_classic ? snprintf(k, sizeof(k), "%s" PEOS_LANG_CLASSIC, key) : 0;
+    if (n > 0 && (size_t)n < sizeof(k)) {
+        const char *c = peos_lang_get(&g_cur, k);
+        if (!c && !peos_lang_get(&g_cur, key)) c = peos_lang_get(&g_en, k);
+        if (c) return c;
+    }
     const char *t = peos_lang_get(&g_cur, key);
     if (!t) t = peos_lang_get(&g_en, key);
     return t ? t : key;

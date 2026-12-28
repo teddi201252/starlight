@@ -4,6 +4,7 @@
 #include "focus.h"                // their ring on Starlight's pieces
 #include "artemis.h"             // Artemis: Y searches
 #include "window.h"
+#include "keys_classic.h"         // the regular shortcuts
 #include <stdio.h>
 
 static uint8_t g_prev_mouse_buttons = 0u;
@@ -61,6 +62,10 @@ static sl_actionmod_tracker_t g_actionmod;
 // let go, 2 another key (Esc) pressed.
 static uint8_t g_gesture_end;
 
+// The regular shortcuts chosen (keys_classic.h), and their keys' state.
+static uint8_t g_classic_on;
+static sl_classic_t g_classic;
+
 static uint64_t sl_repeat_delay_ns(void) {
     return (uint64_t)g_key_repeat_delay_ms * 1000000ull;
 }
@@ -113,6 +118,45 @@ static void sl_append_key_event(sl_input_frame_t *out, uint16_t code, uint8_t pr
 // Shift held (Caps+Shift+F: the whole screen), and the screenshot keys' releases to swallow.
 static uint8_t g_shift_down, g_swallow_f, g_swallow_print;
 
+// A key with the regular shortcuts on: the commands Caps would have given.
+static uint8_t sl_classic_filter_event(sl_input_frame_t *out, const peos_input_event_t *ev) {
+    sl_classic_out_t o;
+    sl_classic_key(&g_classic, ev->code, ev->pressed ? 1u : 0u, &o);
+    uint32_t c = o.cmds;
+    if (c & SL_CLASSIC_OTHER_KEY) {   // a gesture being drawn is cancelled
+        if (g_actionmod.state == SL_ACTIONMOD_GESTURE) g_gesture_end = 2u;
+        g_actionmod.state = SL_ACTIONMOD_CHORD_USED;
+    }
+    if (c & SL_CLASSIC_SUPER_UP) {
+        if (g_actionmod.state == SL_ACTIONMOD_GESTURE) g_gesture_end = 1u;
+        g_actionmod.state = SL_ACTIONMOD_IDLE;
+    } else if (g_classic.super_ && !g_classic.super_used && g_actionmod.state == SL_ACTIONMOD_IDLE) {
+        g_actionmod.state = SL_ACTIONMOD_PRESSED;   // held alone: a gesture may start
+    }
+    static const struct { uint32_t from, clip; } clip[] = {
+        { SL_CLASSIC_COPY, SL_CLIP_CMD_COPY }, { SL_CLASSIC_CUT, SL_CLIP_CMD_CUT },
+        { SL_CLASSIC_PASTE, SL_CLIP_CMD_PASTE }, { SL_CLASSIC_UNDO, SL_CLIP_CMD_UNDO },
+        { SL_CLASSIC_REDO, SL_CLIP_CMD_REDO },
+    };
+    for (uint32_t i = 0u; i < sizeof(clip) / sizeof(clip[0]); i++) {
+        if (!(c & clip[i].from)) continue;
+        out->clipboard_cmds |= clip[i].clip;
+        out->clip_ctrl = o.shifted ? 2u : 1u;
+    }
+    if (c & SL_CLASSIC_HISTORY) out->clipboard_cmds |= SL_CLIP_CMD_OPEN_MANAGER;
+    if (c & SL_CLASSIC_NEXT) out->window_cmds |= SL_WIN_CMD_NEXT;
+    if (c & SL_CLASSIC_CLOSE) out->window_cmds |= SL_WIN_CMD_CLOSE;
+    if (c & SL_CLASSIC_MIN) out->window_cmds |= SL_WIN_CMD_MIN;
+    if (c & SL_CLASSIC_APPS) out->window_cmds |= SL_WIN_CMD_MANAGER;
+    if (c & SL_CLASSIC_SHOT) out->shot = 1u;
+    if (c & SL_CLASSIC_LISTEN) out->dictate |= 1u;
+    if (c & SL_CLASSIC_WRITE) out->dictate |= 2u;
+    if (c & SL_CLASSIC_TRACK_NEXT) out->track = 1u;
+    if (c & SL_CLASSIC_TRACK_PREV) out->track = 2u;
+    if (c & SL_CLASSIC_CAPS) g_actionmod.caps_lock_on ^= 1u;
+    return o.swallow;
+}
+
 static uint8_t sl_actionmod_filter_event(sl_input_frame_t *out,
                                          const peos_input_event_t *ev,
                                          uint64_t now_ns) {
@@ -127,6 +171,7 @@ static uint8_t sl_actionmod_filter_event(sl_input_frame_t *out,
         g_swallow_print = ev->pressed ? 1u : 0u;
         return 1u;
     }
+    if (g_classic_on) return sl_classic_filter_event(out, ev);
     // Caps+F's F let go after Caps: still the chord's
     if (code == PEOS_KEY_F && g_swallow_f && !ev->pressed) {
         g_swallow_f = 0u;
@@ -367,13 +412,30 @@ void sl_input_set_actionmod_hold_config(uint32_t hold_ms) {
 // Caps held alone so far (no key with it, the clipboard manager not open):
 // a gesture may start (gesture.c).
 int sl_input_caps_alone(void) {
-    return g_actionmod.state == SL_ACTIONMOD_PRESSED && g_actionmod.caps_down;
+    return g_actionmod.state == SL_ACTIONMOD_PRESSED && (g_actionmod.caps_down || g_classic_on);
 }
 
 // The pointer moved with Caps held alone: a gesture. The clipboard manager
 // does not open, Caps Lock does not change when Caps is let go.
 void sl_input_caps_gesture(void) {
-    if (g_actionmod.state == SL_ACTIONMOD_PRESSED) g_actionmod.state = SL_ACTIONMOD_GESTURE;
+    if (g_actionmod.state != SL_ACTIONMOD_PRESSED) return;
+    g_actionmod.state = SL_ACTIONMOD_GESTURE;
+    g_classic.super_used = 1u;   // Super let go ends it, and opens nothing
+}
+
+void sl_input_set_classic(uint8_t on) {
+    on = on ? 1u : 0u;
+    if (on == g_classic_on) return;
+    g_classic_on = on;
+    uint8_t lock = g_actionmod.caps_lock_on;   // Caps Lock stays as it is
+    peos_memset(&g_actionmod, 0, sizeof(g_actionmod));
+    peos_memset(&g_classic, 0, sizeof(g_classic));
+    g_actionmod.caps_lock_on = lock;
+    printf("starlight: shortcuts: %s\n", on ? "regular" : "PeOS");
+}
+
+uint8_t sl_input_classic(void) {
+    return g_classic_on;
 }
 
 int sl_input_gesture_end(void) {
@@ -388,6 +450,7 @@ void sl_input_state_reset(void) {
     g_held_n = 0u;
     peos_memset(g_key_repeat, 0, sizeof(g_key_repeat));
     peos_memset(&g_actionmod, 0, sizeof(g_actionmod));
+    peos_memset(&g_classic, 0, sizeof(g_classic));
 }
 
 static uint8_t g_endpoint_buttons = 0u;
@@ -590,6 +653,11 @@ int sl_input_poll(sl_ctx_t *ctx, sl_input_frame_t *out) {
         uint8_t right_prev = (uint8_t)(g_prev_mouse_buttons & 0x02u);
         out->mouse_left_pressed = (left_now && !left_prev) ? 1u : 0u;
         out->mouse_left_released = (!left_now && left_prev) ? 1u : 0u;
+        // a click with Super held: letting it go opens nothing
+        if (g_classic_on && g_classic.super_ && (out->mouse_left_pressed || (right_now && !right_prev))) {
+            g_classic.super_used = 1u;
+            if (g_actionmod.state == SL_ACTIONMOD_PRESSED) g_actionmod.state = SL_ACTIONMOD_CHORD_USED;
+        }
         out->mouse_right_pressed = (right_now && !right_prev) ? 1u : 0u;
         out->mouse_right_released = (!right_now && right_prev) ? 1u : 0u;
 

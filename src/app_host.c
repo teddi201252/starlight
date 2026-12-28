@@ -19,6 +19,7 @@
 #include "peos/orbitfb.h"
 #include "peos/capability.h"
 #include "peos/lang.h"
+#include "peos/shortcuts.h"
 #include "peos/gesture.h"
 
 #include <stddef.h>
@@ -27,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define ORBIT_TERMINAL_COPY_MAX (4u << 20)   // one copy from a terminal
 #define ORBIT_MAX_LINES 5000u          // the scrollback: older lines are dropped
 #define ORBIT_LINE_MAX_CHARS 16384u    // a longer line goes on in the next one
 #define ORBIT_PROTO_LINE_MAX_CHARS (16u * 1024u * 1024u)   // a protocol line (@SLUI ...) may carry a whole file: a text area
@@ -353,6 +355,12 @@ typedef struct {
     uint32_t bar_x, bar_y, bar_w, bar_h;
     uint32_t thumb_y, thumb_h;
     uint32_t pill_x, pill_y, pill_w, pill_h;
+    // The text chosen with the mouse, from one place to the other: rows of the
+    // whole output * rows_cols + the column. sel_on: 1 pressed, 2 dragged.
+    uint32_t text_x, text_y, cell_w, cell_h;   // the last drawing: where the text is
+    size_t view_start;                         // and its first row
+    size_t sel_from, sel_to;
+    uint8_t sel_on, sel_held;
     char *pending_line;
     size_t pending_len;
     size_t pending_cap;
@@ -884,11 +892,15 @@ static void orbit_send_ui_error(orbit_shell_t *shell, uint32_t code, const char 
 // "@SLUI HOST LANG <code> <bundle>": the language, and where the app's
 // resources/<code>/ folders are ("-" without a bundle). Only to SLUI apps:
 // before the host's hello, and again when the language changes.
+static uint8_t g_orbit_classic;   // the regular shortcuts chosen
 static void orbit_send_host_lang(orbit_shell_t *shell) {
     if (!shell || shell->child_stdin_fd < 0) return;
-    char msg[64 + ORBIT_EXEC_CHARS];
-    int n = snprintf(msg, sizeof(msg), "@SLUI HOST LANG %s %s\n", g_orbit_lang,
-                     shell->bundle_dir[0] ? shell->bundle_dir : "-");
+    char msg[96 + ORBIT_EXEC_CHARS];
+    // The shortcuts after the language, in one write (SLUI SDK 1.0.47): the app
+    // that waits for its sentences has both; an older SDK does not know the second.
+    int n = snprintf(msg, sizeof(msg), "@SLUI HOST LANG %s %s\n@SLUI HOST SHORTCUTS %s\n", g_orbit_lang,
+                     shell->bundle_dir[0] ? shell->bundle_dir : "-",
+                     g_orbit_classic ? PEOS_SHORTCUTS_CLASSIC : PEOS_SHORTCUTS_PEOS);
     if (n <= 0 || (size_t)n >= sizeof(msg)) return;
     (void)peos_fwrite((uint64_t)shell->child_stdin_fd, msg, (size_t)n);
 }
@@ -910,7 +922,30 @@ static void orbit_send_active(orbit_shell_t *shell, int active, int minimized) {
     if (n > 0 && (size_t)n < sizeof(msg)) (void)peos_fwrite((uint64_t)shell->child_stdin_fd, msg, (size_t)n);
 }
 
+// The window lost the keyboard with a modifier held (Alt+Tab, Ctrl and a click
+// elsewhere): its release goes to another window, so it is let go here.
+static void orbit_send_ui_event_key(orbit_shell_t *shell, const char *kind, uint16_t code, uint32_t mods);
+static void orbit_send_fb_key(orbit_shell_t *shell, uint16_t code, uint8_t pressed);
+static void orbit_release_modifiers(orbit_shell_t *shell) {
+    if (!shell || !shell->initialized) return;
+    static const uint16_t codes[4] = { PEOS_KEY_LSHIFT, PEOS_KEY_LCTRL, PEOS_KEY_LALT, PEOS_KEY_LSUPER_NORM };
+    uint8_t *const held[4] = { &shell->shift_down, &shell->ctrl_down, &shell->alt_down, &shell->super_down };
+    for (uint32_t i = 0u; i < 4u; i++) {
+        if (!*held[i]) continue;
+        *held[i] = 0u;
+        shell->ui.key_down[codes[i]] = 0u;
+        if (shell->ui.enabled && shell->ui.committed) orbit_send_ui_event_key(shell, "KEY_UP", codes[i], orbit_mod_mask(shell));
+        else if (shell->surface.active) orbit_send_fb_key(shell, codes[i], 0u);
+    }
+    shell->ui.ui.shift_down = shell->ui.ui.ctrl_down = shell->ui.ui.alt_down = shell->ui.ui.super_down = 0u;
+}
+
+void sl_app_host_release_modifiers(void *userdata) {
+    orbit_release_modifiers((orbit_shell_t *)userdata);
+}
+
 static void orbit_on_active(void *userdata, int active, int minimized) {
+    if (!active) orbit_release_modifiers((orbit_shell_t *)userdata);
     orbit_send_active((orbit_shell_t *)userdata, active, minimized);
     // After the ACTIVE line: a window that goes gets its controllers released.
     sl_gamepad_app_active(userdata, active);
@@ -3630,7 +3665,12 @@ static void orbit_push_line_n(orbit_shell_t *shell, const char *line, size_t len
         shell->line_count++;
     } else {   // the oldest line goes
         orbit_line_t *old = &shell->lines[shell->line_head];
-        if (shell->rows_cols) shell->rows_total -= orbit_line_rows(old->len, shell->rows_cols);
+        if (shell->rows_cols) {
+            size_t gone = orbit_line_rows(old->len, shell->rows_cols), cells = gone * shell->rows_cols;
+            shell->rows_total -= gone;
+            if (shell->sel_from < cells || shell->sel_to < cells) shell->sel_on = shell->sel_held = 0u;
+            else shell->sel_from -= cells, shell->sel_to -= cells;   // the chosen text moved up with the rest
+        }
         free(old->text);
         old->text = NULL;
         shell->line_head = (shell->line_head + 1u) % ORBIT_MAX_LINES;
@@ -3668,6 +3708,7 @@ static void orbit_clear_text_buffer(orbit_shell_t *shell) {
     shell->rows_total = 0u;
     shell->scroll_back = 0u;
     shell->new_output = 0u;
+    shell->sel_on = shell->sel_held = 0u;
     orbit_pending_line_reset(shell);
 }
 
@@ -4312,7 +4353,90 @@ static void orbit_scroll_to_thumb(orbit_shell_t *shell, uint32_t mouse_y) {
     if (shell->scroll_back == 0u) shell->new_output = 0u;
 }
 
-// The wheel, the scrollbar and the "new output" pill.
+static const char *orbit_get_line(const orbit_shell_t *shell, size_t logical_index);
+static uint32_t orbit_get_line_len(const orbit_shell_t *shell, size_t logical_index);
+
+// Where the mouse is in the terminal's text (the nearest place), as sel_from.
+static size_t orbit_terminal_place(const orbit_shell_t *shell, uint32_t mx, uint32_t my) {
+    size_t row = my > shell->text_y ? (my - shell->text_y) / shell->cell_h : 0u;
+    // half a cell on: past its middle the place is after the character
+    size_t col = mx + shell->cell_w / 2u > shell->text_x ? (mx + shell->cell_w / 2u - shell->text_x) / shell->cell_w : 0u;
+    if (shell->view_rows && row >= shell->view_rows) row = shell->view_rows - 1u;
+    if (col > shell->rows_cols) col = shell->rows_cols;
+    return (shell->view_start + row) * shell->rows_cols + col;
+}
+
+static uint8_t orbit_terminal_chosen(const orbit_shell_t *shell, size_t *from, size_t *to) {
+    if (shell->sel_on != 2u || shell->sel_from == shell->sel_to || !shell->rows_cols) return 0u;
+    *from = shell->sel_from < shell->sel_to ? shell->sel_from : shell->sel_to;
+    *to = shell->sel_from < shell->sel_to ? shell->sel_to : shell->sel_from;
+    return 1u;
+}
+
+// The chosen text to the clipboard: a line that goes on more rows is one line.
+static void orbit_terminal_copy(sl_ctx_t *ctx, orbit_shell_t *shell) {
+    size_t from, to, cap = 0u, n = 0u, cols = shell->rows_cols, row = 0u;
+    if (!ctx || !orbit_terminal_chosen(shell, &from, &to)) return;
+    char *out = NULL;
+    for (size_t i = 0u; i <= shell->line_count; i++) {
+        const char *line = i < shell->line_count ? orbit_get_line(shell, i) : shell->pending_line;
+        size_t len = i < shell->line_count ? orbit_get_line_len(shell, i) : shell->pending_len;
+        size_t rows = orbit_line_rows((uint32_t)len, (uint32_t)cols), at = row * cols, end = (row + rows) * cols;
+        row += rows;
+        if (end <= from) continue;
+        if (at >= to) break;
+        size_t a = from > at ? from - at : 0u, b = to - at < len ? to - at : len;
+        while (line && a > 0u && a < len && ((uint8_t)line[a] & 0xC0u) == 0x80u) a--;   // whole characters
+        while (line && b < len && ((uint8_t)line[b] & 0xC0u) == 0x80u) b++;
+        size_t take = line && b > a ? b - a : 0u;
+        if (n + take + 2u > cap) {
+            size_t want = (n + take + 2u) * 2u;
+            char *g = want <= ORBIT_TERMINAL_COPY_MAX ? (char *)realloc(out, want) : NULL;
+            if (!g) break;
+            out = g;
+            cap = want;
+        }
+        if (take) peos_memcpy(out + n, line + a, take);
+        n += take;
+        if (to > end || (to > at + len && i < shell->line_count)) out[n++] = '\n';
+    }
+    while (n && out[n - 1u] == '\n') n--;   // a copy pasted at the prompt does not start by itself
+    if (n) {
+        out[n] = '\0';
+        (void)sl_clipboard_set_text(out, (uint32_t)n);
+        sl_clipboard_notify_copy(ctx, out, (uint32_t)n, (int32_t)ctx->cursor_x, (int32_t)ctx->cursor_y,
+                                 (int32_t)ctx->cursor_x, (int32_t)ctx->cursor_y);
+        printf("starlight: terminal: %u bytes copied\n", (unsigned)n);
+    }
+    free(out);
+}
+
+// The clipboard's text to the program, as if typed (what does not fit in its
+// pipe is dropped: Starlight does not wait for a program that does not read).
+static void orbit_terminal_paste(orbit_shell_t *shell) {
+    uint32_t len = 0u;
+    const char *text = sl_clipboard_current_text(&len);
+    if (!text || !len || shell->child_pid <= 0 || shell->child_stdin_fd < 0) return;
+    char buf[512];
+    uint32_t sent = 0u, n = 0u;
+    for (uint32_t i = 0u; i < len; i++) {
+        char c = text[i];
+        if (c == '\r') {
+            if (i + 1u < len && text[i + 1u] == '\n') continue;
+            c = '\n';
+        }
+        if (((uint8_t)c >= 0x20u && c != 0x7F) || c == '\n' || c == '\t') buf[n++] = c;   // no control character
+        if (n < sizeof(buf) && i + 1u < len) continue;
+        if (n && (int64_t)peos_fwrite_nb((uint64_t)shell->child_stdin_fd, buf, n) != (int64_t)n) break;
+        sent += n;
+        n = 0u;
+    }
+    shell->scroll_back = 0u;
+    shell->new_output = 0u;
+    printf("starlight: terminal: %u bytes pasted\n", (unsigned)sent);
+}
+
+// The wheel, the scrollbar, the "new output" pill, the text chosen.
 static void orbit_terminal_mouse(sl_ctx_t *ctx, orbit_shell_t *shell, const sl_input_frame_t *frame) {
     if (!ctx || !shell || !frame) return;
     if (frame->mouse_wheel_y != 0) orbit_scroll_by(shell, frame->mouse_wheel_y, 0u);
@@ -4328,11 +4452,25 @@ static void orbit_terminal_mouse(sl_ctx_t *ctx, orbit_shell_t *shell, const sl_i
             uint8_t on_thumb = (my >= shell->thumb_y && my < shell->thumb_y + shell->thumb_h) ? 1u : 0u;
             shell->drag_grab_y = on_thumb ? my - shell->thumb_y : shell->thumb_h / 2u;
             orbit_scroll_to_thumb(shell, my);
+        } else if (shell->rows_cols && shell->cell_w && shell->cell_h && mx + shell->cell_w >= shell->text_x &&
+                   my + shell->cell_h >= shell->text_y) {   // the text: what is chosen starts here
+            shell->sel_from = shell->sel_to = orbit_terminal_place(shell, mx, my);
+            shell->sel_on = shell->sel_held = 1u;
+            shell->body_changed = 1u;
+        }
+    } else if (shell->sel_held && (frame->mouse_buttons & 0x01u)) {
+        size_t to = orbit_terminal_place(shell, mx, my);
+        if (to != shell->sel_to) {
+            shell->sel_to = to;
+            shell->sel_on = 2u;
+            shell->body_changed = 1u;
         }
     } else if (shell->scroll_drag && (frame->mouse_buttons & 0x01u)) {
         orbit_scroll_to_thumb(shell, my);
     }
-    if (!(frame->mouse_buttons & 0x01u)) shell->scroll_drag = 0u;
+    if (!(frame->mouse_buttons & 0x01u)) shell->scroll_drag = shell->sel_held = 0u;
+    if (frame->clipboard_cmds & SL_CLIP_CMD_COPY) orbit_terminal_copy(ctx, shell);
+    if (frame->clipboard_cmds & SL_CLIP_CMD_PASTE) orbit_terminal_paste(shell);
 }
 
 // The mouse over an SLUI app's pixels (the browser's page): where it is, in
@@ -4618,6 +4756,14 @@ static void orbit_on_input(sl_ctx_t *ctx, const sl_input_frame_t *frame,
     }
 
     if (!event->pressed) return;
+
+    // Ctrl+Shift+C and Ctrl+Shift+V with the regular shortcuts: copied and
+    // pasted (orbit_terminal_mouse), not typed.
+    if (sl_input_classic() && shell->ctrl_down && shell->shift_down && (code == PEOS_KEY_C || code == PEOS_KEY_V)) return;
+    if (shell->sel_on) {   // typing: nothing chosen any more
+        shell->sel_on = shell->sel_held = 0u;
+        shell->body_changed = 1u;
+    }
 
     // Shift+PgUp/PgDn scroll the output; any other key brings it back down.
     uint16_t raw = event->code;
@@ -5226,6 +5372,11 @@ static void orbit_ui_apply_keyboard_navigation(orbit_shell_t *shell) {
             }
             continue;
         }
+
+        // Only the arrows move a value from here on: another key (Esc, Alt of
+        // Alt+Tab) lit the ring on a scroll bar (2026-12-28)
+        if (code != PEOS_KEY_LEFT_NORM && code != PEOS_KEY_UP_NORM && code != PEOS_KEY_RIGHT_NORM &&
+            code != PEOS_KEY_DOWN_NORM) continue;
 
         if (cmd->type == ORBIT_UI_CMD_SLIDER) {
             shell->ui.keyboard_nav_active = 1u;
@@ -6908,6 +7059,7 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
     // the width changes, then kept as lines come and go.
     if (shell->rows_cols != cols) {
         shell->rows_cols = cols;
+        shell->sel_on = shell->sel_held = 0u;   // the rows are other ones
         shell->rows_total = 0u;
         for (size_t i = 0u; i < shell->line_count; i++) {
             shell->rows_total += orbit_line_rows(orbit_get_line_len(shell, i), cols);
@@ -6921,6 +7073,10 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
     if (shell->scroll_back > max_back) shell->scroll_back = max_back;
     if (shell->scroll_back == 0u) shell->new_output = 0u;
     size_t start = max_back - shell->scroll_back;   // the first row shown
+    shell->text_x = text_x; shell->text_y = text_y; shell->cell_w = cell_w; shell->cell_h = cell_h;
+    shell->view_start = start;
+    size_t sel_a = 0u, sel_b = 0u;
+    uint8_t chosen = orbit_terminal_chosen(shell, &sel_a, &sel_b);
 
     // The line holding row `start`, found from the end: only what is shown
     // (and what is scrolled past) is walked.
@@ -6958,6 +7114,11 @@ static void orbit_on_render(sl_ctx_t *ctx, const sl_window_t *win, void *userdat
             char row_buf[ORBIT_DRAW_ROW_CHARS];
             (void)orbit_text_copy_row(line, line_len, cols, segment, 0u, row_buf, sizeof(row_buf));
             uint32_t ry = text_y + (draw_row * cell_h);
+            size_t ra = virtual_row * cols, rb = ra + cols;
+            if (chosen && ra < sel_b && rb > sel_a) {   // the text chosen, its light under it
+                uint32_t c0 = (uint32_t)(sel_a > ra ? sel_a - ra : 0u), c1 = (uint32_t)(sel_b < rb ? sel_b - ra : cols);
+                sl_fill_rect_a(ctx, text_x + c0 * cell_w, ry, (c1 - c0) * cell_w, cell_h, neon->r, neon->g, neon->b, 72u);
+            }
             if (mono) {
                 // Night terminal: pale blue text, the prompt in the accent.
                 size_t plen = (segment == 0u && strncmp(row_buf, "orbit>", 6) == 0) ? 6u : 0u;
@@ -7053,6 +7214,11 @@ void sl_app_host_wake(void) {
 int sl_app_host_fullscreen(const void *userdata) {
     const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
     return (shell && shell->initialized && shell->child_pid > 0 && shell->surface.active) ? 1 : 0;
+}
+
+int sl_app_host_is_terminal(const void *userdata) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    return (shell && shell->initialized && orbit_is_text_terminal(shell)) ? 1 : 0;
 }
 
 int sl_app_host_blinks(const void *userdata) {
@@ -7324,8 +7490,10 @@ void sl_app_host_open_with(const char *bundle_path, const char *file) {
     g_open_app_requested = 1u;
 }
 
-void sl_app_host_set_language(const char *code) {
-    if (!peos_lang_code_valid(code) || strcmp(code, g_orbit_lang) == 0) return;
+void sl_app_host_set_language(const char *code, uint8_t classic) {
+    classic = classic ? 1u : 0u;
+    if (!peos_lang_code_valid(code) || (strcmp(code, g_orbit_lang) == 0 && classic == g_orbit_classic)) return;
+    g_orbit_classic = classic;
     orbit_copy_str(g_orbit_lang, sizeof(g_orbit_lang), code);
     // the running SLUI apps (those that said hello) redraw in it
     for (size_t i = 0u; i < g_orbit_slot_count; i++) {

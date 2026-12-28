@@ -21,6 +21,8 @@ typedef struct {
     int32_t mouse_wheel_x;
     int32_t mouse_wheel_y;
     uint32_t clipboard_cmds;
+    uint8_t clip_ctrl;              // the regular shortcuts: they came from Ctrl; 2 with Shift too (the terminal's)
+    uint8_t track;                  // the regular shortcuts, Super and an arrow: 1 next, 2 previous (music.c)
     uint32_t window_cmds;           // SL_WIN_CMD_*: Caps with a key, for the windows
     uint8_t dictate;                // Caps+V: 1 pressed, 2 let go (both: 3; dictate.c)
     uint8_t shot;                   // Caps+F: 1 a box to choose; Caps+Shift+F, Print: 2 the whole screen (shot.c)
@@ -45,6 +47,10 @@ typedef struct {
 #define SL_CLIP_CMD_CUT          (1u << 5)
 
 void sl_input_state_reset(void);
+// The regular shortcuts instead of PeOS's (docs/release-1.0.0-plan.md, phase
+// 19; keys_classic.h): Ctrl+C, Alt+Tab, Super. They give the same commands.
+void sl_input_set_classic(uint8_t on);
+uint8_t sl_input_classic(void);
 void sl_input_set_key_repeat_config(uint32_t delay_ms, uint32_t rate_hz);
 void sl_input_set_actionmod_hold_config(uint32_t hold_ms);
 // Caps held alone toward the clipboard manager: 0..1000 of the hold (0 when

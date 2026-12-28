@@ -17,13 +17,18 @@ void sl_app_host_wake(void);
 int sl_app_host_blinks(const void *userdata);
 /* It shows its own full surface (a game, SDL): the screen stays on for it. */
 int sl_app_host_fullscreen(const void *userdata);
+// The window is a terminal (text, no controls and no pixels of an app).
+int sl_app_host_is_terminal(const void *userdata);
+// Starlight takes the keyboard over a window (the screenshot tool): the
+// modifiers held are let go there, or their release never comes.
+void sl_app_host_release_modifiers(void *userdata);
 void sl_app_host_slots_clear(void);
 void sl_app_host_slots_use_default(void);
 int sl_app_host_slot_configure(size_t index, const char *title, const char *exec_path, const char *exec_args);
 /* The app's bundle folder, where its resources/<language>/ are (after slot_configure). */
 int sl_app_host_slot_set_bundle(size_t index, const char *bundle_dir);
 /* The language SLUI apps get ("@SLUI HOST LANG"); running ones are told at once. */
-void sl_app_host_set_language(const char *code);
+void sl_app_host_set_language(const char *code, uint8_t classic);   // classic: the regular shortcuts
 // Opens the app of <bundle_path> (or brings it in front) and gives it <file>
 // as an OPEN_FILE once it listens: what another app's OPEN_FILE does.
 void sl_app_host_open_with(const char *bundle_path, const char *file);

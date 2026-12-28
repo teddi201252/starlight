@@ -923,11 +923,12 @@ static void sl_render_manager(sl_ctx_t *ctx, sl_cb_draw_t *d) {
         const char *t1 = sl_tr("clip.empty_title"), *t2 = sl_tr("clip.empty_hint"), *t3 = sl_tr("clip.empty_hint2");
         uint32_t w1 = sl_text_width(g_face.row, t1), w2 = sl_text_width(g_face.label, t2);
         uint32_t w3 = sl_text_width(g_face.label, t3);
-        uint32_t kw = sl_text_width(g_face.mono_small, "Caps") + 16u + 10u + 26u + 10u;
+        const char *mod = sl_input_classic() ? "Ctrl" : "Caps";
+        uint32_t kw = sl_text_width(g_face.mono_small, mod) + 16u + 10u + 26u + 10u;
         uint32_t kx = x + (inner > kw ? (inner - kw) / 2u : 0u);
-        kx += sl_kbd(ctx, d, kx, ly + 28u, "Caps") + 6u;
+        kx += sl_kbd(ctx, d, kx, ly + 28u, mod) + 6u;
         sl_text(d, g_face.label, (int32_t)kx, (int32_t)(ly + 34u), "+", d->muted.r, d->muted.g, d->muted.b);
-        (void)sl_kbd(ctx, d, kx + 14u, ly + 28u, "A");
+        (void)sl_kbd(ctx, d, kx + 14u, ly + 28u, sl_input_classic() ? "C" : "A");
         sl_text(d, g_face.row, (int32_t)(x + (inner > w1 ? (inner - w1) / 2u : 0u)), (int32_t)(ly + 70u), t1, d->ink.r,
                 d->ink.g, d->ink.b);
         sl_text(d, g_face.label, (int32_t)(x + (inner > w2 ? (inner - w2) / 2u : 0u)), (int32_t)(ly + 96u), t2,
@@ -959,7 +960,8 @@ static void sl_render_manager(sl_ctx_t *ctx, sl_cb_draw_t *d) {
         kx = sl_key_hint(ctx, d, kx, ky, sl_tr("clip.key_enter"), NULL, sl_tr("clip.key_use"));
         kx = sl_key_hint(ctx, d, kx, ky, sl_tr("clip.key_del"), NULL, sl_tr("clip.key_remove"));
     } else {
-        kx = sl_key_hint(ctx, d, kx, ky, "Caps", NULL, sl_tr("clip.key_hold"));
+        kx = sl_input_classic() ? sl_key_hint(ctx, d, kx, ky, "Super", "V", sl_tr("clip.key_hold"))
+                                : sl_key_hint(ctx, d, kx, ky, "Caps", NULL, sl_tr("clip.key_hold"));
     }
     const char *esc = "Esc", *close = sl_tr("clip.key_close");
     uint32_t ew = sl_text_width(g_face.mono_small, esc) + 16u, cwid = sl_text_width(g_face.small, close);

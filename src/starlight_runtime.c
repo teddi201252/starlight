@@ -13,6 +13,7 @@
 #include "i18n.h"
 #include "app_host.h"
 #include "peos/lang.h"
+#include "peos/shortcuts.h"
 #include "sysmenu.h"
 #include "file_drag.h"
 #include "energy.h"
@@ -765,6 +766,7 @@ static void sl_load_starlight_config(sl_ctx_t *ctx) {
     ctx->keyboard_repeat_delay_ms = SL_KEY_REPEAT_DELAY_MS_DEFAULT;
     ctx->keyboard_repeat_rate_hz = SL_KEY_REPEAT_RATE_HZ_DEFAULT;
     ctx->clipboard_manager_hold_ms = SL_CLIPBOARD_MANAGER_HOLD_MS_DEFAULT;
+    ctx->shortcuts_classic = 0u;
     ctx->clipboard_feedback_audio_enabled = SL_CLIPBOARD_FEEDBACK_AUDIO_DEFAULT;
     ctx->clipboard_feedback_visual_enabled = SL_CLIPBOARD_FEEDBACK_VISUAL_DEFAULT;
     ctx->start_sound = 1u;
@@ -884,6 +886,8 @@ static void sl_load_starlight_config(sl_ctx_t *ctx) {
                         if (n > SL_KEY_REPEAT_RATE_HZ_MAX) n = SL_KEY_REPEAT_RATE_HZ_MAX;
                         ctx->keyboard_repeat_rate_hz = n;
                     }
+                } else if (strcmp(key, "shortcuts") == 0) {
+                    ctx->shortcuts_classic = strcmp(val, PEOS_SHORTCUTS_CLASSIC) == 0 ? 1u : 0u;
                 } else if (strcmp(key, "clipboard_manager_hold_ms") == 0) {
                     uint32_t n = 0;
                     if (sl_parse_u32(val, &n)) {
@@ -1027,6 +1031,7 @@ static void sl_apply_keyboard_config(const sl_ctx_t *ctx) {
     (void)sl_keyboard_layout_load(ctx->keyboard_layout_path);
     sl_input_set_key_repeat_config(delay_ms, rate_hz);
     sl_input_set_actionmod_hold_config(hold_ms);
+    sl_input_set_classic(ctx->shortcuts_classic);
 }
 
 static void sl_apply_clipboard_feedback_config(const sl_ctx_t *ctx) {
@@ -1216,7 +1221,8 @@ int sl_init(sl_ctx_t *ctx) {
     sl_load_display_config(ctx);
     sl_load_starlight_config(ctx);
     (void)sl_i18n_set(ctx->language);   // before anything with words is built
-    sl_app_host_set_language(ctx->language);
+    (void)sl_i18n_set_classic(ctx->shortcuts_classic);
+    sl_app_host_set_language(ctx->language, ctx->shortcuts_classic);
     sl_apply_animation_config(ctx);
     sl_apply_keyboard_config(ctx);
     sl_apply_clipboard_feedback_config(ctx);
@@ -1304,8 +1310,9 @@ void sl_reload_display(sl_ctx_t *ctx) {
 // caches, the desktop's widgets, the dock's titles.
 void sl_apply_language(sl_ctx_t *ctx) {
     if (!ctx) return;
-    sl_app_host_set_language(ctx->language);
-    if (!sl_i18n_set(ctx->language)) return;
+    sl_app_host_set_language(ctx->language, ctx->shortcuts_classic);
+    int shortcuts = sl_i18n_set_classic(ctx->shortcuts_classic);
+    if (!sl_i18n_set(ctx->language) && !shortcuts) return;
     sl_windows_language_changed(ctx);
     sl_windows_theme_changed(ctx);
     sl_desk_build(ctx);
@@ -1367,7 +1374,11 @@ int sl_handle_input(sl_ctx_t *ctx) {
     // The screenshot tool (shot.c): asked by its keys; open, everything is its own.
     // While the screen is recorded Caps+F ends the recording (rec.c).
     if (input.shot == 1u && sl_rec_active()) sl_rec_stop(ctx, "Caps+F");
-    else if (input.shot && !sl_shot_active()) sl_shot_start(ctx, input.shot == 2u);
+    else if (input.shot && !sl_shot_active()) {
+        const sl_window_t *front = sl_window_get_focused();
+        if (front && front->task) sl_app_host_release_modifiers(front->task->userdata);   // Shift's release is the tool's
+        sl_shot_start(ctx, input.shot == 2u);
+    }
     if (sl_shot_active()) {
         sl_shot_input(ctx, &input);
         return input.quit_requested ? 1 : 0;
@@ -1400,6 +1411,14 @@ int sl_handle_input(sl_ctx_t *ctx) {
     // Files dragged from an app follow the mouse; Esc cancels them (the key
     // goes no further). The mouse itself goes on as always.
     (void)sl_file_drag_input(ctx, &input);
+    // The regular shortcuts: in the terminal Ctrl+C is the program's (it stops
+    // it); there Ctrl+Shift+C and Ctrl+Shift+V copy and paste.
+    if (input.clip_ctrl == 1u) {
+        const sl_window_t *front = sl_window_get_focused();
+        if (front && !front->minimized && front->task && sl_app_host_is_terminal(front->task->userdata))
+            input.clipboard_cmds &= SL_CLIP_CMD_OPEN_MANAGER;
+    }
+    if (input.track && sl_music_active()) sl_music_track(ctx, input.track);
     if (sl_clipboard_handle_input(ctx, &input, &clipboard_changed, &clipboard_full_redraw)) {
         if (clipboard_changed) {
             if (clipboard_full_redraw) {

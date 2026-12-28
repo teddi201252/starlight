@@ -3,7 +3,9 @@
 #include "clipboard.h"
 #include "context_menu_renderer.h"
 #include "i18n.h"
+#include "peos/shortcuts.h"
 #include "peos/text_undo.h"
+#include "starlight_input.h"   // sl_input_classic
 
 #include "keyboard_layout.h"
 #include "render/control.h"
@@ -1965,8 +1967,9 @@ static const char *const k_fmenu_keys[SL_UI_FMENU_COUNT] = {
 };
 // Each option's key, at the right of its row, so that it is learnt
 // (docs/system-apps-ux-plan.md, Starlight big item 9); NULL: none.
-static const char *const k_fmenu_shortcut[SL_UI_FMENU_COUNT] = {
-    "Caps+Z", "Caps+Y", "Caps+D", "Caps+A", "Caps+S", NULL, NULL, NULL,
+static const peos_shortcut_t k_fmenu_shortcut[SL_UI_FMENU_COUNT] = {
+    PEOS_SHORTCUT_UNDO, PEOS_SHORTCUT_REDO, PEOS_SHORTCUT_CUT, PEOS_SHORTCUT_COPY, PEOS_SHORTCUT_PASTE,
+    PEOS_SHORTCUT_COUNT, PEOS_SHORTCUT_COUNT, PEOS_SHORTCUT_COUNT,
 };
 static const char *const k_fmenu_shortcut_key[SL_UI_FMENU_COUNT] = {   // the translated ones
     NULL, NULL, NULL, NULL, NULL, "field.key.caps_hold", "field.key.delete", NULL,
@@ -2028,7 +2031,7 @@ static void sl_ui_field_menu_label(uint32_t i, char *out, size_t cap, void *user
         memcpy(out + o, t, n);
         out[o + n] = '\0';
         // "label\tkey": the menu draws the key at the right (context_menu_renderer.c)
-        const char *key = k_fmenu_shortcut[i] ? k_fmenu_shortcut[i]
+        const char *key = k_fmenu_shortcut[i] != PEOS_SHORTCUT_COUNT ? peos_shortcut_name(sl_input_classic(), k_fmenu_shortcut[i])
                           : k_fmenu_shortcut_key[i] ? sl_tr(k_fmenu_shortcut_key[i]) : NULL;
         if (key) {
             size_t used = o + n, kn = strlen(key);
@@ -2076,9 +2079,14 @@ static void sl_ui_field_menu_layout(sl_ui_ctx_t *ui) {
     if (ui->win) {
         uint32_t right = ui->win->x + ui->win->width, bottom = ui->win->y + ui->win->height;
         if (x + w > right && right > w) x = right - w;
-        if (y + h > bottom && bottom > h) y = y > h ? y - h : bottom - h;
+        // under the pointer, or over it, or (a low window) as far down as it
+        // goes; never over the title, where its first rows were cut
+        uint32_t top = ui->win->y, body_h = 0u;
+        sl_window_body_rect(ui->win, NULL, &top, NULL, &body_h);
+        if (body_h) bottom = top + body_h;
+        if (y + h > bottom) y = y >= top + h ? y - h : bottom > top + h ? bottom - h : top;
         if (x < ui->win->x) x = ui->win->x;
-        if (y < ui->win->y) y = ui->win->y;
+        if (y < top) y = top;
     }
     ui->field_menu_x = x;
     ui->field_menu_y = y;

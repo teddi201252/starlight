@@ -298,6 +298,10 @@ static void sl_mus_key(sl_ctx_t *ctx, uint8_t which) {
     g_mus.toast_w = 0;
 }
 
+void sl_music_track(sl_ctx_t *ctx, uint8_t which) {
+    sl_mus_key(ctx, which);
+}
+
 int sl_music_handle_key(sl_ctx_t *ctx, const peos_input_event_t *ev) {
     if (!ctx || !ev) return 0;
     if (ev->code == PEOS_KEY_LSUPER || ev->code == PEOS_KEY_RSUPER) {

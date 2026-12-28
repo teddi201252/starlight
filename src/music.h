@@ -26,6 +26,8 @@ int32_t sl_music_draw_pill(sl_ctx_t *ctx, sl_target_t *t, int32_t right, int32_t
 uint32_t sl_music_version(void);
 // Something is playing or paused (Orfeus's tile keeps its dot).
 int sl_music_active(void);
+// The next track (1) or the one before (2), as the media keys.
+void sl_music_track(sl_ctx_t *ctx, uint8_t which);
 // Music is playing now (not paused): the screen stays on.
 int sl_music_playing(void);
 // Clicks and keys: 1 when they were the music's.
