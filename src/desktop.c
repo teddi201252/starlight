@@ -10,6 +10,8 @@
 #include "ui_sdk.h"
 #include "notify.h"
 #include "music.h"
+#include "volpop.h"
+#include "water.h"
 #include "focus.h"
 #include "widgets.h"
 #include "i18n.h"
@@ -112,6 +114,10 @@ static struct {
     int32_t unmute_volume;                // the level before the mute key (-1: not muted)
     uint64_t local_volume_until;
     int32_t shown_volume, shown_cpu;      // last drawn
+    int32_t vol_x0, vol_x1;               // the symbol and the number in the bar (x1 0: not shown)
+    sl_water_t water;                     // the volume widget's (water.h)
+    uint64_t water_ns;                    // its last step
+    int32_t hand_x;                       // the mouse on it, for the wave to start there (-1: elsewhere)
     uint32_t shown_net;                   // feed version of the network card
     uint8_t dark_bar;                // the wallpaper under it is dark: light text
     uint32_t cal_h;                  // the calendar's card as last drawn (its month)
@@ -376,6 +382,7 @@ static int sl_desk_ready(sl_ctx_t *ctx) {
     g_feed.cpu = -1;
     g_desk.hot = g_desk.pressed = -1;
     g_desk.local_volume = -1;
+    g_desk.hand_x = -1;
     g_desk.unmute_volume = -1;
     g_desk.ready = 1u;
     return 1;
@@ -602,12 +609,15 @@ static void sl_desk_draw_bar(sl_ctx_t *ctx, const struct tm *now) {
             peos_puts(line);
         }
     }
+    g_desk.vol_x1 = 0;
     if (volume >= 0) {
         snprintf(vol, sizeof(vol), "%d", (int)volume);
+        g_desk.vol_x1 = r - 22;
         r -= 22 + (int32_t)sl_text_width_ex(g_desk.bar, vol, g_desk.bar_caps, g_desk.bar_track);
         sl_text_draw_ex(&t, g_desk.bar, r, text_base, vol, ink[0], ink[1], ink[2], g_desk.bar_caps, g_desk.bar_track);
         r -= 8 + (int32_t)g_desk.volume->width;
         (void)sl_desk_mask(ctx, &t, g_desk.volume, r, cy, ink);
+        g_desk.vol_x0 = r;
     }
     // One symbol, the card in use (design: "La rete nella barra in alto"):
     // the cable or the Wi-Fi with the address; grey while one asks for an
@@ -933,7 +943,8 @@ static void sl_desk_shapes(void) {
 }
 
 // The volume: a raised capsule holding a night one, filled from the bottom
-// by a wave up to the level, the value in neon (tavola Desktop).
+// by water up to the level (water.h: it moves when the level does, then is
+// flat), the value in neon (tavola Desktop).
 static void sl_desk_draw_volume(sl_ctx_t *ctx, int32_t volume, const sl_desk_rect_t *r, int state,
                                 const sl_desk_rect_t *clip) {
     sl_desk_shapes();
@@ -945,13 +956,11 @@ static void sl_desk_draw_volume(sl_ctx_t *ctx, int32_t volume, const sl_desk_rec
     // the edge row), both through the capsule's coverage.
     const int32_t ix = r->x + 14, iy = r->y + 15;
     static const uint8_t night[3] = { 0x11, 0x16, 0x26 }, wave[3] = { 0x1C, 0x24, 0x40 };
-    float level = volume < 0 ? 0.0f : (float)volume / 100.0f;
-    // The wave's mean height: from just under the bottom to past the top, so
-    // that a full volume fills the capsule, crests included.
-    float top = (float)SL_DESK_CAP_H - 8.0f - level * (float)(SL_DESK_CAP_H + 8);
     for (int32_t x = 0; x < SL_DESK_CAP_W; x++) {
-        float wy = top + 8.0f * sl_desk_sinf(((float)x + 0.5f) / (float)SL_DESK_CAP_W * 6.2831853f * 1.1f + 0.6f);
-        int32_t edge = volume > 0 ? (int32_t)wy : SL_DESK_CAP_H;
+        float wy = (float)SL_DESK_CAP_H - (g_desk.water.ready ? sl_water_at(&g_desk.water, (float)x + 0.5f) : 0.0f);
+        if (wy < 0.0f) wy = 0.0f;
+        if (wy > (float)SL_DESK_CAP_H) wy = (float)SL_DESK_CAP_H;
+        int32_t edge = (int32_t)wy;
         uint32_t frac = (uint32_t)((wy - (float)(int32_t)wy) * 255.0f);   // the edge row's share of night
         for (int32_t y = 0; y < SL_DESK_CAP_H; y++) {
             uint32_t k = g_cap_mask[y][x];
@@ -1127,6 +1136,19 @@ static void sl_desk_paint(sl_ctx_t *ctx, const sl_desk_rect_t *area, const struc
     g_dst.px = NULL;   // the layer may be another buffer next time
 }
 
+// The water goes where the volume is: from the hand on the widget, else from
+// a side, so that it swings.
+static void sl_desk_water_to(sl_ctx_t *ctx, int32_t volume) {
+    if (volume < 0) return;   // not known yet
+    float level = (float)(volume * SL_DESK_CAP_H) / 100.0f;
+    if (!g_desk.water.ready || !ctx->animations_enabled) {
+        sl_water_still(&g_desk.water, level);
+        return;
+    }
+    if (!g_desk.water.moving) g_desk.water_ns = sl_frame_time_ns();
+    sl_water_to(&g_desk.water, level, g_desk.hand_x >= 0 ? (float)g_desk.hand_x : 0.3f * (float)SL_DESK_CAP_W);
+}
+
 // The last feed, for a repaint while the poller writes a new one.
 static void sl_desk_feed_or_last(sl_desk_widgets_feed_t *f) {
     if (sl_desk_widgets_feed(f)) return;
@@ -1146,6 +1168,7 @@ static void sl_desk_draw_widgets(sl_ctx_t *ctx, const struct tm *now, uint8_t fo
     }
     uint8_t vol = f.volume != g_desk.shown_volume, cpu = f.cpu != g_desk.shown_cpu, net = f.net_version != g_desk.shown_net;
     g_desk.shown_volume = f.volume;
+    if (vol) sl_desk_water_to(ctx, f.volume);
     g_desk.shown_cpu = f.cpu;
     g_desk.shown_net = f.net_version;
     if (force) {   // all of them, in one go: no neighbour twice
@@ -1301,11 +1324,46 @@ static void sl_desk_tips_hello(sl_ctx_t *ctx) {
 
 static void sl_desk_pill_tick(sl_ctx_t *ctx);
 
+// The water while it moves: the capsule again, nothing around it, at most 60
+// times a second. Under a window in full screen (a game), or with the
+// animations turned off, it goes straight to its level.
+#define SL_DESK_WATER_NS 16000000ull
+static void sl_desk_water_tick(sl_ctx_t *ctx) {
+    if (!g_desk.water.moving) return;
+    uint64_t now = sl_frame_time_ns();
+    uint8_t still = !ctx->animations_enabled || sl_windows_fullscreen(ctx) != NULL;
+    if (!still && now < g_desk.water_ns + SL_DESK_WATER_NS) return;
+    if (still) sl_water_still(&g_desk.water, g_desk.water.target);
+    else (void)sl_water_step(&g_desk.water, now > g_desk.water_ns ? (float)(now - g_desk.water_ns) / 1e9f : 0.0f);
+    g_desk.water_ns = now;
+    struct tm tm;
+    sl_desk_now(ctx, &tm);
+    sl_desk_widgets_feed_t f;
+    sl_desk_feed_or_last(&f);
+    for (uint32_t i = 0u; i < g_sl_wg_n; i++) {
+        if (!g_sl_wg[i].at.w || sl_widgets_kind(&g_sl_wg[i]) != SL_DW_VOL) continue;
+        if (sl_widgets_lifted(i)) {
+            sl_widgets_hand_dirty(ctx);
+            continue;
+        }
+        sl_desk_rect_t a = { g_sl_wg[i].at.x + 14, g_sl_wg[i].at.y + 15, SL_DESK_CAP_W, SL_DESK_CAP_H };
+        sl_desk_paint(ctx, &a, &tm, &f);
+    }
+}
+
+void sl_desk_water_shake(sl_ctx_t *ctx, int32_t dx, int32_t dy) {
+    if (!ctx || !g_desk.water.ready || !ctx->animations_enabled || (!dx && !dy)) return;
+    if (!g_desk.water.moving) g_desk.water_ns = sl_frame_time_ns();
+    sl_water_side(&g_desk.water, (float)-dx);   // the vessel goes, the water stays behind
+    sl_water_bob(&g_desk.water, (float)dy);
+}
+
 void sl_desk_tick(sl_ctx_t *ctx) {
     // no background (a reload freed it, the next frame bakes it): nothing to paint from
     if (!ctx || !ctx->desk_frame || !ctx->bg_frame || g_desk.ready != 1u) return;
     sl_desk_tips_hello(ctx);
     sl_desk_pill_tick(ctx);
+    sl_desk_water_tick(ctx);
     int64_t minute = sl_desk_local_seconds(ctx) / 60;
     uint8_t ip[4], has_ip;
     int32_t volume;
@@ -1337,6 +1395,7 @@ void sl_desk_tick(sl_ctx_t *ctx) {
     struct tm now;
     sl_desk_now(ctx, &now);
     if (widgets) sl_desk_draw_widgets(ctx, &now, 0u);
+    if (widgets) sl_volpop_changed(ctx);
     if (widgets || minute != g_desk.minute) sl_widgets_hand_dirty(ctx);
     sl_desk_draw_bar(ctx, &now);
     if (minute != g_desk.minute) {
@@ -1425,19 +1484,32 @@ typedef struct {
     const char *app_name;   // the String.lang key of that app's name
 } sl_desk_widget_t;
 
+// The hand on the capsule, from its left edge.
+static int32_t sl_desk_hand_at(int32_t x) {
+    if (g_desk.pressed < 0 || g_desk.pressed >= (int32_t)g_sl_wg_n) return -1;
+    x -= g_sl_wg[g_desk.pressed].at.x + 14;
+    return x < 0 ? 0 : x > SL_DESK_CAP_W ? SL_DESK_CAP_W : x;
+}
+
 static uint8_t sl_desk_volume_press(sl_ctx_t *ctx, int32_t x, int32_t y) {
-    (void)x;
+    g_desk.hand_x = sl_desk_hand_at(x);
     sl_desk_volume_at(ctx, y);
     return 1u;
 }
 
 static void sl_desk_volume_drag(sl_ctx_t *ctx, int32_t x, int32_t y) {
-    (void)x;
+    int32_t was = g_desk.hand_x;
+    g_desk.hand_x = sl_desk_hand_at(x);
+    if (was >= 0 && g_desk.hand_x != was && ctx->animations_enabled) {   // the hand takes the water with it
+        if (!g_desk.water.moving) g_desk.water_ns = sl_frame_time_ns();
+        sl_water_side(&g_desk.water, (float)(g_desk.hand_x - was));
+    }
     sl_desk_volume_at(ctx, y);
 }
 
 static void sl_desk_volume_release(sl_ctx_t *ctx) {
     (void)ctx;
+    g_desk.hand_x = -1;
     sl_desk_volume_save();
 }
 
@@ -1505,7 +1577,9 @@ static void sl_desk_set_volume(sl_ctx_t *ctx, int32_t v) {
     g_desk.local_volume = v;
     g_desk.local_volume_until = peos_time_ns() + 3u * SL_DESK_POLL_MS * 1000000ull;   // the poller catches up
     g_desk.shown_volume = v;
+    sl_desk_water_to(ctx, v);
     sl_desk_repaint_kind(ctx, SL_DW_VOL);
+    sl_volpop_changed(ctx);
     struct tm now;
     sl_desk_now(ctx, &now);
     sl_desk_draw_bar(ctx, &now);   // the number in the bar too
@@ -1592,6 +1666,7 @@ void sl_desk_wake(const sl_ctx_t *ctx) {
     sl_wake_at(now + (uint64_t)(60 - into) * 1000000000ull);   // the clock's next minute
     if (!g_tips_done) sl_wake_at((g_tips_since + 3u) * 1000000000ull);
     if (g_pill.shown) sl_wake_at(g_pill.until);
+    if (g_desk.water.moving) sl_wake_at(g_desk.water_ns + SL_DESK_WATER_NS);
 }
 
 static void sl_desk_pill_draw_rect(uint32_t cx, uint32_t cy, uint32_t cw, uint32_t ch, void *userdata) {
@@ -1642,6 +1717,27 @@ int32_t sl_desk_volume_level(void) {
     return sl_desk_volume_now();
 }
 
+void sl_desk_volume_mute(sl_ctx_t *ctx) {
+    if (g_desk.unmute_volume >= 0) {
+        sl_desk_set_volume(ctx, g_desk.unmute_volume);
+        g_desk.unmute_volume = -1;
+    } else {
+        g_desk.unmute_volume = sl_desk_volume_now();
+        sl_desk_set_volume(ctx, 0);
+    }
+    sl_desk_volume_save();
+}
+
+uint8_t sl_desk_volume_muted(void) {
+    return g_desk.unmute_volume >= 0;
+}
+
+int sl_desk_volume_place(int32_t *x0, int32_t *x1) {
+    *x0 = g_desk.vol_x0;
+    *x1 = g_desk.vol_x1;
+    return g_desk.ready == 1u && g_desk.vol_x1 > 0;
+}
+
 void sl_desk_volume_set_level(sl_ctx_t *ctx, int32_t v, uint8_t save) {
     g_desk.unmute_volume = -1;   // a level chosen by hand
     sl_desk_set_volume(ctx, v);
@@ -1667,14 +1763,7 @@ int sl_desk_handle_key(sl_ctx_t *ctx, const peos_input_event_t *ev) {
         return 1;
     case PEOS_KEY_MUTE:
         if (ev->pressed) {
-            if (g_desk.unmute_volume >= 0) {
-                sl_desk_set_volume(ctx, g_desk.unmute_volume);
-                g_desk.unmute_volume = -1;
-            } else {
-                g_desk.unmute_volume = sl_desk_volume_now();
-                sl_desk_set_volume(ctx, 0);
-            }
-            sl_desk_volume_save();
+            sl_desk_volume_mute(ctx);
             sl_desk_pill_show(ctx, SL_PILL_VOLUME, g_desk.unmute_volume >= 0 ? g_desk.unmute_volume : sl_desk_volume_now(),
                               g_desk.unmute_volume >= 0 ? 1u : 0u);
         }

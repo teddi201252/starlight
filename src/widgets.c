@@ -988,8 +988,10 @@ static void drag_to(sl_ctx_t *ctx, int32_t x, int32_t y) {
     sl_desk_widget_room(ctx, &room);
     int32_t hx = x - g_ed.gx, hy = y - g_ed.gy;
     int32_t mx = (int32_t)ctx->fb.width - (int32_t)g_ed.hand.w, my = (int32_t)ctx->fb.height - (int32_t)g_ed.hand.h;
+    int32_t wasx = g_ed.hand.x, wasy = g_ed.hand.y;
     g_ed.hand.x = hx < 0 ? 0 : hx > mx ? mx : hx;
     g_ed.hand.y = hy < 0 ? 0 : hy > my ? my : hy;
+    if (sl_widgets_kind(&g_sl_wg[g_ed.lift]) == SL_DW_VOL) sl_desk_water_shake(ctx, g_ed.hand.x - wasx, g_ed.hand.y - wasy);
     g_ed.land = g_ed.hand;
     sl_wg_snap(&g_ed.land, g_sl_wg, g_sl_wg_n, (uint32_t)g_ed.lift, &room, &g_ed.guides);
     g_ed.ok = (uint8_t)sl_wg_is_free(&g_ed.land, g_sl_wg, g_sl_wg_n, (uint32_t)g_ed.lift, &room);

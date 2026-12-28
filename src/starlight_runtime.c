@@ -9,6 +9,7 @@
 #include "widgets.h"
 #include "notify.h"
 #include "music.h"
+#include "volpop.h"
 #include "peos/tz.h"
 #include "i18n.h"
 #include "app_host.h"
@@ -1353,6 +1354,7 @@ void sl_cursor_update(sl_ctx_t *ctx) {
     if (k < 0) k = sl_sysmenu_cursor(ctx, x, y);
     if (k < 0) k = sl_hub_cursor(ctx, x, y);
     if (k < 0) k = sl_widgets_cursor(ctx, x, y);
+    if (k < 0) k = sl_volpop_cursor(ctx, x, y);
     if (k < 0) k = sl_music_cursor(ctx, x, y);
     if (k < 0) k = sl_notify_cursor(ctx, x, y);
     if (k < 0) k = sl_launcher_cursor(ctx, x, y);
@@ -1486,6 +1488,12 @@ int sl_handle_input(sl_ctx_t *ctx) {
         return input.quit_requested ? 1 : 0;
     }
 
+    // The volume card's slider held down, the same.
+    if (sl_volpop_held()) {
+        if (input.mouse_moved) sl_volpop_drag(ctx, ctx->cursor_y);
+        if (input.mouse_left_released) sl_volpop_release(ctx, ctx->cursor_y);
+        return input.quit_requested ? 1 : 0;
+    }
     // The mini player's volume bar held down: it follows the mouse.
     if (sl_music_held()) {
         if (input.mouse_moved) sl_music_drag(ctx, ctx->cursor_x);
@@ -1511,6 +1519,7 @@ int sl_handle_input(sl_ctx_t *ctx) {
                                  sl_launcher_covers_point(ctx, ctx->cursor_x, ctx->cursor_y)) ? 1u : 0u;
     // The desktop's widgets are under the mouse when nothing else is.
     uint8_t on_desktop = (!mouse_on_launcher && !sl_windows_any_at(ctx->cursor_x, ctx->cursor_y)) ? 1u : 0u;
+    if (input.mouse_wheel_y != 0 && sl_volpop_wheel(ctx, ctx->cursor_x, ctx->cursor_y, input.mouse_wheel_y)) input.mouse_wheel_y = 0;
     if (input.mouse_moved || (on_desktop && input.mouse_wheel_y != 0)) sl_desk_hover(ctx, &input, (uint8_t)!on_desktop);
     if (on_desktop && sl_desk_wheel(ctx, &input)) {
         input.mouse_wheel_y = 0;
@@ -1572,7 +1581,7 @@ int sl_handle_input(sl_ctx_t *ctx) {
     for (uint8_t i = 0u; i < input.key_event_count; i++) {   // Esc closes the notification centre
         if (sl_launcher_menu_key(ctx, &input.key_events[i]) ||
             sl_sysmenu_handle_key(ctx, &input.key_events[i]) || sl_desk_handle_key(ctx, &input.key_events[i]) ||
-            sl_music_handle_key(ctx, &input.key_events[i]) ||
+            sl_volpop_handle_key(ctx, &input.key_events[i]) || sl_music_handle_key(ctx, &input.key_events[i]) ||
             sl_notify_handle_key(ctx, &input.key_events[i])) {
             input.key_events[i] = input.key_events[--input.key_event_count];
             i--;
@@ -1614,11 +1623,14 @@ int sl_handle_input(sl_ctx_t *ctx) {
         sl_win_rect_t prev_outer = focused ? sl_window_outer_rect(focused) : (sl_win_rect_t){ 0, 0, 0u, 0u };
 
         if (sl_sysmenu_handle_click(ctx, ctx->cursor_x, ctx->cursor_y) ||
+            (sl_volpop_open() && sl_volpop_handle_click(ctx, ctx->cursor_x, ctx->cursor_y)) ||
             sl_music_handle_click(ctx, ctx->cursor_x, ctx->cursor_y) ||
+            sl_volpop_handle_click(ctx, ctx->cursor_x, ctx->cursor_y) ||
             sl_notify_handle_click(ctx, ctx->cursor_x, ctx->cursor_y)) {
             sl_drag_stop();
             // Pressed and let go in the same frame: the release came first.
             if (input.mouse_left_released && sl_music_held()) sl_music_release(ctx, ctx->cursor_x);
+            if (input.mouse_left_released && sl_volpop_held()) sl_volpop_release(ctx, ctx->cursor_y);
             return 0;
         }
 

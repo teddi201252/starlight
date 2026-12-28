@@ -8,6 +8,7 @@
 #include "notify.h"
 #include "stick.h"
 #include "music.h"
+#include "volpop.h"
 #include "intro.h"
 #include "sysmenu.h"
 #include "render/pixels.h"
@@ -200,6 +201,7 @@ static const sl_layer_t k_layers[] = {
     { sl_windows_render_all, sl_perf_add_windows },
     { sl_launcher_render, sl_perf_add_dock },                // dock and app manager
     { sl_notify_render, NULL },
+    { sl_volpop_render, NULL },                              // the volume's card, from the top bar
     { sl_music_render, NULL },                               // the mini player, the toast
     { sl_widgets_render, NULL },                             // the desktop being changed, a widget's menu (widgets.c)
     { sl_hub_render, NULL },                                 // Artemis: over the desktop, under its apps

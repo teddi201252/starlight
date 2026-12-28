@@ -62,6 +62,13 @@ int sl_desk_handle_key(sl_ctx_t *ctx, const peos_input_event_t *ev);
 // (save: written to audio.cfg, at the end of a drag).
 int32_t sl_desk_volume_level(void);
 void sl_desk_volume_set_level(sl_ctx_t *ctx, int32_t v, uint8_t save);
+// Mute, or back to the level before it (the mute key, the volume's card).
+void sl_desk_volume_mute(sl_ctx_t *ctx);
+uint8_t sl_desk_volume_muted(void);
+// Where the volume's symbol and number are in the top bar: 0 when not shown.
+int sl_desk_volume_place(int32_t *x0, int32_t *x1);
+// The vessel moved (the volume widget dragged about): its water with it.
+void sl_desk_water_shake(sl_ctx_t *ctx, int32_t dx, int32_t dy);
 // The pill those keys show at the bottom of the screen, for a moment (a layer).
 void sl_desk_pill_render(sl_ctx_t *ctx);
 // The hand over a widget, or -1.
