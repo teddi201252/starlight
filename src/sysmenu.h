@@ -20,6 +20,8 @@ void sl_sysmenu_render(sl_ctx_t *ctx);
 void sl_sysmenu_show_about(sl_ctx_t *ctx);
 // Power off or restart, asked first (the Guide panel, guide.c).
 void sl_sysmenu_ask_power(sl_ctx_t *ctx, int reboot);
+// How dark the veil under a dialog of Starlight's is (0..255).
+uint32_t sl_sysmenu_veil(void);
 // Its menu or a dialog of it open (Artemis lets it have the input).
 int sl_sysmenu_busy(void);
 // Powering off or restarting at the end of an installation (asked while it

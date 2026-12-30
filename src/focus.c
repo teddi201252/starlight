@@ -5,6 +5,8 @@
 #include "guide.h"
 #include "osk.h"
 #include "artemis.h"
+#include "ask_open.h"
+#include "pick.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +33,8 @@ static const char *const k_src_names[] = {
 
 static int sl_focus_collect(sl_ctx_t *ctx, sl_focus_list_t *l) {
     l->n = 0u;
+    if (sl_ask_open_focus_items(ctx, l)) return 1;  // "Open it?", alone
+    if (sl_pick_focus_items(ctx, l)) return 1;      // "Choose a folder", alone
     if (sl_guide_focus_items(ctx, l)) return 1;     // the Guide panel, alone
     l->n = 0u;
     if (sl_osk_focus_items(ctx, l)) return 1;       // the keyboard on the screen, alone

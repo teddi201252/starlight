@@ -470,7 +470,7 @@ void sl_widgets_app_open(sl_ctx_t *ctx, int i) {
     }
     const char *file = a && a->task ? sl_app_host_widget_opens(a->task->userdata) : "";
     printf("starlight: widget %s: opens its app%s%s\n", e->id, file[0] ? " with " : "", file);
-    if (file[0]) sl_app_host_open_with(e->bundle, file);
+    if (file[0]) sl_app_host_open_for(e->bundle, file, a->task->userdata);   // the widget named it: what it may read, no more
     else (void)sl_windows_open_app_bundle_path(ctx, e->bundle);
 }
 

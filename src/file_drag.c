@@ -162,7 +162,7 @@ int sl_file_drag_input(sl_ctx_t *ctx, sl_input_frame_t *input) {
             int64_t rx = (int64_t)ctx->cursor_x - bx, ry = (int64_t)ctx->cursor_y - by;
             uint32_t x = rx < 0 ? 0u : (uint32_t)rx, y = ry < 0 ? 0u : (uint32_t)ry;
             for (uint32_t i = 0u; i < g_drag.count; i++) {
-                sl_app_host_drop_file(win->task->userdata, i, g_drag.count, x, y, g_drag.paths[i]);
+                sl_app_host_drop_file(win->task->userdata, i, g_drag.count, x, y, g_drag.paths[i], g_drag.source);
             }
             printf("starlight: drag: %u file(s) dropped on %s at %u,%u\n", (unsigned)g_drag.count, win->title,
                    (unsigned)x, (unsigned)y);

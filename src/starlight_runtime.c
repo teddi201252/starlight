@@ -16,6 +16,8 @@
 #include "peos/lang.h"
 #include "peos/shortcuts.h"
 #include "sysmenu.h"
+#include "ask_open.h"
+#include "pick.h"
 #include "file_drag.h"
 #include "energy.h"
 #include "gamepad.h"
@@ -1349,6 +1351,8 @@ void sl_cursor_update(sl_ctx_t *ctx) {
     if (g_drag_active) k = SL_CUR_MOVE;
     if (k < 0) k = sl_shot_cursor(ctx, x, y);
     if (k < 0) k = sl_rec_cursor(x, y);
+    if (k < 0) k = sl_ask_open_cursor(ctx, x, y);
+    if (k < 0) k = sl_pick_cursor(ctx, x, y);
     if (k < 0) k = sl_guide_cursor(ctx, x, y);
     if (k < 0) k = sl_osk_cursor(ctx, x, y);
     if (k < 0) k = sl_sysmenu_cursor(ctx, x, y);
@@ -1386,6 +1390,13 @@ int sl_handle_input(sl_ctx_t *ctx) {
         return input.quit_requested ? 1 : 0;
     }
     if (input.mouse_left_pressed && sl_rec_click(ctx, ctx->cursor_x, ctx->cursor_y)) input.mouse_left_pressed = 0u;
+    // "Open it?" for an app from outside the catalog (ask_open.c), "Choose a
+    // folder" for one (pick.c): all of it is theirs.
+    if (sl_ask_open_input(ctx, &input) || sl_pick_input(ctx, &input)) {
+        if (input.dictate & 2u) sl_dict_key(ctx, 0);   // Caps+V let go meanwhile
+        sl_dict_tick(ctx);
+        return input.quit_requested ? 1 : 0;
+    }
     // A mouse gesture (Caps held, the pointer moved; gesture.c): while it is
     // drawn the mouse's moves are its, not the apps' nor the dock's.
     // The Guide panel open (guide.c): the mouse and the keys are its own.

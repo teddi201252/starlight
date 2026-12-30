@@ -11,6 +11,8 @@
 #include "volpop.h"
 #include "intro.h"
 #include "sysmenu.h"
+#include "ask_open.h"
+#include "pick.h"
 #include "render/pixels.h"
 #include "render/blit.h"
 #include "ui_sdk.h"
@@ -215,6 +217,8 @@ static const sl_layer_t k_layers[] = {
     { sl_clipboard_render_overlay, NULL },
     { sl_gesture_render, NULL },                             // a mouse gesture's trail and its sign
     { sl_file_drag_render, NULL },                           // files dragged between apps
+    { sl_pick_render, NULL },                                // "Choose a folder for" an app: over all an app can show
+    { sl_ask_open_render, NULL },                            // "Open it?" for an app from outside: over all an app can show
     { sl_shot_render, NULL },                                // the screenshot tool: the frozen screen, its box (shot.c)
     { sl_perf_card_render, NULL },
     { sl_intro_render, NULL },                               // the start: the sun rising (intro.c)
@@ -413,6 +417,7 @@ int main(int argc, char **argv) {
             uint64_t d0 = peos_time_ns();
             sl_desk_tick(&ctx);
             sl_widgets_tick(&ctx);
+            sl_pick_tick(&ctx);
             sl_perf_add_desk(peos_time_ns() - d0);
         }
         sl_skin_colors_tick(&ctx);   // a skin baked on its thread, when it is ready
@@ -442,6 +447,7 @@ int main(int argc, char **argv) {
         sl_gesture_wake();
         sl_desk_wake(&ctx);
         sl_widgets_wake();
+        sl_pick_wake();
         sl_notify_wake();
         sl_stick_wake();
         sl_music_wake();

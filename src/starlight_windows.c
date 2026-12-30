@@ -5,6 +5,11 @@
 #include "music.h"
 #include "starlight_internal.h"
 #include "app_host.h"
+#include "ask_open.h"
+#include "bundle_path.h"
+#include "given.h"
+#include "pick.h"
+#include "text_cut.h"
 #include "context_menu_renderer.h"
 #include "render/pixels.h"
 #include "window.h"
@@ -77,6 +82,7 @@ typedef struct {
     uint64_t caps_mask;
     peos_path_grant_t paths[PEOS_PATH_MAX_GRANTS];
     uint32_t path_count;
+    uint8_t default_paths;          // no paths=: k_default_paths
     uint8_t category;               // SL_CAT_*: app.ini category=sistema|strumenti|svago
     // The body's limits when the window is resized (0: none) and whether it
     // may be (resizable=0: a fixed size).
@@ -124,6 +130,7 @@ typedef struct {
     uint8_t in_dock;                // app.ini dock=yes
     uint8_t hidden;                 // app.ini hidden=yes: not in the app manager
     uint8_t no_gestures;            // app.ini gestures=off
+    uint8_t outside;                // not of the catalog: opened because the user said so, with the app.ini they said it of
     uint64_t signature;
     app_instance_t *instance;
     // Dock and app manager tiles (render/slsk.h), resolved on first draw.
@@ -196,6 +203,16 @@ static uint32_t g_launcher_ctx_rows = 0u;
 static uint8_t g_launcher_ctx_actions[SL_LAUNCHER_CTX_ROWS_MAX];
 static char g_launcher_info_lines[SL_LAUNCHER_CTX_ROWS_MAX][128];
 static int32_t g_launcher_info_details_row = -1;   // the card's "Details" row (-1: none, details shown)
+// The folders the user gave the app (design/scegli-un-file/, CartelleDate):
+// a row each, "Togli" takes it back. row_given: 1 + its index in
+// g_info_given, for that row of the card (0: another kind of row).
+#define SL_INFO_GIVEN_ROWS 6u
+static peos_path_grant_t g_info_given[SL_INFO_GIVEN_ROWS];
+static uint8_t g_info_row_given[SL_LAUNCHER_CTX_ROWS_MAX];
+static uint8_t g_info_row_quiet[SL_LAUNCHER_CTX_ROWS_MAX];   // "taken back": the secondary colour
+static char g_info_taken[SL_INFO_GIVEN_ROWS][PEOS_PATH_MAX_PREFIX];   // while the app runs, since the card opened
+static uint32_t g_info_ntaken;
+static uint8_t g_info_enter;               // Enter is down on the card
 static uint8_t g_launcher_expanded = 0u;
 static uint32_t g_launcher_extra_width = 0u;
 static sl_window_rect_snapshot_t g_launcher_last_rect;
@@ -212,7 +229,9 @@ static void sl_focus_window(size_t index);
 static void sl_focus_top_visible(void);
 static int sl_window_is_closing(const sl_window_t *win);
 static void sl_anim_start_close(app_instance_t *task, int32_t current_y);
+static size_t sl_launcher_item_window(size_t launcher_index);
 static int sl_windows_open_launcher_item(sl_ctx_t *ctx, size_t launcher_index);
+static size_t sl_launcher_find_bundle(const char *bundle_path);
 static const char *sl_system_version(void);
 
 static sl_window_rect_snapshot_t sl_window_snapshot(const sl_window_t *win) {
@@ -496,20 +515,54 @@ void sl_bundle_text(const char *bundle_dir, const char *key, char *out, size_t c
     }
 }
 
-static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir, sl_app_bundle_t *out) {
-    if (!manifest_path || !out) return 0;
-    FILE *f = fopen(manifest_path, "r");
-    if (!f) return 0;
+// What an app whose app.ini has no paths= may read besides its own bundle
+// (which every app gets: app_host.c, orbit_spawn_process): what a window
+// needs, and nothing of the user's (docs/release-1.0.0-plan.md, phase 21,
+// hole C). It was the whole disk.
+static const char *const k_default_paths[] = {
+    "/system/lang",                       // PeOS's sentences ("Choose a file", slui_picker.c)
+    "/starlight/config/theme.cfg",        // the colours (slui_theme_query)
+    "/starlight/config/settings.cfg",     // the time zone (libpeos/time.c)
+    "/starlight/fonts",                   // the fonts, for an app that draws its own text
+};
 
+#define SL_MANIFEST_MAX 32768u
+
+// An app.ini's text, malloc'd and ended with a NUL; NULL: not there, or too long.
+static char *sl_read_manifest(const char *path, size_t *len) {
+    char *text = (char *)malloc(SL_MANIFEST_MAX + 1u);
+    if (!text) return NULL;
+    if (peos_read_file(path, strlen(path), text, SL_MANIFEST_MAX + 1u, len) != 0 || *len > SL_MANIFEST_MAX) {
+        free(text);
+        return NULL;
+    }
+    text[*len] = '\0';
+    return text;
+}
+
+// The next line of the text (its end included), at most cap - 1 of it: 0 at the end.
+static int sl_manifest_line(const char *text, size_t len, size_t *at, char *line, size_t cap) {
+    size_t n = 0u;
+    while (*at < len && n + 1u < cap) {
+        char c = text[(*at)++];
+        line[n++] = c;
+        if (c == '\n') break;
+    }
+    line[n] = '\0';
+    return n > 0u;
+}
+
+static int sl_parse_app_bundle(const char *text, size_t text_len, const char *bundle_dir, sl_app_bundle_t *out) {
     peos_memset(out, 0, sizeof(*out));
     sl_copy_str(out->title, sizeof(out->title), "App");
     // Without a `capabilities` key an app only gets read access to the filesystem.
     out->caps_mask = PEOS_CAP_FS_READ;
-    // Likewise the filesystem is read-only unless the manifest says otherwise.
-    out->paths[0].rights = PEOS_PATH_READ;
-    out->paths[0].prefix[0] = '/';
-    out->paths[0].prefix[1] = '\0';
-    out->path_count = 1u;
+    // Likewise, without `paths`, only its own bundle and what a window needs.
+    out->default_paths = 1u;
+    for (; out->path_count < sizeof(k_default_paths) / sizeof(k_default_paths[0]); out->path_count++) {
+        out->paths[out->path_count].rights = PEOS_PATH_READ;
+        sl_copy_str(out->paths[out->path_count].prefix, sizeof(out->paths[0].prefix), k_default_paths[out->path_count]);
+    }
 
     char raw_exec[160];
     raw_exec[0] = '\0';
@@ -522,7 +575,8 @@ static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir,
     uint8_t section_resources = 0u, section_other = 0u;
 
     char line[256];
-    while (fgets(line, sizeof(line), f)) {
+    size_t at = 0u;
+    while (sl_manifest_line(text, text_len, &at, line, sizeof(line))) {
         char *p = sl_trim(line);
         if (*p == '\0' || *p == '#' || *p == ';') continue;
 
@@ -572,19 +626,14 @@ static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir,
         } else if (strcmp(key, "capabilities") == 0) {
             peos_cap_mask_t parsed = 0u;
             // An unknown capability name rejects the bundle instead of guessing.
-            if (peos_cap_parse_list(val, &parsed) != 0) {
-                fclose(f);
-                return 0;
-            }
+            if (peos_cap_parse_list(val, &parsed) != 0) return 0;
             out->caps_mask = parsed;
         } else if (strcmp(key, "paths") == 0) {
             // A malformed path list rejects the bundle instead of guessing.
             int n = peos_path_parse_list(val, out->paths, PEOS_PATH_MAX_GRANTS);
-            if (n < 0) {
-                fclose(f);
-                return 0;
-            }
+            if (n < 0) return 0;
             out->path_count = (uint32_t)n;
+            out->default_paths = 0u;
         } else if (strcmp(key, "category") == 0) {
             out->category = strcmp(val, "sistema") == 0 ? SL_CAT_SYSTEM
                             : strcmp(val, "strumenti") == 0 ? SL_CAT_TOOLS
@@ -618,7 +667,6 @@ static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir,
         }
     }
 
-    fclose(f);
     if (raw_exec[0] == '\0') return 0;
     if (bundle_dir && bundle_dir[0]) sl_bundle_text(bundle_dir, "title", out->title, sizeof(out->title));
     if (bundle_dir && bundle_dir[0]) {
@@ -660,6 +708,24 @@ static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir,
         else if (src == raw_cover) sl_copy_str(out->cover, sizeof(out->cover), src);
     }
     return (out->exec[0] != '\0') ? 1 : 0;
+}
+
+static int sl_load_app_bundle(const char *manifest_path, const char *bundle_dir, sl_app_bundle_t *out) {
+    if (!manifest_path || !out) return 0;
+    size_t len = 0u;
+    char *text = sl_read_manifest(manifest_path, &len);
+    int ok = text && sl_parse_app_bundle(text, len, bundle_dir, out);
+    free(text);
+    return ok;
+}
+
+// The app of that clean path opens without asking: its place is the
+// catalog's, and it is there itself, not a link to somewhere else.
+static int sl_bundle_trusted(const char *path) {
+    peos_stat_t st;
+    peos_memset(&st, 0, sizeof(st));
+    return sl_bundle_path_in_catalog(path) &&
+           peos_stat_ex(path, strlen(path), &st, PEOS_STAT_NOFOLLOW) >= 0 && st.kind != PEOS_STAT_LINK;
 }
 
 static uint64_t sl_catalog_hash_bytes(uint64_t hash, const void *data, size_t len) {
@@ -781,6 +847,7 @@ static int sl_scan_app_dir(const char *dir, sl_scanned_app_t **entries, size_t *
         sl_scanned_app_t entry;
         peos_memset(&entry, 0, sizeof(entry));
         if (!sl_join_path(entry.bundle_path, sizeof(entry.bundle_path), dir, name)) continue;
+        if (!sl_bundle_trusted(entry.bundle_path)) continue;   // a link: opened from Curiosity, it asks
 
         char manifest_path[320];
         if (!sl_join_path(manifest_path, sizeof(manifest_path), entry.bundle_path,
@@ -2102,6 +2169,24 @@ static void sl_launcher_info_append(uint32_t *n, const char *fmt, ...) {
     (*n)++;
 }
 
+// The rows of the folders the user gave it, after its rights.
+static void sl_launcher_info_given(uint32_t *n, const peos_path_grant_t *given, uint32_t have) {
+    if (!have && !g_info_ntaken) return;
+    sl_launcher_info_append(n, "%s", sl_tr("apps.info.given"));
+    uint32_t room = SL_INFO_GIVEN_ROWS - (g_info_ntaken < SL_INFO_GIVEN_ROWS - 2u ? g_info_ntaken : SL_INFO_GIVEN_ROWS - 2u);
+    uint32_t show = have <= room ? have : room - 1u;
+    for (uint32_t i = 0u; i < show && *n < SL_LAUNCHER_CTX_ROWS_MAX; i++) {
+        g_info_given[i] = given[i];
+        g_info_row_given[*n] = (uint8_t)(i + 1u);
+        sl_launcher_info_append(n, "%s", "");   // drawn apart: sl_launcher_info_draw_given
+    }
+    if (show < have) sl_launcher_info_append(n, sl_tr("apps.info.given_more"), (unsigned)(have - show));
+    for (uint32_t i = 0u; i < g_info_ntaken && i < SL_INFO_GIVEN_ROWS - 2u && *n < SL_LAUNCHER_CTX_ROWS_MAX; i++) {
+        g_info_row_quiet[*n] = 1u;
+        sl_launcher_info_append(n, sl_tr("apps.info.given_taken"), g_info_taken[g_info_ntaken - 1u - i]);
+    }
+}
+
 // The lines of the Informazioni card, read from the app's manifest.
 static uint32_t sl_launcher_info_build(size_t item_index, uint8_t details) {
     const sl_launcher_item_t *item = &g_launcher_items[item_index];
@@ -2116,6 +2201,12 @@ static uint32_t sl_launcher_info_build(size_t item_index, uint8_t details) {
     }
 
     uint32_t n = 0u;
+    peos_memset(g_info_row_given, 0, sizeof(g_info_row_given));
+    peos_memset(g_info_row_quiet, 0, sizeof(g_info_row_quiet));
+    static peos_path_grant_t given[SL_GIVEN_MAX];
+    uint32_t have_given = details ? 0u : sl_given_for(item->bundle_path, given, SL_GIVEN_MAX);
+    uint32_t given_rows = details ? 0u : have_given + g_info_ntaken;
+    given_rows = given_rows ? 1u + (given_rows < SL_INFO_GIVEN_ROWS ? given_rows : SL_INFO_GIVEN_ROWS) : 0u;
     app_instance_t *inst = sl_app_host_instance_peek_at(item->slot);
     const char *state = sl_tr((inst && sl_window_index_for_task(inst) != (size_t)-1) ? "apps.info.open" : "apps.info.closed");
     sl_launcher_info_append(&n, "%s", item->title);
@@ -2146,8 +2237,10 @@ static uint32_t sl_launcher_info_build(size_t item_index, uint8_t details) {
                 sl_launcher_info_append(&n, "%s", sl_tr("apps.info.can_nothing"));
             } else {
                 sl_launcher_info_append(&n, "%s", sl_tr("apps.info.can"));
-                // One row each, as far as they fit with "Details" under them.
-                uint32_t room = SL_LAUNCHER_CTX_ROWS_MAX > n + 1u ? SL_LAUNCHER_CTX_ROWS_MAX - n - 1u : 0u;
+                // One row each, as far as they fit with the folders the
+                // user gave it and "Details" under them.
+                uint32_t under = 1u + given_rows;
+                uint32_t room = SL_LAUNCHER_CTX_ROWS_MAX > n + under ? SL_LAUNCHER_CTX_ROWS_MAX - n - under : 0u;
                 uint32_t shown = 0u;
                 for (size_t i = 0u; i < sizeof(peos_cap_names) / sizeof(peos_cap_names[0]); i++) {
                     if (!(app.caps_mask & peos_cap_names[i].mask)) continue;
@@ -2162,6 +2255,7 @@ static uint32_t sl_launcher_info_build(size_t item_index, uint8_t details) {
                 }
             }
         }
+        sl_launcher_info_given(&n, given, have_given);
         if (n < SL_LAUNCHER_CTX_ROWS_MAX) {
             g_launcher_info_details_row = (int32_t)n;
             sl_launcher_info_append(&n, "%s", sl_tr("apps.info.details"));
@@ -2202,7 +2296,7 @@ static void sl_launcher_context_label_cb(uint32_t option_index, char *out, size_
     if (!out || out_cap == 0u) return;
     out[0] = '\0';
     if (option_index >= g_launcher_ctx_rows) return;
-    if (g_launcher_ctx_info) sl_copy_str(out, out_cap, g_launcher_info_lines[option_index]);
+    if (g_launcher_ctx_info) sl_copy_str(out, out_cap, g_info_row_quiet[option_index] ? "" : g_launcher_info_lines[option_index]);
     else if (g_launcher_ctx_actions[option_index] == SL_CTX_FULL && out_cap > 1u) {
         out[0] = '~';   // drawn off: it says why, it does nothing (context_menu_renderer.c)
         sl_copy_str(out + 1, out_cap - 1u, sl_launcher_context_action_name(SL_CTX_FULL));
@@ -2210,6 +2304,75 @@ static void sl_launcher_context_label_cb(uint32_t option_index, char *out, size_
         uint8_t line = g_launcher_ctx_actions[option_index] == SL_CTX_WALLPAPER && out_cap > 1u;   // under the widgets' two
         if (line) out[0] = SL_CONTEXT_MENU_GROUP;
         sl_copy_str(out + line, out_cap - line, sl_launcher_context_action_name(g_launcher_ctx_actions[option_index]));
+    }
+}
+
+// A row of the card that a click does something on.
+static int sl_launcher_info_pick(uint32_t row) {
+    return row < g_launcher_ctx_rows && ((int32_t)row == g_launcher_info_details_row || g_info_row_given[row]);
+}
+
+typedef struct {
+    const slsk_font_t *path_f, *text_f, *take_f;
+    char path[PEOS_PATH_MAX_PREFIX + 8u];
+    const char *rights, *take;
+    uint32_t path_w, rights_w, take_w;
+} sl_given_row_t;
+#define SL_GIVEN_PATH_W 320u
+#define SL_GIVEN_GAP 12u
+
+static int32_t sl_info_base(const slsk_font_t *f, uint32_t y, uint32_t h) {
+    return (int32_t)y + ((int32_t)h + f->ascent - f->descent + 1) / 2;
+}
+
+// "/home/giochi ps2   leggere   Togli": the texts of a row and their widths.
+static int sl_launcher_given_row(sl_ctx_t *ctx, uint32_t row, sl_given_row_t *r) {
+    if (!ctx->skin_loaded || !g_info_row_given[row]) return 0;
+    const slsk_entry_t *a = sl_skin_find(&ctx->skin, "mono-13"), *b = sl_skin_find(&ctx->skin, "ui-14"),
+                       *c = sl_skin_find(&ctx->skin, "ui-14-mid");
+    if (!a || !b || !c) return 0;
+    r->path_f = sl_skin_font(&ctx->skin, a);
+    r->text_f = sl_skin_font(&ctx->skin, b);
+    r->take_f = sl_skin_font(&ctx->skin, c);
+    const peos_path_grant_t *g = &g_info_given[g_info_row_given[row] - 1u];
+    sl_plain_text(g->prefix, r->path, sizeof(r->path));
+    sl_text_cut_middle(r->path_f, r->path, sizeof(r->path), SL_GIVEN_PATH_W);
+    r->rights = sl_tr(g->rights & PEOS_PATH_WRITE ? "apps.info.given_rw" : "apps.info.given_r");
+    r->take = sl_tr("apps.info.given_take");
+    r->path_w = sl_text_width(r->path_f, r->path);
+    r->rights_w = sl_text_width(r->text_f, r->rights);
+    r->take_w = sl_text_width(r->take_f, r->take);
+    return 1;
+}
+
+static void sl_launcher_info_draw_given(sl_ctx_t *ctx) {
+    uint32_t pad = sl_context_menu_pad(ctx), row_h = sl_context_menu_row_h(ctx), x = g_launcher_ctx_x + pad;
+    uint32_t w = g_launcher_ctx_w > 2u * pad ? g_launcher_ctx_w - 2u * pad : 0u;
+    sl_target_t t = sl_target_from_ctx(ctx);
+    for (uint32_t row = 0u; w && row < g_launcher_ctx_rows; row++) {
+        sl_given_row_t r;
+        const slsk_font_t *face = sl_ui_ctx_face(ctx);
+        if (g_info_row_quiet[row] && face) {
+            const sl_ui_color_t *c = sl_ui_runtime_color(SL_UI_COLOR_TEXT_SECONDARY);
+            uint32_t qy = g_launcher_ctx_y + sl_context_menu_row_top(ctx, sl_launcher_context_label_cb, NULL, 0u, row);
+            sl_text_draw(&t, face, (int32_t)x + 14, sl_info_base(face, qy, row_h), g_launcher_info_lines[row], c->r, c->g, c->b);
+        }
+        if (!sl_launcher_given_row(ctx, row, &r)) continue;
+        uint32_t y = g_launcher_ctx_y + sl_context_menu_row_top(ctx, sl_launcher_context_label_cb, NULL, 0u, row);
+        int lit = g_launcher_ctx_hover_row == (int32_t)row;
+        const sl_ui_color_t *p = sl_ui_runtime_color(SL_UI_COLOR_TEXT_PRIMARY), *s = sl_ui_runtime_color(SL_UI_COLOR_TEXT_SECONDARY);
+        uint8_t ink[3] = { p->r, p->g, p->b }, dim[3] = { s->r, s->g, s->b }, take[3] = { p->r, p->g, p->b };
+        if (lit) {   // the design's chosen row: on the night
+            static const uint8_t k_ink[3] = { 0xE8u, 0xF4u, 0xFFu }, k_dim[3] = { 0xB8u, 0xC4u, 0xD6u };
+            sl_ui_ctx_surface(ctx, SL_UI_SURF_NIGHT_FLAT, x, y, w, row_h, 12u);
+            peos_memcpy(ink, k_ink, 3u);
+            peos_memcpy(dim, k_dim, 3u);
+            sl_ui_night_ink(take);
+        }
+        int32_t right = (int32_t)(x + w) - 14 - (int32_t)r.take_w;
+        sl_text_draw(&t, r.path_f, (int32_t)x + 14, sl_info_base(r.path_f, y, row_h), r.path, ink[0], ink[1], ink[2]);
+        sl_text_draw(&t, r.text_f, right - (int32_t)(SL_GIVEN_GAP + r.rights_w), sl_info_base(r.text_f, y, row_h), r.rights, dim[0], dim[1], dim[2]);
+        sl_text_draw(&t, r.take_f, right, sl_info_base(r.take_f, y, row_h), r.take, take[0], take[1], take[2]);
     }
 }
 
@@ -2228,6 +2391,16 @@ static void sl_launcher_popup_open(sl_ctx_t *ctx, size_t item_index, uint32_t an
     uint32_t action_count = g_launcher_ctx_rows;
     uint32_t menu_w = sl_context_menu_width(ctx, sl_launcher_context_label_cb, NULL, action_count);
     if (menu_w < SL_LAUNCHER_CTX_MIN_W) menu_w = SL_LAUNCHER_CTX_MIN_W;
+    for (uint32_t row = 0u; g_launcher_ctx_info && row < action_count; row++) {
+        sl_given_row_t r;
+        if (g_info_row_quiet[row]) {
+            uint32_t need = 2u * sl_context_menu_pad(ctx) + 28u + sl_ui_ctx_text_width(ctx, g_launcher_info_lines[row]);
+            if (need > menu_w) menu_w = need;
+        }
+        if (!sl_launcher_given_row(ctx, row, &r)) continue;
+        uint32_t need = 2u * sl_context_menu_pad(ctx) + 28u + r.path_w + 2u * SL_GIVEN_GAP + r.rights_w + r.take_w;
+        if (need > menu_w) menu_w = need;
+    }
     uint32_t menu_h = sl_context_menu_height(ctx, sl_launcher_context_label_cb, NULL, action_count, action_count);
     // A dock tile's menu beside the dock, not over the tile under the pointer
     // (release 0.18.0 plan, point 2).
@@ -2283,6 +2456,39 @@ static void sl_launcher_info_open(sl_ctx_t *ctx, size_t item_index, uint32_t anc
     sl_launcher_popup_open(ctx, item_index, anchor_x, anchor_y);
 }
 
+// "Togli": the folder is not the app's any more from its next opening (the
+// kernel takes nothing away from a program that runs). The card stays.
+static void sl_launcher_info_take(sl_ctx_t *ctx, size_t item_index, uint32_t row) {
+    const sl_launcher_item_t *item = &g_launcher_items[item_index];
+    char path[PEOS_PATH_MAX_PREFIX];
+    sl_copy_str(path, sizeof(path), g_info_given[g_info_row_given[row] - 1u].prefix);
+    int gone = sl_given_remove(item->bundle_path, path);
+    int runs = sl_launcher_item_window(item_index) != (size_t)-1;
+    printf("starlight: given: %s %s from \"%s\"%s\n", path, gone ? "taken back" : "not taken back", item->title,
+           runs ? ", which is open" : "");
+    if (gone && runs) {
+        if (g_info_ntaken == SL_INFO_GIVEN_ROWS) {
+            memmove(g_info_taken[0], g_info_taken[1], sizeof(g_info_taken) - sizeof(g_info_taken[0]));
+            g_info_ntaken--;
+        }
+        sl_copy_str(g_info_taken[g_info_ntaken++], sizeof(g_info_taken[0]), path);
+    }
+    uint32_t ax = g_launcher_ctx_x, ay = g_launcher_ctx_y;
+    sl_launcher_info_open(ctx, item_index, ax, ay, 0u);
+}
+
+// A click, or Enter, on a row of the card: 1 when it did something.
+static int sl_launcher_info_activate(sl_ctx_t *ctx, size_t item_index, uint32_t row) {
+    if (!sl_launcher_info_pick(row)) return 0;
+    if (g_info_row_given[row]) {
+        sl_launcher_info_take(ctx, item_index, row);
+        return 1;
+    }
+    printf("starlight: app card %s: details\n", g_launcher_items[item_index].title);
+    sl_launcher_info_open(ctx, item_index, g_launcher_ctx_x, g_launcher_ctx_y, 1u);   // the card again, with the details
+    return 1;
+}
+
 static int sl_launcher_context_activate(sl_ctx_t *ctx, size_t item_index, uint8_t action,
                                         uint32_t anchor_x, uint32_t anchor_y) {
     if (!ctx || item_index >= g_launcher_count) return 0;
@@ -2293,6 +2499,8 @@ static int sl_launcher_context_activate(sl_ctx_t *ctx, size_t item_index, uint8_
         return 1;
     }
     if (action == SL_CTX_INFO) {
+        g_info_ntaken = 0u;
+        g_info_enter = 0u;
         sl_launcher_info_open(ctx, item_index, anchor_x, anchor_y, 0u);
         return 1;
     }
@@ -2436,7 +2644,6 @@ static void sl_desk_menu_activate(sl_ctx_t *ctx, uint8_t action) {
 void sl_launcher_handle_context_hover(sl_ctx_t *ctx) {
     if (!ctx || !g_launcher_ctx_open || g_launcher_ctx_item_index >= g_launcher_count) return;
     if (g_launcher_ctx_w == 0u || g_launcher_ctx_h == 0u) return;
-    if (g_launcher_ctx_info && g_launcher_info_details_row < 0) return;   // the card has nothing to pick
     uint32_t action_count = g_launcher_ctx_rows;
     if (action_count == 0u) return;
 
@@ -2446,7 +2653,7 @@ void sl_launcher_handle_context_hover(sl_ctx_t *ctx) {
         uint32_t row = sl_launcher_ctx_row(ctx, ctx->cursor_y);
         if (row < action_count) next_row = (int32_t)row;
     }
-    if (g_launcher_ctx_info && next_row != g_launcher_info_details_row) next_row = -1;   // only Details
+    if (g_launcher_ctx_info && (next_row < 0 || !sl_launcher_info_pick((uint32_t)next_row))) next_row = -1;
     if (next_row == g_launcher_ctx_hover_row) return;
     g_launcher_ctx_hover_row = next_row;
     sl_launcher_invalidate_overlay(ctx, g_launcher_ctx_x, g_launcher_ctx_y,
@@ -2822,6 +3029,7 @@ static const char *sl_system_version(void) {
 // 0: the slot could not be set up again (the app does not start).
 static int sl_launcher_reload_manifest(sl_launcher_item_t *item) {
     if (item->bundle_path[0] == '\0') return 1;
+    if (item->outside) return 1;   // as the user accepted it: never read again behind their back
     char manifest_path[320];
     sl_app_bundle_t app;
     if (!sl_join_path(manifest_path, sizeof(manifest_path), item->bundle_path, SL_APP_MANIFEST) ||
@@ -2882,8 +3090,21 @@ static void sl_windows_notify_not_opened(sl_ctx_t *ctx, size_t launcher_index) {
     sl_notify_post(ctx, sl_tr("notify.system"), msg);
 }
 
+// The window of that app, (size_t)-1: not open.
+static size_t sl_launcher_item_window(size_t launcher_index) {
+    const app_instance_t *app = sl_app_host_instance_peek_at(g_launcher_items[launcher_index].slot);
+    return app ? sl_window_index_for_task(app) : (size_t)-1;
+}
+
 static int sl_windows_open_launcher_item(sl_ctx_t *ctx, size_t launcher_index) {
     if (!ctx || launcher_index >= g_launcher_count) return 0;
+    // One from outside, not running (still in the app manager until the next
+    // scan): its app.ini may have changed since the user said yes.
+    if (g_launcher_items[launcher_index].outside && sl_launcher_item_window(launcher_index) == (size_t)-1) {
+        char path[sizeof(g_launcher_items[0].bundle_path)];
+        sl_copy_str(path, sizeof(path), g_launcher_items[launcher_index].bundle_path);
+        return sl_windows_open_bundle(ctx, path, "", NULL);
+    }
     if (sl_windows_open_launcher_item_try(ctx, launcher_index)) return 1;
     sl_windows_notify_not_opened(ctx, launcher_index);
     return 0;
@@ -2969,29 +3190,193 @@ static int sl_windows_open_launcher_item_try(sl_ctx_t *ctx, size_t launcher_inde
 }
 
 int sl_windows_open_app_bundle_path(sl_ctx_t *ctx, const char *bundle_path) {
-    if (!ctx || !bundle_path || bundle_path[0] == '\0') return 0;
-    for (size_t i = 0u; i < g_launcher_count; i++) {
-        if (g_launcher_items[i].bundle_path[0] == '\0') continue;
-        if (strcmp(g_launcher_items[i].bundle_path, bundle_path) != 0) continue;
-        return sl_windows_open_launcher_item(ctx, i);
-    }
+    return sl_windows_open_bundle(ctx, bundle_path, "", NULL);
+}
 
-    char manifest_path[320];
-    if (!sl_join_path(manifest_path, sizeof(manifest_path), bundle_path,
-                      SL_APP_MANIFEST)) {
+// The slot with what this app.ini says, and its item: the index of it, or
+// (size_t)-1.
+static size_t sl_launcher_slot_app(size_t slot, const sl_app_bundle_t *app, const char *path) {
+    if (!sl_app_host_slot_configure(slot, app->title, app->exec, app->args) ||
+        !sl_app_host_slot_restrict_caps(slot, app->caps_mask) ||
+        !sl_app_host_slot_restrict_paths(slot, app->paths, app->path_count) ||
+        !sl_app_host_slot_set_bundle(slot, path))
+        return (size_t)-1;
+    size_t i = sl_launcher_find_bundle(path);
+    if (i != (size_t)-1) return i;
+    return sl_launcher_add_item(slot, app, path) ? g_launcher_count - 1u : (size_t)-1;
+}
+
+static int sl_windows_open_catalog_app(sl_ctx_t *ctx, const char *path) {
+    size_t i = sl_launcher_find_bundle(path);
+    if (i == (size_t)-1) {   // just installed: the next scan has not seen it yet
+        char manifest_path[320];
+        sl_app_bundle_t app;
+        if (!sl_join_path(manifest_path, sizeof(manifest_path), path, SL_APP_MANIFEST) ||
+            !sl_load_app_bundle(manifest_path, path, &app))
+            return 0;
+        i = sl_launcher_slot_app(sl_app_host_next_slot_index(), &app, path);
+        if (i == (size_t)-1) return 0;
+        sl_dirty_mark_full();
+    }
+    return sl_windows_open_launcher_item(ctx, i);
+}
+
+// ---- an app from outside the catalog (docs/release-1.0.0-plan.md, phase 21,
+// hole A and question 15): the user is asked, and what they answer is about
+// these very bytes of its app.ini. What starts is what was read for the
+// question; the file is not read again in between, so changing it meanwhile
+// changes nothing.
+
+typedef struct {
+    char path[SL_BUNDLE_PATH_MAX];
+    char *text;                     // the app.ini accepted, all of it
+    size_t len;
+    uint64_t exec_size, exec_mtime; // its program as it was then: another in its place is asked about again
+} sl_accepted_t;
+#define SL_ACCEPTED_MAX 32u
+static sl_accepted_t g_accepted[SL_ACCEPTED_MAX];   // until Starlight ends; the oldest goes first
+static uint32_t g_accepted_next;
+
+static struct {
+    sl_accepted_t what;
+    sl_app_bundle_t app;
+    char file[PEOS_PATH_MAX];
+    void *by;                       // the app that asked
+} g_ask_app;
+
+// The program's size and date now; 0 when it is not there.
+static int sl_exec_now(const char *exec, sl_accepted_t *a) {
+    peos_stat_t st;
+    peos_memset(&st, 0, sizeof(st));
+    if (peos_stat_ex(exec, strlen(exec), &st, 0u) < 0) return 0;
+    a->exec_size = st.size;
+    a->exec_mtime = st.mtime_ns;
+    return 1;
+}
+
+static int sl_exec_same(const char *exec, const sl_accepted_t *a) {
+    sl_accepted_t now;
+    return sl_exec_now(exec, &now) && now.exec_size == a->exec_size && now.exec_mtime == a->exec_mtime;
+}
+
+static sl_accepted_t *sl_accepted_find(const char *path) {
+    for (uint32_t i = 0u; i < SL_ACCEPTED_MAX; i++)
+        if (g_accepted[i].text && strcmp(g_accepted[i].path, path) == 0) return &g_accepted[i];
+    return NULL;
+}
+
+static int sl_open_accepted(sl_ctx_t *ctx, const sl_app_bundle_t *app, const char *path, const char *file, const void *by) {
+    size_t slot = sl_app_host_slot_of_bundle(path);   // the one it had, if it was open before
+    size_t i = sl_launcher_slot_app(slot != SIZE_MAX ? slot : sl_app_host_next_slot_index(), app, path);
+    if (i == (size_t)-1) return 0;
+    sl_launcher_item_t *item = &g_launcher_items[i];
+    item->outside = 1u;
+    item->hidden = 1u;              // its window in the dock, not a tile among the installed apps
+    item->width = app->width;
+    item->height = app->height;
+    item->min_width = app->min_width;
+    item->min_height = app->min_height;
+    item->max_width = app->max_width;
+    item->max_height = app->max_height;
+    item->fixed_size = app->fixed_size;
+    sl_dirty_mark_full();
+    if (!sl_windows_open_launcher_item_try(ctx, i)) {
+        sl_windows_notify_not_opened(ctx, i);
         return 0;
     }
-    sl_app_bundle_t app;
-    if (!sl_load_app_bundle(manifest_path, bundle_path, &app)) return 0;
+    if (file && file[0]) sl_app_host_give_file(path, file, by);
+    return 1;
+}
 
-    size_t slot = sl_app_host_next_slot_index();
-    if (!sl_app_host_slot_configure(slot, app.title, app.exec, app.args)) return 0;
-    if (!sl_app_host_slot_restrict_caps(slot, app.caps_mask)) return 0;
-    if (!sl_app_host_slot_restrict_paths(slot, app.paths, app.path_count)) return 0;
-    if (!sl_app_host_slot_set_bundle(slot, bundle_path)) return 0;
-    if (!sl_launcher_add_item(slot, &app, bundle_path)) return 0;
-    sl_dirty_mark_full();
-    return sl_windows_open_launcher_item(ctx, g_launcher_count - 1u);
+static void sl_ask_app_answer(sl_ctx_t *ctx, int yes) {
+    if (yes && !sl_exec_same(g_ask_app.app.exec, &g_ask_app.what)) {
+        printf("starlight: ask: %s: its program changed during the question, not opened\n", g_ask_app.what.path);
+        free(g_ask_app.what.text);
+        g_ask_app.what.text = NULL;
+        return;
+    }
+    if (!yes) {
+        sl_app_host_open_refused(g_ask_app.by);
+        free(g_ask_app.what.text);
+        g_ask_app.what.text = NULL;
+        return;
+    }
+    sl_accepted_t *a = sl_accepted_find(g_ask_app.what.path);
+    if (!a) {
+        a = &g_accepted[g_accepted_next];
+        g_accepted_next = (g_accepted_next + 1u) % SL_ACCEPTED_MAX;
+    }
+    free(a->text);
+    *a = g_ask_app.what;
+    g_ask_app.what.text = NULL;
+    (void)sl_open_accepted(ctx, &g_ask_app.app, a->path, g_ask_app.file, g_ask_app.by);
+}
+
+static int sl_windows_open_outside_app(sl_ctx_t *ctx, const char *path, const char *file, void *by) {
+    size_t i = sl_launcher_find_bundle(path);
+    if (i != (size_t)-1 && sl_launcher_item_window(i) != (size_t)-1) {   // open already: to the front
+        if (!sl_windows_open_launcher_item_try(ctx, i)) return 0;
+        if (file && file[0]) sl_app_host_give_file(path, file, by);
+        return 1;
+    }
+    static sl_app_bundle_t app;
+    char manifest_path[320];
+    size_t len = 0u;
+    char *text = sl_join_path(manifest_path, sizeof(manifest_path), path, SL_APP_MANIFEST)
+                     ? sl_read_manifest(manifest_path, &len) : NULL;
+    if (!text || !sl_parse_app_bundle(text, len, path, &app)) {
+        printf("starlight: ask: no app to open in %s\n", path);
+        free(text);
+        return 0;
+    }
+    const sl_accepted_t *a = sl_accepted_find(path);
+    if (a && a->len == len && memcmp(a->text, text, len) == 0 && sl_exec_same(app.exec, a)) {
+        free(text);
+        return sl_open_accepted(ctx, &app, path, file, by);
+    }
+    if (sl_ask_open_busy() || !sl_app_host_may_ask(by)) {
+        printf("starlight: ask: %s: not asked, %s\n", path,
+               sl_ask_open_busy() ? "another question is there" : "the user said no to this app already");
+        free(text);
+        return 0;
+    }
+    if (!sl_launcher_runs_here(app.min_peos)) {   // it could not start anyway
+        char msg[160];
+        snprintf(msg, sizeof(msg), sl_tr("apps.needs_peos"), app.title, app.min_peos);
+        sl_notify_post(ctx, sl_tr("notify.system"), msg);
+        free(text);
+        return 0;
+    }
+    if (!sl_exec_now(app.exec, &g_ask_app.what)) {
+        printf("starlight: ask: %s: no program %s\n", path, app.exec);
+        free(text);
+        return 0;
+    }
+    g_ask_app.app = app;
+    sl_copy_str(g_ask_app.what.path, sizeof(g_ask_app.what.path), path);
+    g_ask_app.what.text = text;
+    g_ask_app.what.len = len;
+    sl_copy_str(g_ask_app.file, sizeof(g_ask_app.file), file);
+    g_ask_app.by = by;
+    static sl_ask_open_t q;
+    peos_memset(&q, 0, sizeof(q));
+    sl_copy_str(q.title, sizeof(q.title), app.title);
+    sl_copy_str(q.folder, sizeof(q.folder), path);
+    q.caps = app.caps_mask;
+    q.path_count = app.path_count;
+    for (uint32_t k = 0u; k < app.path_count; k++) q.paths[k] = app.paths[k];
+    q.own_folder = app.default_paths;
+    (void)sl_ask_open(ctx, &q, sl_ask_app_answer);
+    return 0;
+}
+
+int sl_windows_open_bundle(sl_ctx_t *ctx, const char *bundle_path, const char *file, void *by) {
+    char path[SL_BUNDLE_PATH_MAX];
+    if (!ctx || !bundle_path || !sl_bundle_path_clean(bundle_path, path, sizeof(path))) return 0;
+    if (!sl_bundle_trusted(path)) return sl_windows_open_outside_app(ctx, path, file, by);
+    if (!sl_windows_open_catalog_app(ctx, path)) return 0;
+    if (file && file[0]) sl_app_host_give_file(path, file, by);
+    return 1;
 }
 
 static int sl_launcher_catalog_matches(const sl_scanned_app_t *entries, size_t count) {
@@ -3127,6 +3512,7 @@ static size_t sl_load_apps_from_system(sl_ctx_t *ctx) {
     size_t count = 0u;
     if (!sl_scan_apps_from_system(&entries, &count)) return 0u;
     sl_app_host_slots_clear();
+    sl_given_load(sl_bundle_trusted);   // before any app starts
     (void)sl_launcher_reconcile_catalog(ctx, entries, count, 1u);
     free(entries);
     return g_launcher_count;
@@ -3410,7 +3796,7 @@ static size_t sl_launcher_find_id(const char *id) {
     for (size_t i = 0; i < g_launcher_count; i++) {
         const char *base = strrchr(g_launcher_items[i].bundle_path, '/');
         base = base ? base + 1 : g_launcher_items[i].bundle_path;
-        if (strncmp(base, id, n) == 0 && strcmp(base + n, ".app") == 0) return i;
+        if (!g_launcher_items[i].outside && strncmp(base, id, n) == 0 && strcmp(base + n, ".app") == 0) return i;
     }
     return (size_t)-1;
 }
@@ -3699,7 +4085,7 @@ void sl_windows_create_default(sl_ctx_t *ctx) {
 }
 
 void sl_windows_mark_app_dirty(const sl_ctx_t *ctx, const void *userdata) {
-    if (sl_widgets_mark(userdata)) return;   // a widget on the desktop, not a window
+    if (sl_widgets_mark(userdata) || sl_pick_mark(ctx, userdata)) return;   // a widget on the desktop, the middle of pick.c: not a window
     if (!ctx || !userdata || !g_windows || g_window_count == 0u) return;
     uint64_t now = peos_time_ns();
     for (size_t i = 0; i < g_window_count; i++) {
@@ -3711,7 +4097,7 @@ void sl_windows_mark_app_dirty(const sl_ctx_t *ctx, const void *userdata) {
 }
 
 void sl_windows_mark_app_pixels(const sl_ctx_t *ctx, const void *userdata) {
-    if (sl_widgets_mark(userdata)) return;
+    if (sl_widgets_mark(userdata) || sl_pick_mark(ctx, userdata)) return;
     if (!ctx || !userdata || !g_windows) return;
     uint64_t now = peos_time_ns();
     for (size_t i = 0; i < g_window_count; i++) {
@@ -3728,7 +4114,7 @@ void sl_windows_set_app_veil(const void *userdata, uint8_t alpha) {
 }
 
 void sl_windows_mark_app_dirty_all(const sl_ctx_t *ctx, const void *userdata) {
-    if (sl_widgets_mark(userdata)) return;
+    if (sl_widgets_mark(userdata) || sl_pick_mark(ctx, userdata)) return;
     for (size_t i = 0; ctx && userdata && g_windows && i < g_window_count; i++) {
         if (!g_windows[i].task || g_windows[i].task->userdata != userdata) continue;
         g_windows[i].force_redraw = 1u;
@@ -4369,12 +4755,7 @@ int sl_launcher_handle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
             uint8_t action = picked ? g_launcher_ctx_actions[row] : 0u;
             size_t item_index = g_launcher_ctx_item_index;
             uint32_t ax = g_launcher_ctx_x, ay = g_launcher_ctx_y;
-            if (g_launcher_ctx_info && g_launcher_info_details_row >= 0 &&
-                row == (uint32_t)g_launcher_info_details_row) {
-                printf("starlight: app card %s: details\n", g_launcher_items[item_index].title);
-                sl_launcher_info_open(ctx, item_index, ax, ay, 1u);   // the card again, with the details
-                return 1;
-            }
+            if (g_launcher_ctx_info && sl_launcher_info_activate(ctx, item_index, row)) return 1;
             uint8_t desk = g_launcher_ctx_desk;
             sl_launcher_context_close(ctx);   // before acting: Informazioni opens its own card
             if (picked && desk) sl_desk_menu_activate(ctx, action);
@@ -4443,8 +4824,7 @@ int sl_launcher_cursor(const sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     if (g_launcher_ctx_open && sl_point_in_rect(x, y, g_launcher_ctx_x, g_launcher_ctx_y, g_launcher_ctx_w, g_launcher_ctx_h)) {
         if (!g_launcher_ctx_info) return SL_CUR_HAND;
         uint32_t row = sl_launcher_ctx_row(ctx, y);
-        return g_launcher_info_details_row >= 0 && row == (uint32_t)g_launcher_info_details_row ? SL_CUR_HAND
-                                                                                               : SL_CUR_ARROW;
+        return sl_launcher_info_pick(row) ? SL_CUR_HAND : SL_CUR_ARROW;
     }
     sl_dock_layout_t L;
     sl_dock_layout(ctx, &L);
@@ -4542,7 +4922,7 @@ int sl_launcher_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
     if (g_launcher_ctx_open) {
         uint32_t pad = sl_context_menu_pad(ctx), row_h = sl_context_menu_row_h(ctx);
         for (uint32_t r = 0u; r < g_launcher_ctx_rows; r++) {
-            if (g_launcher_ctx_info && (int32_t)r != g_launcher_info_details_row) continue;
+            if (g_launcher_ctx_info && !sl_launcher_info_pick(r)) continue;
             sl_focus_add(l, (int32_t)(g_launcher_ctx_x + pad),
                          (int32_t)(g_launcher_ctx_y + sl_context_menu_row_top(ctx, sl_launcher_context_label_cb, NULL, 0u, r)),
                          g_launcher_ctx_w > 2u * pad ? g_launcher_ctx_w - 2u * pad : g_launcher_ctx_w, row_h, 12u, 1u,
@@ -4922,6 +5302,29 @@ void sl_windows_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
 // Esc closes the dock's or the desktop's menu (or an app's card), as a click
 // elsewhere does: the keyboard's, or a controller's B (gamepad.c).
 int sl_launcher_menu_key(sl_ctx_t *ctx, const peos_input_event_t *ev) {
+    // In an app's card: the arrows go through the rows that do something
+    // (the folders given to it, Details), Enter picks the one lit.
+    if (ctx && ev && g_launcher_ctx_open && g_launcher_ctx_info && g_launcher_ctx_rows) {
+        int down = ev->code == PEOS_KEY_DOWN, up = ev->code == PEOS_KEY_UP;
+        if (down || up) {
+            uint32_t n = g_launcher_ctx_rows;
+            int32_t r = g_launcher_ctx_hover_row;
+            for (uint32_t i = 0u; ev->pressed && i < n; i++) {
+                r = r < 0 ? (down ? 0 : (int32_t)n - 1) : (int32_t)(((uint32_t)r + (down ? 1u : n - 1u)) % n);
+                if (!sl_launcher_info_pick((uint32_t)r)) continue;
+                g_launcher_ctx_hover_row = r;
+                sl_launcher_invalidate_overlay(ctx, g_launcher_ctx_x, g_launcher_ctx_y, g_launcher_ctx_w + 2u, g_launcher_ctx_h + 2u);
+                break;
+            }
+            return 1;
+        }
+        if (ev->code == PEOS_KEY_ENTER) {   // not again at its repeats: the row under it is another by then
+            if (ev->pressed && !g_info_enter && g_launcher_ctx_hover_row >= 0)
+                (void)sl_launcher_info_activate(ctx, g_launcher_ctx_item_index, (uint32_t)g_launcher_ctx_hover_row);
+            g_info_enter = ev->pressed;
+            return 1;
+        }
+    }
     if (!ctx || !ev || !g_launcher_ctx_open || ev->code != PEOS_KEY_ESC) return 0;
     if (ev->pressed) {
         printf("starlight: %s closed (Esc)\n", g_launcher_ctx_desk ? "desktop menu" : "dock menu");
@@ -5368,8 +5771,11 @@ static void sl_dock_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, vo
         if (rows > 0u) {
             sl_context_menu_draw(ctx, g_launcher_ctx_x, g_launcher_ctx_y, g_launcher_ctx_w, g_launcher_ctx_h,
                                  sl_context_menu_row_h(ctx), rows, 0u, rows,
-                                 g_launcher_ctx_hover_row,
+                                 // a folder given is lit its own way (sl_launcher_info_draw_given)
+                                 g_launcher_ctx_info && g_launcher_ctx_hover_row >= 0 && g_info_row_given[g_launcher_ctx_hover_row]
+                                     ? -1 : g_launcher_ctx_hover_row,
                                  0u, sl_launcher_context_label_cb, NULL);
+            if (g_launcher_ctx_info) sl_launcher_info_draw_given(ctx);
         }
     }
     sl_clip_clear(ctx);

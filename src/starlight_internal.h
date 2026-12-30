@@ -127,6 +127,11 @@ int sl_windows_title_button_release(sl_ctx_t *ctx, uint32_t x, uint32_t y);
 void sl_windows_destroy_all(void);
 void sl_windows_mark_focused_activity(void);
 int sl_windows_open_app_bundle_path(sl_ctx_t *ctx, const char *bundle_path);
+// The same, with a file for it ("" none), asked by an app (by: its
+// userdata; NULL: Starlight itself). An app of the catalog (directly in
+// /system/apps or /apps) opens: 1. For any other the user is asked first
+// (ask_open.h), and 0 comes back.
+int sl_windows_open_bundle(sl_ctx_t *ctx, const char *bundle_path, const char *file, void *by);
 void sl_window_move(sl_window_t *win, uint32_t new_x, uint32_t new_y);
 sl_window_t* sl_window_get_focused(void);
 // The window of an app, wherever it is in the stack now, or NULL.

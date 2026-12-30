@@ -7,6 +7,9 @@
 #include "i18n.h"
 #include "ui_sdk.h"
 #include "clipboard.h"
+#include "given.h"
+#include "pick.h"
+#include "peos/path_rules.h"
 #include "file_drag.h"
 #include "gamepad.h"
 #include "capture.h"
@@ -280,6 +283,7 @@ typedef struct {
     // said hello: from another app's OPEN_FILE.
     char open_file[PEOS_PATH_MAX];
     uint8_t open_pending;
+    char open_lend[PEOS_PATH_MAX_PREFIX];   // that file, to lend it when it listens ("" no)
     uint8_t widget;      // a widget on the desktop, not the app's window
 } orbit_slot_cfg_t;
 
@@ -421,6 +425,17 @@ typedef struct {
     uint8_t veil_next;          // the frame just committed: its VEIL's alpha (0 none)
     uint8_t veil_set;           // ... different from the one drawn: the window takes it before drawing
     uint8_t body_changed;       // a select or menu opened or closed while drawing: the body again (next tick)
+    // The user on this app (docs/release-1.0.0-plan.md, phase 21, hole F):
+    // when they last acted on it, and last gave it a paste.
+    uint64_t gesture_ns, paste_ns;
+    uint64_t clip_refused_log_ns;   // the last line in the log of a clipboard not given
+    uint32_t clip_refused;          // how many since that line
+    uint64_t open_refused_ns;       // the user said no to an app it wanted opened
+    // The folders its process may use, as the kernel was told at its start
+    // and since (scoped 0: no limits, the terminal of before the catalog).
+    uint8_t scoped;
+    uint32_t scope_n;
+    peos_path_grant_t scope[PEOS_PATH_MAX_GRANTS];
     uint8_t gesture_record;     // "HOST GESTURE_RECORD 1" (SLUI SDK 1.0.35): its gestures come to it, not done
     int64_t child_stdin_fd;
     int64_t child_stdout_fd;
@@ -451,6 +466,7 @@ static sl_ctx_t *g_host_ctx = NULL;
 static uint8_t g_reload_display_requested = 0u;
 static uint8_t g_reload_theme_requested = 0u;
 static uint8_t g_open_app_requested = 0u;
+static void *g_open_app_by = NULL;             // the app that asked, NULL: Starlight itself
 static char g_open_app_bundle_path[256];
 static char g_open_app_file[PEOS_PATH_MAX];   // with OPEN_FILE: what the app is to open ("" for none)
 // The language apps get (Technical Alpha plan, phase 4): sl_app_host_set_language.
@@ -531,11 +547,10 @@ static void orbit_clip_append(orbit_shell_t *shell, const char *src) {
     if (shell->clip) shell->clip[shell->clip_len] = '\0';
 }
 
-// OPEN_FILE path: a file for the app to open (SLUI SDK 1.0.12).
-static void orbit_send_ui_event_open_file(orbit_shell_t *shell, const char *path) {
-    if (!shell || shell->child_stdin_fd < 0 || !path) return;
-    const char *prefix = "@SLUI EVENT OPEN_FILE ";
-    (void)peos_fwrite((uint64_t)shell->child_stdin_fd, prefix, peos_strlen(prefix));
+// The rest of a line, a text: escaped, and the line's end.
+static void orbit_lend_real(orbit_shell_t *shell, const char *file, const char *real);
+
+static void orbit_send_escaped_line(orbit_shell_t *shell, const char *path) {
     for (size_t i = 0u; path[i]; i++) {
         char c = path[i];
         if (c == '\\') (void)peos_fwrite((uint64_t)shell->child_stdin_fd, "\\\\", 2u);
@@ -545,6 +560,13 @@ static void orbit_send_ui_event_open_file(orbit_shell_t *shell, const char *path
         else (void)peos_fwrite((uint64_t)shell->child_stdin_fd, &c, 1u);
     }
     (void)peos_fwrite((uint64_t)shell->child_stdin_fd, "\n", 1u);
+}
+
+static void orbit_send_ui_event_open_file(orbit_shell_t *shell, const char *path) {
+    if (!shell || shell->child_stdin_fd < 0 || !path) return;
+    const char *prefix = "@SLUI EVENT OPEN_FILE ";
+    (void)peos_fwrite((uint64_t)shell->child_stdin_fd, prefix, peos_strlen(prefix));
+    orbit_send_escaped_line(shell, path);
 }
 
 // DROP_FILE i n x y path: a file dragged here from another app (SLUI SDK 1.0.21).
@@ -577,10 +599,44 @@ static void orbit_send_ui_event_drop_file(orbit_shell_t *shell, uint32_t i, uint
     (void)peos_fwrite((uint64_t)shell->child_stdin_fd, "\n", 1u);
 }
 
-static void orbit_send_ui_event_clipboard(orbit_shell_t *shell) {
+// The clipboard is the user's (a password goes through it): an app gets what
+// it holds only while its window is the one in front, and only just after the
+// user acted on it. A paste given by Starlight (Caps+S, the clipboard
+// manager) is the clearest of these: a slow app has longer to ask for it.
+#define ORBIT_CLIP_GESTURE_NS 1500000000ull   // a key or a click: about a second, and room for a slow app
+#define ORBIT_CLIP_PASTE_NS   5000000000ull
+#define ORBIT_CLIP_LOG_NS    10000000000ull   // one line in the log at most this often, for each app
+
+static int orbit_in_front(const orbit_shell_t *shell) {
+    const sl_window_t *front = sl_window_get_focused();
+    return front && !front->minimized && front->task && front->task->userdata == shell &&
+           shell->slot_index < g_orbit_slot_count && !g_orbit_cfg[shell->slot_index].widget;
+}
+
+// The user acted on it a moment ago.
+static int orbit_just_used(const orbit_shell_t *shell) {
+    return shell->gesture_ns && peos_time_ns() - shell->gesture_ns <= ORBIT_CLIP_GESTURE_NS;
+}
+
+static int orbit_clipboard_allowed(orbit_shell_t *shell) {
+    int in_front = orbit_in_front(shell);
+    uint64_t now = peos_time_ns();
+    if (in_front && (orbit_just_used(shell) || (shell->paste_ns && now - shell->paste_ns <= ORBIT_CLIP_PASTE_NS))) return 1;
+    shell->clip_refused++;
+    if (!shell->clip_refused_log_ns || now - shell->clip_refused_log_ns >= ORBIT_CLIP_LOG_NS) {
+        printf("starlight: clipboard not given to \"%s\": %s (%u times)\n", shell->title,
+               in_front ? "the user did nothing there" : "not the window in front", (unsigned)shell->clip_refused);
+        shell->clip_refused_log_ns = now;
+        shell->clip_refused = 0u;
+    }
+    return 0;
+}
+
+// given 0: as if it were empty (the app is never left waiting).
+static void orbit_send_ui_event_clipboard(orbit_shell_t *shell, int given) {
     if (!shell || shell->child_stdin_fd < 0) return;
     uint32_t len = 0u;
-    const char *text = sl_clipboard_current_text(&len);
+    const char *text = given ? sl_clipboard_current_text(&len) : NULL;
     const char *prefix = "@SLUI EVENT CLIPBOARD ";
     (void)peos_fwrite((uint64_t)shell->child_stdin_fd, prefix, peos_strlen(prefix));
     for (uint32_t i = 0u; text && i < len; i++) {
@@ -2397,6 +2453,7 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
         // (drawn with the hello, without the file) is not shown.
         if (shell->slot_index < g_orbit_slot_count && g_orbit_cfg[shell->slot_index].open_pending) {
             g_orbit_cfg[shell->slot_index].open_pending = 0u;
+            orbit_lend_real(shell, g_orbit_cfg[shell->slot_index].open_file, g_orbit_cfg[shell->slot_index].open_lend);
             orbit_send_ui_event_open_file(shell, g_orbit_cfg[shell->slot_index].open_file);
             shell->open_hold = 2u;
             shell->open_hold_until = peos_time_ns() + ORBIT_OPEN_HOLD_NS;
@@ -2668,14 +2725,15 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
         }
         if (orbit_token_is(host_tok, host_len, "CLIPBOARD_GET") || orbit_token_is(host_tok, host_len, "CLIPBOARD_GET_ANY")) {
             shell->pixels.quiet_line = 1u;
-            if (sl_clipboard_kind() == SL_CLIPBOARD_IMAGE) {
+            int given = orbit_clipboard_allowed(shell);
+            if (given && sl_clipboard_kind() == SL_CLIPBOARD_IMAGE) {
                 if (orbit_token_is(host_tok, host_len, "CLIPBOARD_GET_ANY")) {
                     sl_clip_share_send(g_host_ctx, shell);
                     return 1;
                 }
                 sl_clipboard_notify_text_only(g_host_ctx);   // and an empty text
             }
-            orbit_send_ui_event_clipboard(shell);
+            orbit_send_ui_event_clipboard(shell, given);
             return 1;
         }
         if (orbit_token_is(host_tok, host_len, "OPEN_APP")) {
@@ -2692,6 +2750,7 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             }
             orbit_copy_str(g_open_app_bundle_path, sizeof(g_open_app_bundle_path), tmp);
             g_open_app_file[0] = '\0';
+            g_open_app_by = shell;
             g_open_app_requested = 1u;
             return 1;
         }
@@ -2767,6 +2826,47 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             if (dir[0] == '/' && shell->bundle_dir[0]) orbit_recent_dir_add(shell->bundle_dir, dir);
             return 1;
         }
+        // A folder (or a file) of the user's for the app (SLUI SDK 1.0.48,
+        // pick.c): "PICK_FOLDER r|rw <start>", "PICK_FILE r|rw <exts> <start>".
+        // Only from the window in front, just after the user acted there. The
+        // answer always comes: EVENT GRANTED.
+        if (orbit_token_is(host_tok, host_len, "PICK_FOLDER") || orbit_token_is(host_tok, host_len, "PICK_FILE")) {
+            int files = orbit_token_is(host_tok, host_len, "PICK_FILE");
+            const char *rt = NULL, *et = NULL;
+            size_t rl = 0u, el = 0u;
+            char exts[96] = "*", raw[96], start[PEOS_PATH_MAX];
+            shell->pixels.quiet_line = 1u;
+            int ok = orbit_next_token(&p, &rt, &rl) && (orbit_token_is(rt, rl, "r") || orbit_token_is(rt, rl, "rw"));
+            if (ok && files) {
+                et = orbit_skip_spaces(p);
+                while (et && et[el] && et[el] != ' ') el += et[el] == '\\' && et[el + 1u] ? 2u : 1u;
+                ok = el && el < sizeof(raw);
+                if (ok) {
+                    memcpy(raw, et, el);
+                    raw[el] = '\0';
+                    orbit_copy_unescaped(exts, sizeof(exts), raw);
+                    p = et + el;
+                }
+            }
+            if (ok) orbit_copy_unescaped(start, sizeof(start), orbit_skip_spaces(p));
+            const char *no = !ok ? "it asked badly" : !orbit_in_front(shell) ? "not the window in front"
+                             : !orbit_just_used(shell) ? "the user did nothing there" : sl_pick_busy() ? "one is open already" : NULL;
+            if (no) {
+                printf("starlight: pick: \"%s\" asked: %s\n", shell->title, no);
+                sl_app_host_granted(shell, 0u, "");
+                return 1;
+            }
+            sl_pick_ask(g_host_ctx, shell, files, orbit_token_is(rt, rl, "rw") ? PEOS_PATH_RIGHTS_ALL : PEOS_PATH_READ, exts, start);
+            return 1;
+        }
+        // What is chosen in that window: only from the program Starlight hosts there.
+        if (orbit_token_is(host_tok, host_len, "PICK_AT") && sl_pick_hosts(shell)) {
+            char at[PEOS_PATH_MAX];
+            shell->pixels.quiet_line = 1u;
+            orbit_copy_unescaped(at, sizeof(at), p && *p == ' ' ? p + 1 : p ? p : "");
+            sl_pick_at(g_host_ctx, at);
+            return 1;
+        }
         if (orbit_token_is(host_tok, host_len, "OPEN_FILE")) {
             p = orbit_skip_spaces(p);
             const char *sep = NULL;
@@ -2787,13 +2887,19 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             char bundle[sizeof(g_open_app_bundle_path)];
             memcpy(bundle, p, (size_t)(sep - p));
             bundle[sep - p] = '\0';
-            orbit_copy_unescaped(g_open_app_bundle_path, sizeof(g_open_app_bundle_path), bundle);
-            orbit_copy_unescaped(g_open_app_file, sizeof(g_open_app_file), sep + 1);
-            if (g_open_app_bundle_path[0] == '\0' || g_open_app_file[0] == '\0') {
+            // Both whole before either is kept: a request already waiting
+            // must not end up with this one's bundle and its own file.
+            char path[sizeof(g_open_app_bundle_path)], file[sizeof(g_open_app_file)];
+            orbit_copy_unescaped(path, sizeof(path), bundle);
+            orbit_copy_unescaped(file, sizeof(file), sep + 1);
+            if (path[0] == '\0' || file[0] == '\0') {
                 orbit_send_ui_error(shell, ORBIT_SLUI_ERR_MALFORMED, "open_file_empty");
                 return 1;
             }
+            orbit_copy_str(g_open_app_bundle_path, sizeof(g_open_app_bundle_path), path);
+            orbit_copy_str(g_open_app_file, sizeof(g_open_app_file), file);
             printf("starlight: open %s with %s\n", g_open_app_file, g_open_app_bundle_path);
+            g_open_app_by = shell;
             g_open_app_requested = 1u;
             return 1;
         }
@@ -4045,6 +4151,8 @@ static int orbit_spawn_process(orbit_shell_t *shell) {
             return 0;
         }
     }
+    shell->scoped = 0u;
+    shell->scope_n = 0u;
     if (shell->slot_index < g_orbit_slot_count && g_orbit_cfg[shell->slot_index].paths_restrict) {
         const orbit_slot_cfg_t *cfg = &g_orbit_cfg[shell->slot_index];
         // An app always reads its own bundle: its resources and its languages
@@ -4059,6 +4167,17 @@ static int orbit_spawn_process(orbit_shell_t *shell) {
             grants[count].rights = PEOS_PATH_READ;
             count++;
         }
+        // Then the folders the user gave it, in its window (not a widget's).
+        if (!cfg->widget) {
+            static peos_path_grant_t given[SL_GIVEN_MAX];
+            uint32_t have = sl_given_for(shell->bundle_dir, given, SL_GIVEN_MAX), left = 0u;
+            for (uint32_t i = 0u; i < have; i++) {
+                if (count < PEOS_PATH_MAX_GRANTS) grants[count++] = given[i];
+                else left++;
+            }
+            if (have) printf("starlight: given: \"%s\" has %u of the user's folders%s\n", shell->title, (unsigned)(have - left),
+                             left ? ", no room for the others" : "");
+        }
         if (peos_path_set_spawn_scope(grants, count) != 0) {
             // Never fall back to the full filesystem when the scope cannot be applied.
             (void)peos_fclose((uint64_t)child_stdin_rd);
@@ -4067,6 +4186,9 @@ static int orbit_spawn_process(orbit_shell_t *shell) {
             (void)peos_fclose((uint64_t)parent_stdout_rd);
             return 0;
         }
+        shell->scoped = 1u;
+        shell->scope_n = (uint32_t)count;
+        memcpy(shell->scope, grants, count * sizeof(grants[0]));
     }
     int64_t pid = peos_spawnv(path, peos_strlen(path), arg,
                               child_stdin_rd, child_stdout_wr, child_stdout_wr);
@@ -4634,6 +4756,23 @@ static void orbit_on_input(sl_ctx_t *ctx, const sl_input_frame_t *frame,
 
     orbit_shell_t *shell = (orbit_shell_t *)userdata;
     if (!shell) return;
+
+    // The user acts on this app: a key, a button pressed or let go on what it
+    // draws, a paste (orbit_clipboard_allowed).
+    if (event) {
+        if (event->pressed) sl_app_host_gesture(shell);
+    } else if (frame) {
+        if (frame->mouse_left_pressed || frame->mouse_left_released || frame->mouse_right_pressed || frame->mouse_right_released) {
+            const sl_window_t *front = sl_window_get_focused();
+            uint32_t bx, by, bw, bh;
+            if (front && front->task && front->task->userdata == shell) {
+                sl_window_body_rect(front, &bx, &by, &bw, &bh);
+                if (ctx->cursor_x >= bx && ctx->cursor_y >= by && ctx->cursor_x < bx + bw && ctx->cursor_y < by + bh)
+                    sl_app_host_gesture(shell);
+            }
+        }
+        if (frame->clipboard_cmds & SL_CLIP_CMD_PASTE) shell->paste_ns = peos_time_ns();
+    }
 
     if (frame) {
         shell->ui.mouse_down = (frame->mouse_buttons & 0x01u) ? 1u : 0u;
@@ -5288,6 +5427,12 @@ static void orbit_ui_apply_keyboard_navigation(orbit_shell_t *shell) {
 
         if (code == PEOS_KEY_LEFT_NORM || code == PEOS_KEY_UP_NORM ||
             code == PEOS_KEY_RIGHT_NORM || code == PEOS_KEY_DOWN_NORM) {
+            // In "Choose a folder" the arrows are the rows' (pick.c), and so
+            // is Enter after them: the ring Tab left on a control goes.
+            if (sl_pick_hosts(shell)) {
+                shell->ui.keyboard_nav_active = 0u;
+                continue;
+            }
             // An app with pixels of its own (Orion's picture, Pegasus's page)
             // has the arrows: between its buttons the focus moves with Tab
             // (docs/system-apps-ux-plan.md, phase 5).
@@ -7257,16 +7402,11 @@ void sl_app_host_tick(sl_ctx_t *ctx) {
     }
     if (g_open_app_requested) {
         g_open_app_requested = 0u;
-        if (sl_windows_open_app_bundle_path(ctx, g_open_app_bundle_path) && g_open_app_file[0]) {
-            for (size_t i = 0u; i < g_orbit_slot_count; i++) {
-                if (!g_orbit_cfg[i].enabled || g_orbit_cfg[i].widget ||
-                    strcmp(g_orbit_cfg[i].bundle_dir, g_open_app_bundle_path) != 0) continue;
-                orbit_copy_str(g_orbit_cfg[i].open_file, sizeof(g_orbit_cfg[i].open_file), g_open_app_file);
-                g_orbit_cfg[i].open_pending = 1u;
-                break;
-            }
-        }
+        // An app outside the catalog does not open here: the user is asked,
+        // with a copy of what was asked now (starlight_windows.c).
+        (void)sl_windows_open_bundle(ctx, g_open_app_bundle_path, g_open_app_file, g_open_app_by);
         g_open_app_file[0] = '\0';
+        g_open_app_by = NULL;
     }
     uint64_t now = peos_time_ns();
     for (size_t i = 0u; i < g_orbit_slot_count; i++) {
@@ -7288,6 +7428,7 @@ void sl_app_host_tick(sl_ctx_t *ctx) {
         }
         if (g_orbit_cfg[i].open_pending && shell->ui.enabled) {   // a file to open, now it listens
             g_orbit_cfg[i].open_pending = 0u;
+            orbit_lend_real(shell, g_orbit_cfg[i].open_file, g_orbit_cfg[i].open_lend);
             orbit_send_ui_event_open_file(shell, g_orbit_cfg[i].open_file);
         }
         orbit_tip_tick(ctx, shell, now);
@@ -7466,9 +7607,11 @@ int sl_app_host_takes_own_drops(const void *userdata) {
     return (sl_app_host_takes_files(shell) && shell->drag_count) ? 1 : 0;
 }
 
-void sl_app_host_drop_file(void *userdata, uint32_t i, uint32_t n, uint32_t x, uint32_t y, const char *path) {
+void sl_app_host_drop_file(void *userdata, uint32_t i, uint32_t n, uint32_t x, uint32_t y, const char *path,
+                           const void *source) {
     orbit_shell_t *shell = (orbit_shell_t *)userdata;
     if (!sl_app_host_takes_files(shell)) return;
+    sl_app_host_lend(shell, path, source);
     orbit_send_ui_event_drop_file(shell, i, n, x, y, path);
 }
 
@@ -7484,10 +7627,149 @@ void sl_app_host_drag_over(void *userdata, int in, uint32_t x, uint32_t y) {
 }
 
 void sl_app_host_open_with(const char *bundle_path, const char *file) {
+    sl_app_host_open_for(bundle_path, file, NULL);
+}
+
+void sl_app_host_open_for(const char *bundle_path, const char *file, void *by) {
     if (!bundle_path || !bundle_path[0] || !file || !file[0]) return;
     orbit_copy_str(g_open_app_bundle_path, sizeof(g_open_app_bundle_path), bundle_path);
     orbit_copy_str(g_open_app_file, sizeof(g_open_app_file), file);
+    g_open_app_by = by;
     g_open_app_requested = 1u;
+}
+
+size_t sl_app_host_slot_of_bundle(const char *bundle_path) {
+    for (size_t i = 0u; bundle_path && bundle_path[0] && i < g_orbit_slot_count; i++) {
+        if (g_orbit_cfg[i].enabled && !g_orbit_cfg[i].widget && strcmp(g_orbit_cfg[i].bundle_dir, bundle_path) == 0)
+            return i;
+    }
+    return SIZE_MAX;
+}
+
+// The file as the kernel sees it, when it can be lent for by: a plain file,
+// that by may read ("" and 0: no). A link lends where it leads.
+static int orbit_lendable(const char *file, const void *by, char *real, size_t cap) {
+    peos_stat_t st;
+    char whole[PEOS_PATH_MAX];
+    real[0] = '\0';
+    if (file[0] != '/' || !peos_real_path(file, whole, sizeof(whole)) || strlen(whole) >= cap) return 0;
+    memset(&st, 0, sizeof(st));
+    if (peos_stat_ex(whole, strlen(whole), &st, PEOS_STAT_NOFOLLOW) < 0 || st.kind != PEOS_STAT_FILE) return 0;
+    if (by && !sl_app_host_allows(by, whole, PEOS_PATH_READ)) {
+        printf("starlight: lend: %s: not lent, \"%s\" cannot read it itself\n", whole, sl_app_host_title(by));
+        return 0;
+    }
+    memcpy(real, whole, strlen(whole) + 1u);
+    return 1;
+}
+
+static void orbit_lend_real(orbit_shell_t *shell, const char *file, const char *real) {
+    peos_path_grant_t g;
+    if (!real[0] || (sl_app_host_allows(shell, real, PEOS_PATH_READ) && sl_app_host_allows(shell, file, PEOS_PATH_READ))) return;
+    // Under the name it was given too, when that goes through a link: a link
+    // opens nothing by itself, the kernel wants the place it leads to as well.
+    const char *name[2] = { real, strcmp(file, real) != 0 && peos_path_normal(file) ? file : NULL };
+    for (int i = 0; i < 2; i++) {
+        if (!name[i] || strlen(name[i]) >= sizeof(g.prefix)) continue;
+        memset(&g, 0, sizeof(g));
+        g.rights = PEOS_PATH_READ;
+        memcpy(g.prefix, name[i], strlen(name[i]) + 1u);
+        int r = sl_app_host_grant(shell, &g);
+        if (r != 2) printf("starlight: lend: %s to \"%s\"%s\n", name[i], shell->title, r ? "" : ": the kernel said no");
+    }
+}
+
+void sl_app_host_lend(void *userdata, const char *file, const void *by) {
+    orbit_shell_t *shell = (orbit_shell_t *)userdata;
+    char real[PEOS_PATH_MAX_PREFIX];
+    if (shell && file && orbit_lendable(file, by, real, sizeof(real))) orbit_lend_real(shell, file, real);
+}
+
+int sl_app_host_allows(const void *userdata, const char *path, uint32_t right) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    if (!shell || shell->slot_index >= g_orbit_slot_count || !path) return 0;
+    const orbit_slot_cfg_t *cfg = &g_orbit_cfg[shell->slot_index];
+    uint64_t cap = right == PEOS_PATH_WRITE ? PEOS_CAP_FS_WRITE : PEOS_CAP_FS_READ;
+    if (cfg->caps_restrict && !(cfg->caps_mask & cap)) return 0;
+    return !shell->scoped || peos_path_covered(shell->scope, shell->scope_n, path, right);
+}
+
+int sl_app_host_room(const void *userdata) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    return shell && (!shell->scoped || shell->scope_n < PEOS_PATH_MAX_GRANTS);
+}
+
+int sl_app_host_grant(void *userdata, const peos_path_grant_t *g) {
+    orbit_shell_t *shell = (orbit_shell_t *)userdata;
+    if (!shell || shell->child_pid <= 0 || !g) return 0;
+    if (!shell->scoped || (peos_path_covered(shell->scope, shell->scope_n, g->prefix, PEOS_PATH_READ) &&
+                           (!(g->rights & PEOS_PATH_WRITE) || peos_path_covered(shell->scope, shell->scope_n, g->prefix, PEOS_PATH_WRITE))))
+        return 2;
+    if (shell->scope_n >= PEOS_PATH_MAX_GRANTS || peos_path_scope_add((uint64_t)shell->child_pid, g) != 0) return 0;
+    shell->scope[shell->scope_n++] = *g;
+    return 1;
+}
+
+void sl_app_host_granted(void *userdata, uint32_t rights, const char *path) {
+    orbit_shell_t *shell = (orbit_shell_t *)userdata;
+    if (!shell || shell->child_stdin_fd < 0) return;
+    char head[32];
+    int n = snprintf(head, sizeof(head), "@SLUI EVENT GRANTED %u ", (unsigned)rights);
+    (void)peos_fwrite((uint64_t)shell->child_stdin_fd, head, (size_t)n);
+    orbit_send_escaped_line(shell, path);
+}
+
+const char *sl_app_host_bundle(const void *userdata) {
+    return userdata ? ((const orbit_shell_t *)userdata)->bundle_dir : "";
+}
+
+const char *sl_app_host_title(const void *userdata) {
+    return userdata ? ((const orbit_shell_t *)userdata)->title : "";
+}
+
+int sl_app_host_listens(const void *userdata) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    return shell && shell->initialized && shell->child_pid > 0 && shell->ui.host_hello_sent;   // (no frame of its own yet)
+}
+
+void sl_app_host_send_open(void *userdata, const char *text) {
+    orbit_send_ui_event_open_file((orbit_shell_t *)userdata, text);
+}
+
+void sl_app_host_focus_items(const sl_window_t *win, const void *userdata, sl_focus_list_t *l) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    if (!shell || !shell->ui.committed || !shell->ui.cmds) return;
+    for (size_t i = 0u; i < shell->ui.cmd_count; i++) {
+        const orbit_ui_cmd_t *cmd = &shell->ui.cmds[i];
+        uint32_t x = 0u, y = 0u, w = 0u, h = 0u;
+        if (!orbit_ui_cmd_is_interactive(cmd) || cmd->type == ORBIT_UI_CMD_SCROLL_V || !orbit_ui_cmd_rect(win, cmd, &x, &y, &w, &h))
+            continue;
+        sl_focus_add(l, (int32_t)x, (int32_t)y, w, h, h < 28u ? h / 2u : 14u, 2u, SL_FOCUS_ID(SL_FOCUS_SRC_WIN, 0x8000u + (uint32_t)i));
+    }
+}
+
+void sl_app_host_give_file(const char *bundle_path, const char *file, const void *by) {
+    size_t i = sl_app_host_slot_of_bundle(bundle_path);
+    if (i == SIZE_MAX || !file || !file[0]) return;
+    orbit_copy_str(g_orbit_cfg[i].open_file, sizeof(g_orbit_cfg[i].open_file), file);
+    // Whether it can be lent is about who asks now; it is lent when it listens.
+    (void)orbit_lendable(file, by, g_orbit_cfg[i].open_lend, sizeof(g_orbit_cfg[i].open_lend));
+    g_orbit_cfg[i].open_pending = 1u;
+}
+
+void sl_app_host_gesture(void *userdata) {
+    orbit_shell_t *shell = (orbit_shell_t *)userdata;
+    if (shell) shell->gesture_ns = peos_time_ns();
+}
+
+void sl_app_host_open_refused(void *userdata) {
+    orbit_shell_t *shell = (orbit_shell_t *)userdata;
+    if (shell) shell->open_refused_ns = peos_time_ns();
+}
+
+int sl_app_host_may_ask(const void *userdata) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    return !shell || !shell->open_refused_ns || shell->gesture_ns > shell->open_refused_ns;
 }
 
 void sl_app_host_set_language(const char *code, uint8_t classic) {

@@ -57,6 +57,8 @@ void sl_skin_metrics_sysmenu(const sl_skin_t *skin) {
 #define SM_VEIL g_m_sysmenu.veil   // as the apps' dialogs (SLUI VEIL)
 #define SM_BTN_H g_m_sysmenu.btn_h
 
+uint32_t sl_sysmenu_veil(void) { return SM_VEIL; }
+
 enum { SM_ITEM_ABOUT = 0, SM_ITEM_REBOOT, SM_ITEM_OFF, SM_ITEMS };
 // SM_BUSY_*: Spegni or Riavvia while PeOS is being installed (the user's
 // design "Spegni", 2026-11-19): not now, or at the end.

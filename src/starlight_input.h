@@ -63,5 +63,10 @@ int sl_input_caps_alone(void);
 void sl_input_caps_gesture(void);
 int sl_input_gesture_end(void);
 int sl_input_poll(sl_ctx_t *ctx, sl_input_frame_t *out);
+// The keys down now (Caps and its chords apart): how many went into codes.
+// And the mouse's buttons, as in the last frame's mouse_buttons.
+#define SL_INPUT_HELD_MAX 16u
+uint32_t sl_input_keys_held(uint16_t *codes, uint32_t max);
+uint8_t sl_input_buttons(void);
 // A key held (its next repeat) or Caps held (the clipboard manager opens): when.
 void sl_input_wake(void);

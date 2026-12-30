@@ -384,6 +384,18 @@ static void sl_emit_synthetic_repeats(sl_input_frame_t *out, uint64_t now_ns) {
     }
 }
 
+uint32_t sl_input_keys_held(uint16_t *codes, uint32_t max) {
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < SL_KEY_REPEAT_SLOTS && n < max; i++) {
+        if (g_key_repeat[i].down) codes[n++] = g_key_repeat[i].code;
+    }
+    return n;
+}
+
+uint8_t sl_input_buttons(void) {
+    return g_prev_mouse_buttons;
+}
+
 void sl_input_wake(void) {
     for (uint32_t i = 0u; i < SL_KEY_REPEAT_SLOTS; i++) {
         const sl_key_repeat_slot_t *slot = &g_key_repeat[i];

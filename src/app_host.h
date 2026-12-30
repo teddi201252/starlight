@@ -1,5 +1,6 @@
 #pragma once
 
+#include "focus.h"
 #include "peos/path_scope_abi.h"
 #include "window.h"
 
@@ -32,6 +33,40 @@ void sl_app_host_set_language(const char *code, uint8_t classic);   // classic: 
 // Opens the app of <bundle_path> (or brings it in front) and gives it <file>
 // as an OPEN_FILE once it listens: what another app's OPEN_FILE does.
 void sl_app_host_open_with(const char *bundle_path, const char *file);
+// The same asked by an app (by: its userdata), a widget's click: the file is
+// lent to the one opened only if `by` may read it itself.
+void sl_app_host_open_for(const char *bundle_path, const char *file, void *by);
+// The slot of the app (not a widget) of that bundle, or SIZE_MAX; and a file
+// for it, given once it listens.
+size_t sl_app_host_slot_of_bundle(const char *bundle_path);
+void sl_app_host_give_file(const char *bundle_path, const char *file, const void *by);
+// ---- an app's folders (docs/release-1.0.0-plan.md, phase 21, question 16)
+// The app may use path with this right (PEOS_PATH_READ or _WRITE): its own
+// folders, those the user gave it, the files lent to it. path as the kernel
+// sees it: no links in it (peos_real_path).
+int sl_app_host_allows(const void *userdata, const char *path, uint32_t right);
+// One more for the running app. 1: done, 2: it had it already, 0: no (it is
+// not running, the kernel says no, 16 folders already).
+int sl_app_host_grant(void *userdata, const peos_path_grant_t *g);
+int sl_app_host_room(const void *userdata);      // room for one more
+// This one file, to read, while it runs: the user (or another app that may
+// read it, by) opens it there. Nothing when it may read it already.
+void sl_app_host_lend(void *userdata, const char *file, const void *by);
+void sl_app_host_granted(void *userdata, uint32_t rights, const char *path);   // the answer: EVENT GRANTED (0 and "": nothing)
+const char *sl_app_host_bundle(const void *userdata);
+const char *sl_app_host_title(const void *userdata);
+// A program hosted in a window of Starlight's own (pick.c): it said hello; a
+// text for it, as OPEN_FILE; what the controller's ring may take of it.
+int sl_app_host_listens(const void *userdata);
+void sl_app_host_send_open(void *userdata, const char *text);
+void sl_app_host_focus_items(const sl_window_t *win, const void *userdata, sl_focus_list_t *l);
+// The user just acted on the app (a key, a click in its window, a
+// controller's button): for a moment it may read the clipboard.
+void sl_app_host_gesture(void *userdata);
+// The user said no to an app this one wanted opened: it does not ask again
+// until the user acts on it. may_ask: 1 when it can.
+void sl_app_host_open_refused(void *userdata);
+int sl_app_host_may_ask(const void *userdata);
 /* Limits the rights of the app started in this slot (call after slot_configure). */
 int sl_app_host_slot_restrict_caps(size_t index, uint64_t caps_mask);
 /* Limits the filesystem the app may touch (call after slot_configure). */
@@ -63,7 +98,8 @@ int sl_app_host_takes_files(const void *userdata);
 // let go on its own window (a folder of Curiosity's).
 int sl_app_host_takes_own_drops(const void *userdata);
 /* File i of n dragged onto the app, let go at x,y of its body. */
-void sl_app_host_drop_file(void *userdata, uint32_t i, uint32_t n, uint32_t x, uint32_t y, const char *path);
+void sl_app_host_drop_file(void *userdata, uint32_t i, uint32_t n, uint32_t x, uint32_t y, const char *path,
+                           const void *source);
 // Files dragged over the app's window: in 1 at x, y of its body as they move, 0 when they leave.
 void sl_app_host_drag_over(void *userdata, int in, uint32_t x, uint32_t y);
 /* What this input changes in the focused app: 1, the rect to add to the

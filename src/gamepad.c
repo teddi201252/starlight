@@ -1,5 +1,6 @@
 // Game controllers for the apps (docs/gamepad-plan.md, phase 5): see gamepad.h.
 #include "gamepad.h"
+#include "app_host.h"
 
 #include "energy.h"
 #include "i18n.h"
@@ -767,6 +768,10 @@ void sl_gamepad_tick(sl_ctx_t *ctx) {
             } else if (r->type == PEOS_GAMEPAD_STATE) {
                 s->kind = r->kind;
                 s->seq = r->seq;
+                // A button newly down is the user on the app that has the
+                // controllers (the clipboard: app_host.c).
+                if (g_target && (r->u.state.buttons & ~s->state.buttons & ~(uint32_t)PEOS_GAMEPAD_BTN_GUIDE))
+                    sl_app_host_gesture(g_target);
                 s->state = r->u.state;
                 // The screen's light: also what an app takes for itself (a game
                 // played with the controller had the screen go dark, 2026-12-26).
