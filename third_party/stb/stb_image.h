@@ -6956,7 +6956,7 @@ static void *stbi__load_gif_main_outofmem(stbi__gif *g, stbi_uc *out, int **dela
    STBI_FREE(g->background);
 
    if (out) STBI_FREE(out);
-   if (delays && *delays) STBI_FREE(*delays);
+   if (delays && *delays) { STBI_FREE(*delays); *delays = 0; }   // PeOS: the caller freed it again
    return stbi__errpuc("outofmem", "Out of memory");
 }
 
@@ -7020,7 +7020,7 @@ static void *stbi__load_gif_main(stbi__context *s, int **delays, int *x, int *y,
             }
             memcpy( out + ((layers - 1) * stride), u, stride );
             if (layers >= 2) {
-               two_back = out - 2 * stride;
+               two_back = out + (layers - 2) * stride;   // PeOS: was before the buffer (out - 2 * stride)
             }
 
             if (delays) {

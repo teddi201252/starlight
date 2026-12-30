@@ -1535,6 +1535,24 @@ static int orbit_point_in(uint32_t px, uint32_t py, uint32_t x, uint32_t y, uint
     return dx >= 0 && dy >= 0 && dx < (int64_t)w && dy < (int64_t)h;
 }
 
+// What an app asks for, within reason: a size of four thousand million pixels
+// had the desktop drawing for minutes, every other app with it (1.0.0, phase
+// 21, tests/fuzz/starlight.c). A corner may be negative (a row half above).
+#define ORBIT_UI_SIZE_MAX 65536u
+#define ORBIT_UI_POS_MAX (1 << 20)
+static uint32_t orbit_ui_pos(uint32_t v) {
+    int32_t i = (int32_t)v;
+    return (uint32_t)(i > ORBIT_UI_POS_MAX ? ORBIT_UI_POS_MAX : i < -ORBIT_UI_POS_MAX ? -ORBIT_UI_POS_MAX : i);
+}
+static void orbit_ui_cmd_bound(orbit_ui_cmd_t *cmds, size_t n) {
+    for (size_t i = 0u; cmds && i < n; i++) {
+        cmds[i].x = orbit_ui_pos(cmds[i].x);
+        cmds[i].y = orbit_ui_pos(cmds[i].y);
+        if (cmds[i].w > ORBIT_UI_SIZE_MAX) cmds[i].w = ORBIT_UI_SIZE_MAX;
+        if (cmds[i].h > ORBIT_UI_SIZE_MAX) cmds[i].h = ORBIT_UI_SIZE_MAX;
+    }
+}
+
 // Each command's clip: the CLIP_PUSHes open around it, one inside the other.
 #define ORBIT_CLIP_DEPTH 16u
 static void orbit_ui_cmd_clips(orbit_ui_cmd_t *cmds, size_t n) {
@@ -2486,6 +2504,7 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             peos_memcpy(shell->ui.cmds, shell->ui.staged_cmds,
                         shell->ui.cmd_count * sizeof(shell->ui.cmds[0]));
         }
+        orbit_ui_cmd_bound(shell->ui.cmds, shell->ui.cmd_count);
         orbit_ui_cmd_clips(shell->ui.cmds, shell->ui.cmd_count);
         {   // a dialog's veil came or went: the window knows before it is drawn
             uint8_t veil = 0u;
@@ -6183,9 +6202,14 @@ static void orbit_draw_grad2d(sl_ui_ctx_t *ui, uint32_t x, uint32_t y, uint32_t 
                               const uint8_t grad[4][4]) {
     if (!ui || !ui->ctx || !grad || w == 0u || h == 0u) return;
     sl_ctx_t *ctx = ui->ctx;
-    for (uint32_t yy = 0u; yy < h; yy++) {
+    // only what is on the screen
+    int64_t left = (int32_t)x, top = (int32_t)y;
+    uint32_t x0 = left < 0 ? (uint32_t)-left : 0u, y0 = top < 0 ? (uint32_t)-top : 0u, w0 = w, h0 = h;
+    if (left + w > ctx->fb.width) w0 = left < ctx->fb.width ? (uint32_t)(ctx->fb.width - left) : 0u;
+    if (top + h > ctx->fb.height) h0 = top < ctx->fb.height ? (uint32_t)(ctx->fb.height - top) : 0u;
+    for (uint32_t yy = y0; yy < h0; yy++) {
         uint32_t ty = (h > 1u) ? ((yy * 255u) / (h - 1u)) : 0u;
-        for (uint32_t xx = 0u; xx < w; xx++) {
+        for (uint32_t xx = x0; xx < w0; xx++) {
             uint32_t tx = (w > 1u) ? ((xx * 255u) / (w - 1u)) : 0u;
             uint8_t r = orbit_bilerp_u8(grad[0][0], grad[1][0], grad[2][0], grad[3][0], tx, ty);
             uint8_t g = orbit_bilerp_u8(grad[0][1], grad[1][1], grad[2][1], grad[3][1], tx, ty);

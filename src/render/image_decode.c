@@ -206,6 +206,8 @@ static uint8_t *sl_orient_rgba(uint8_t *px, int *w, int *h, int o) {
     return (uint8_t *)out;
 }
 
+#define SL_DECODE_PIXELS_MAX (1ull << 27)   // 11585 x 11585, 512 MB decoded
+
 static int sl_decode_internal(const uint8_t *data, size_t len, sl_image_t *out_image) {
     if (!data || !out_image || len == 0) return 0;
     if (len > 0x7fffffffU) return 0;
@@ -213,6 +215,9 @@ static int sl_decode_internal(const uint8_t *data, size_t len, sl_image_t *out_i
     peos_memset(out_image, 0, sizeof(*out_image));
 
     int w = 0, h = 0, channels = 0;
+    // its size first: a few bytes can ask for gigabytes
+    if (!stbi_info_from_memory(data, (int)len, &w, &h, &channels) || w <= 0 || h <= 0 ||
+        (uint64_t)w * (uint64_t)h > SL_DECODE_PIXELS_MAX) return 0;
     // Force RGBA output so blending code is always deterministic.
     uint8_t *decoded = stbi_load_from_memory(data, (int)len, &w, &h, &channels, 4);
     if (!decoded || w <= 0 || h <= 0) return 0;

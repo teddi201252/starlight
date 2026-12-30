@@ -13,6 +13,8 @@
 // (tools/slskin, Starlight's render/svg_icon.c, the host test's own).
 #include "nanosvg/nanosvg.h"
 #include "nanosvg/nanosvgrast.h"
+#include "nanosvg/svg_dashes.h"
+#include "stb/ttf_check.h"
 
 #define SKB_PI 3.14159265358979f
 
@@ -136,6 +138,14 @@ int skb_color(skb_t *s, const char *t, skb_rgb_t *out, float *alpha) {
     return 0;
 }
 
+// The largest things a recipe may ask for. A theme comes from outside: a blur
+// of 3000 or a tile of 9000 kept the skin's thread for minutes and took the
+// memory (tests/fuzz/skin.c). The skins there are stay far below.
+#define SKB_BLUR_MAX 200.0f
+#define SKB_SIDE_MAX 1024
+
+static int side_ok(int v) { return v >= 0 && v <= SKB_SIDE_MAX; }
+
 // DX,DY,BLUR,COLOUR[,ALPHA%[,SPREAD]]
 static int parse_shadow(skb_t *s, const char *t, skb_shadow_t *sh) {
     memset(sh, 0, sizeof(*sh));
@@ -161,6 +171,12 @@ static int parse_shadow(skb_t *s, const char *t, skb_shadow_t *sh) {
     if (skb_color(s, f[3], &sh->color, &var_alpha) != 0) return -1;
     sh->alpha = (n > 4 ? (float)atof(f[4]) / 100.0f : 1.0f) * var_alpha;
     sh->spread = n > 5 ? (float)atof(f[5]) : 0.0f;
+    // (written so that a NaN fails it)
+    if (!(fabsf(sh->dx) <= SKB_BLUR_MAX && fabsf(sh->dy) <= SKB_BLUR_MAX && sh->blur >= 0.0f &&
+          sh->blur <= SKB_BLUR_MAX && fabsf(sh->spread) <= SKB_BLUR_MAX)) {
+        fail(s, "too large a shadow", t);
+        return -1;
+    }
     return 0;
 }
 
@@ -495,6 +511,10 @@ skb_entry_t *skb_add_entry(skb_t *s, const char *name, uint16_t kind) {
 
 // A nine-slice surface. height 0 = stretches both ways.
 int skb_surface(skb_t *s, const char *name, const skb_style_t *st, int radius, int height, int alpha) {
+    if (!side_ok(radius) || !side_ok(height)) {
+        fail(s, "too large a surface", name);
+        return -1;
+    }
     int pad[4];
     skb_style_pads(st, pad);
     int settle = style_settle(st);
@@ -552,6 +572,10 @@ int skb_surface(skb_t *s, const char *name, const skb_style_t *st, int radius, i
 // icon, if any, is drawn by the caller's function over it.
 int skb_tile(skb_t *s, const char *name, const skb_style_t *st, int size, int radius, int alpha,
              void (*icon)(skb_canvas_t *c, float x, float y, void *user), void *user) {
+    if (!side_ok(size) || !side_ok(radius)) {
+        fail(s, "too large a tile", name);
+        return -1;
+    }
     int pad[4];
     skb_style_pads(st, pad);
     int w = pad[0] + size + pad[2];
@@ -693,6 +717,7 @@ static NSVGimage *svg_load(skb_t *s, const char *rel) {
         fail(s, "cannot parse", rel);
         return NULL;
     }
+    svg_tame_dashes(img);
     return img;   // no shapes is fine: a blank tile
 }
 
@@ -1147,6 +1172,18 @@ static int svg_font_line(skb_t *s, char **tok, int n) {
             if (!ttf) {
                 fail(s, "cannot read", file);
                 return -1;
+            }
+            // a theme's own font is anybody's: looked at before stb_truetype,
+            // with the zeros it may read into (PeOS's own are not)
+            if (strncmp(file, "system:", 7) != 0) {
+                uint8_t *padded = realloc(ttf, len + TTF_PAD);
+                if (padded) memset(padded + len, 0, TTF_PAD);
+                if (!padded || !ttf_check(padded, len)) {
+                    free(padded ? padded : ttf);
+                    fail(s, "bad font", file);
+                    return -1;
+                }
+                ttf = padded;
             }
             skb_face_file_t *slot = &s->face_files[s->face_file_next];
             s->face_file_next = (s->face_file_next + 1) % SKB_FACE_FILES;

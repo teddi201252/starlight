@@ -9,6 +9,7 @@
 #include "render/blit.h"
 #include "render/skin_bake.h"
 #include "ui_sdk.h"   // sl_ui_runtime_version
+#include "stb/ttf_check.h"
 
 #define SYSTEM_FONTS "/starlight/fonts"
 #define SKIN_FONTS "/starlight/skin/fonts"
@@ -209,13 +210,15 @@ static skb_ttf_t *open_file(gfile_t *f) {
     if (peos_stat(f->path, strlen(f->path), &st, sizeof(st)) != 0 || st.is_dir || st.size > FILE_MAX_BYTES ||
         g.loaded + st.size > LOADED_MAX_BYTES)
         return NULL;
-    uint8_t *buf = malloc((size_t)st.size + 1u);
+    int ours = !strncmp(f->path, SYSTEM_FONTS "/", sizeof(SYSTEM_FONTS));
+    uint8_t *buf = calloc(1, (size_t)st.size + (ours ? 1u : TTF_PAD));
     size_t n = 0;
     if (!buf || peos_read_file(f->path, strlen(f->path), buf, (size_t)st.size, &n) < 0) {
         free(buf);
         return NULL;
     }
-    f->ttf = skb_ttf_open(buf, n);
+    // a theme's font is anybody's: looked at first (stb/ttf_check.h)
+    f->ttf = ours || ttf_check(buf, n) ? skb_ttf_open(buf, n) : NULL;
     if (!f->ttf) {
         free(buf);
         return NULL;
