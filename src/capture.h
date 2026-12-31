@@ -23,6 +23,9 @@ typedef struct sl_window sl_window_t;
 
 // From the app host (app: the app's userdata, it lives as long as Starlight).
 void sl_capture_list(sl_ctx_t *ctx, void *app, uint32_t tw, uint32_t th);
+// The inside of a window made small, for Starlight itself (winpick.c): tw x th
+// all covered, from its top left, 0xFFRRGGBB. 0: not drawn yet.
+int sl_capture_window_thumb(const sl_ctx_t *ctx, const sl_window_t *win, uint32_t *dst, uint32_t tw, uint32_t th);
 void sl_capture_start(sl_ctx_t *ctx, void *app, uint32_t source, uint32_t fps, uint32_t max_w, uint32_t max_h);
 void sl_capture_stop(void *app);
 void sl_capture_ack(void *app);

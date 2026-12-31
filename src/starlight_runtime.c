@@ -10,6 +10,7 @@
 #include "notify.h"
 #include "music.h"
 #include "volpop.h"
+#include "winpick.h"
 #include "peos/tz.h"
 #include "i18n.h"
 #include "app_host.h"
@@ -1359,6 +1360,7 @@ void sl_cursor_update(sl_ctx_t *ctx) {
     if (k < 0) k = sl_hub_cursor(ctx, x, y);
     if (k < 0) k = sl_widgets_cursor(ctx, x, y);
     if (k < 0) k = sl_volpop_cursor(ctx, x, y);
+    if (k < 0) k = sl_winpick_cursor(ctx, x, y);
     if (k < 0) k = sl_music_cursor(ctx, x, y);
     if (k < 0) k = sl_notify_cursor(ctx, x, y);
     if (k < 0) k = sl_launcher_cursor(ctx, x, y);
@@ -1590,7 +1592,7 @@ int sl_handle_input(sl_ctx_t *ctx) {
     }
 
     for (uint8_t i = 0u; i < input.key_event_count; i++) {   // Esc closes the notification centre
-        if (sl_launcher_menu_key(ctx, &input.key_events[i]) ||
+        if (sl_launcher_menu_key(ctx, &input.key_events[i]) || sl_winpick_handle_key(ctx, &input.key_events[i]) ||
             sl_sysmenu_handle_key(ctx, &input.key_events[i]) || sl_desk_handle_key(ctx, &input.key_events[i]) ||
             sl_volpop_handle_key(ctx, &input.key_events[i]) || sl_music_handle_key(ctx, &input.key_events[i]) ||
             sl_notify_handle_key(ctx, &input.key_events[i])) {
@@ -1627,6 +1629,11 @@ int sl_handle_input(sl_ctx_t *ctx) {
         }
     }
 
+    if (input.mouse_middle_pressed && sl_launcher_handle_middle_click(ctx, ctx->cursor_x, ctx->cursor_y)) {
+        sl_drag_stop();
+        return 0;
+    }
+
     if (input.mouse_left_pressed) {
         // A click can move the focus: then both frames change (raised or
         // flat). Windows are reordered on focus, so remember the task.
@@ -1637,7 +1644,8 @@ int sl_handle_input(sl_ctx_t *ctx) {
             (sl_volpop_open() && sl_volpop_handle_click(ctx, ctx->cursor_x, ctx->cursor_y)) ||
             sl_music_handle_click(ctx, ctx->cursor_x, ctx->cursor_y) ||
             sl_volpop_handle_click(ctx, ctx->cursor_x, ctx->cursor_y) ||
-            sl_notify_handle_click(ctx, ctx->cursor_x, ctx->cursor_y)) {
+            sl_notify_handle_click(ctx, ctx->cursor_x, ctx->cursor_y) ||
+            sl_winpick_handle_click(ctx, ctx->cursor_x, ctx->cursor_y)) {
             sl_drag_stop();
             // Pressed and let go in the same frame: the release came first.
             if (input.mouse_left_released && sl_music_held()) sl_music_release(ctx, ctx->cursor_x);

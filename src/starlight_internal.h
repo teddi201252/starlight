@@ -95,6 +95,17 @@ int sl_windows_top_opaque_rect(const sl_ctx_t *ctx, uint32_t *x, uint32_t *y, ui
 int sl_windows_close_at_cursor(sl_ctx_t *ctx, uint32_t x, uint32_t y);
 // The cursor each part wants at x,y (sl_cursor_kind_t), or -1: not theirs.
 int sl_launcher_cursor(const sl_ctx_t *ctx, uint32_t x, uint32_t y);
+int sl_launcher_handle_middle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y);   // the wheel on a tile: another window
+// The windows of an app (winpick.c), item its index in the catalog: how many
+// are open, and the i-th, in the order of their numbers ("Orbit", "Orbit 2").
+#define SL_APP_WINDOWS_MAX 12u
+size_t sl_launcher_windows(size_t item, sl_window_t **out, size_t cap);
+int sl_launcher_may_new(size_t item);            // it can have one more
+int sl_launcher_new_window(sl_ctx_t *ctx, size_t item);
+void sl_launcher_window_front(sl_ctx_t *ctx, uint32_t serial);
+void sl_launcher_window_close(sl_ctx_t *ctx, uint32_t serial);   // as its button: the app may ask first
+int sl_launcher_tile_place(sl_ctx_t *ctx, size_t item, uint32_t *right, uint32_t *mid_y);   // the dock's right edge, the tile's middle
+void sl_launcher_tile_raise(sl_ctx_t *ctx, size_t item);         // as under the mouse; (size_t)-1: none
 int sl_windows_cursor(const sl_ctx_t *ctx, uint32_t x, uint32_t y);
 // An app was just opened and has not shown anything yet.
 uint8_t sl_windows_launching(void);

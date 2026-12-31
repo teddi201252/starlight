@@ -39,6 +39,14 @@ void sl_app_host_open_for(const char *bundle_path, const char *file, void *by);
 // The slot of the app (not a widget) of that bundle, or SIZE_MAX; and a file
 // for it, given once it listens.
 size_t sl_app_host_slot_of_bundle(const char *bundle_path);
+// Another window of the app in slot `from` (docs/release-1.0.0-plan.md, phase
+// 22): a program of its own with the same rights and folders. set_main: the
+// app's first window closed, this one takes its place (a file opened with the
+// app goes to it). many_windows: the app said it can be open more than once
+// ("HOST MANY_WINDOWS 1"), or it is a program in the terminal.
+int sl_app_host_slot_copy(size_t index, size_t from);
+void sl_app_host_slot_set_main(size_t index);
+int sl_app_host_many_windows(const void *userdata);
 void sl_app_host_give_file(const char *bundle_path, const char *file, const void *by);
 // ---- an app's folders (docs/release-1.0.0-plan.md, phase 21, question 16)
 // The app may use path with this right (PEOS_PATH_READ or _WRITE): its own

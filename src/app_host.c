@@ -285,6 +285,7 @@ typedef struct {
     uint8_t open_pending;
     char open_lend[PEOS_PATH_MAX_PREFIX];   // that file, to lend it when it listens ("" no)
     uint8_t widget;      // a widget on the desktop, not the app's window
+    uint8_t copy;        // another window of an app whose first one is in its own slot
 } orbit_slot_cfg_t;
 
 typedef struct {
@@ -437,6 +438,7 @@ typedef struct {
     uint32_t scope_n;
     peos_path_grant_t scope[PEOS_PATH_MAX_GRANTS];
     uint8_t gesture_record;     // "HOST GESTURE_RECORD 1" (SLUI SDK 1.0.35): its gestures come to it, not done
+    uint8_t many_windows;       // "HOST MANY_WINDOWS 1" (SLUI SDK 1.0.49): it can be open more than once
     int64_t child_stdin_fd;
     int64_t child_stdout_fd;
     uint64_t next_poll_ns;
@@ -2560,6 +2562,16 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
         // it is in front (GESTURE events) instead of their actions.
         if (orbit_token_is(host_tok, host_len, "RELOAD_GESTURES")) {
             sl_gesture_reload();
+            return 1;
+        }
+        if (orbit_token_is(host_tok, host_len, "MANY_WINDOWS")) {   // "HOST MANY_WINDOWS 0|1" (SLUI SDK 1.0.49)
+            uint32_t on = 0u;
+            if (!orbit_parse_u32(&p, &on)) {
+                orbit_send_ui_error(shell, ORBIT_SLUI_ERR_MALFORMED, "many_windows_invalid_args");
+                return 1;
+            }
+            shell->many_windows = on ? 1u : 0u;
+            shell->pixels.quiet_line = 1u;
             return 1;
         }
         if (orbit_token_is(host_tok, host_len, "GESTURE_RECORD")) {
@@ -7597,6 +7609,7 @@ int sl_app_host_slot_configure(size_t index, const char *title, const char *exec
     g_orbit_cfg[index].paths_restrict = 0u;
     g_orbit_cfg[index].path_count = 0u;
     g_orbit_cfg[index].widget = 0u;
+    g_orbit_cfg[index].copy = 0u;
     if (g_orbit[index] && !g_orbit[index]->initialized) {
         orbit_cfg_apply_to_shell(index);
     }
@@ -7664,7 +7677,7 @@ void sl_app_host_open_for(const char *bundle_path, const char *file, void *by) {
 
 size_t sl_app_host_slot_of_bundle(const char *bundle_path) {
     for (size_t i = 0u; bundle_path && bundle_path[0] && i < g_orbit_slot_count; i++) {
-        if (g_orbit_cfg[i].enabled && !g_orbit_cfg[i].widget && strcmp(g_orbit_cfg[i].bundle_dir, bundle_path) == 0)
+        if (g_orbit_cfg[i].enabled && !g_orbit_cfg[i].widget && !g_orbit_cfg[i].copy && strcmp(g_orbit_cfg[i].bundle_dir, bundle_path) == 0)
             return i;
     }
     return SIZE_MAX;
@@ -7829,6 +7842,7 @@ void sl_app_host_slot_stop(size_t index) {
     g_orbit[index]->initialized = 0u;   // the next one in this slot starts clean
     g_orbit_cfg[index].enabled = 0u;
     g_orbit_cfg[index].widget = 0u;
+    g_orbit_cfg[index].copy = 0u;
     g_orbit_cfg[index].open_pending = 0u;
     g_orbit_cfg[index].bundle_dir[0] = '\0';
 }
@@ -7865,6 +7879,34 @@ int sl_app_host_widget_menu(const void *userdata, uint32_t *id, char *out, size_
 void sl_app_host_widget_menu_pick(void *userdata, uint32_t id, uint32_t option) {
     orbit_shell_t *shell = (orbit_shell_t *)userdata;
     if (shell && shell->child_pid > 0) orbit_send_ui_event_context_menu(shell, id, option);
+}
+
+// ------------------------------------- another window of the same app
+
+int sl_app_host_slot_copy(size_t index, size_t from) {
+    if (index == from || from >= g_orbit_slot_count || !g_orbit_cfg[from].enabled) return 0;
+    if (!orbit_slots_ensure(index + 1u)) return 0;
+    g_orbit_cfg[index] = g_orbit_cfg[from];   // the same program, rights and folders
+    g_orbit_cfg[index].widget = 0u;
+    g_orbit_cfg[index].copy = 1u;
+    g_orbit_cfg[index].open_pending = 0u;
+    g_orbit_cfg[index].open_file[0] = '\0';
+    g_orbit_cfg[index].open_lend[0] = '\0';
+    if (g_orbit[index] && !g_orbit[index]->initialized) orbit_cfg_apply_to_shell(index);
+    return 1;
+}
+
+void sl_app_host_slot_set_main(size_t index) {
+    if (index < g_orbit_slot_count) g_orbit_cfg[index].copy = 0u;
+}
+
+int sl_app_host_many_windows(const void *userdata) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    if (!shell || !shell->initialized || shell->child_pid <= 0) return 0;
+    if (shell->many_windows) return 1;
+    // A program in Starlight's own terminal (Orbit) draws nothing by itself
+    // and has no way to say it: once it has written something.
+    return !shell->ui.host_hello_sent && orbit_is_text_terminal(shell) && (shell->rows_total || shell->pending_len);
 }
 
 size_t sl_app_host_next_slot_index(void) {

@@ -9,6 +9,7 @@
 #include "stick.h"
 #include "music.h"
 #include "volpop.h"
+#include "winpick.h"
 #include "intro.h"
 #include "sysmenu.h"
 #include "ask_open.h"
@@ -203,6 +204,7 @@ static const sl_layer_t k_layers[] = {
     { sl_windows_render_all, sl_perf_add_windows },
     { sl_launcher_render, sl_perf_add_dock },                // dock and app manager
     { sl_notify_render, NULL },
+    { sl_winpick_render, sl_perf_add_dock },                 // the windows of an app, by its tile
     { sl_volpop_render, NULL },                              // the volume's card, from the top bar
     { sl_music_render, NULL },                               // the mini player, the toast
     { sl_widgets_render, NULL },                             // the desktop being changed, a widget's menu (widgets.c)

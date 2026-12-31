@@ -672,6 +672,7 @@ int sl_input_poll(sl_ctx_t *ctx, sl_input_frame_t *out) {
         }
         out->mouse_right_pressed = (right_now && !right_prev) ? 1u : 0u;
         out->mouse_right_released = (!right_now && right_prev) ? 1u : 0u;
+        out->mouse_middle_pressed = ((mev.buttons & 0x04u) && !(g_prev_mouse_buttons & 0x04u)) ? 1u : 0u;
 
         uint8_t buttons_changed = (mev.buttons != g_prev_mouse_buttons) ? 1u : 0u;
         out->mouse_updated = (out->mouse_moved ||

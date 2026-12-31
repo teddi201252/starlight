@@ -12,6 +12,7 @@
 #include "text_cut.h"
 #include "context_menu_renderer.h"
 #include "render/pixels.h"
+#include "winpick.h"
 #include "window.h"
 #include "capture.h"
 #include "focus.h"
@@ -156,7 +157,24 @@ typedef struct {
     // its app.ini wants a newer PeOS (min_peos=): it did not start, the
     // notification names this version
     char needs_peos[16];
+    uint32_t num;                   // its window's number: 0 or 1 the first ("Orbit"), 2 "Orbit 2"
 } sl_launcher_item_t;
+
+// The other windows of an app (docs/release-1.0.0-plan.md, phase 22; the
+// design is design/piu-finestre): each a program of its own in a slot of its
+// own. The first one is in the item's slot, and when it closes the next takes
+// its place there: the rest of Starlight finds an open app where it always did.
+typedef struct {
+    size_t slot;
+    uint32_t num;
+    app_instance_t *task;
+    char bundle[256];
+} sl_copy_t;
+#define SL_COPIES_MAX 48u
+static sl_copy_t g_copies[SL_COPIES_MAX];
+static size_t g_copy_n;
+static size_t g_copy_free[SL_COPIES_MAX + 1u];   // slots of windows closed: used again
+static size_t g_copy_free_n;
 
 typedef struct {
     uint8_t used;
@@ -230,6 +248,11 @@ static void sl_focus_top_visible(void);
 static int sl_window_is_closing(const sl_window_t *win);
 static void sl_anim_start_close(app_instance_t *task, int32_t current_y);
 static size_t sl_launcher_item_window(size_t launcher_index);
+#define SL_COPY_STEP 28u   // an app's next window, down and right of the one before
+static size_t sl_item_windows(size_t index, size_t *out, size_t cap, int closing);
+static int sl_item_may_new(size_t index);
+static void sl_copies_window_gone(const app_instance_t *task);
+static int sl_windows_title_button_act(sl_ctx_t *ctx, size_t idx, int b);
 static int sl_windows_open_launcher_item(sl_ctx_t *ctx, size_t launcher_index);
 static size_t sl_launcher_find_bundle(const char *bundle_path);
 static const char *sl_system_version(void);
@@ -1131,6 +1154,7 @@ void sl_skin_metrics_fin(const sl_skin_t *skin) {
 #define SL_FIN_W g_m_fin.w
 #define SL_FIN_H g_m_fin.h
 #define SL_PILL_H 36u
+#define SL_DOCK_MARK_GAP 5u   // between an app's marks (design/piu-finestre)
 #define SL_PILL_PAD 18u
 // The app manager (the dock fully widened).
 // The manager's measures (docs/skin-colors-plan.md, phase 14): soft's, or the
@@ -1211,7 +1235,7 @@ static struct {
     int32_t slot;       // where it would go among the pinned tiles (-1: not over the dock)
 } g_app_drag;
 #define SL_APP_DRAG_START 8u   // px the mouse moves before a press is a drag
-static uint64_t g_dock_indicators = 0u;    // running/focused bits last drawn
+static uint8_t g_dock_marks[SL_DOCK_MAX];  // each tile's marks last drawn: how many (0..3), << 2 which is in front
 static uint64_t g_dock_items_sig = 0u;     // the tiles last drawn (which apps, in order)
 static uint8_t g_dock_hover_in_mgr = 0u;   // the hovered item is a manager tile, not a dock one
 
@@ -1975,27 +1999,28 @@ static void sl_launcher_toggle(sl_ctx_t *ctx) {
     }
 }
 
-// Running and focused apps, one bit each per dock tile: when they change,
-// the indicators left of the tiles are redrawn.
-static uint64_t sl_dock_indicator_bits(const sl_dock_layout_t *L) {
-    uint64_t bits = 0u;
+// The marks left of each tile: one for each window of the app, three at
+// most, the one in front a bar. When they change they are drawn again.
+static void sl_dock_marks_now(const sl_dock_layout_t *L, uint8_t marks[SL_DOCK_MAX]) {
+    peos_memset(marks, 0, SL_DOCK_MAX);
     size_t orfeus = sl_music_active() ? sl_launcher_find_id("orfeus") : (size_t)-1;
-    for (size_t k = 0u; k < L->count && k < 32u; k++) {
-        app_instance_t *app = sl_app_host_instance_peek_at(g_launcher_items[L->item[k]].slot);
-        size_t w = app ? sl_window_index_for_task(app) : (size_t)-1;
-        if (w == (size_t)-1) {
+    for (size_t k = 0u; k < L->count && k < SL_DOCK_MAX; k++) {
+        size_t w[SL_APP_WINDOWS_MAX], n = sl_item_windows(L->item[k], w, SL_APP_WINDOWS_MAX, 1);
+        if (n == 0u) {
             // Orfeus's music goes on with its window closed (design/orfeus): the dot stays.
-            if (L->item[k] == orfeus) bits |= 1ull << (2u * k);
+            if (L->item[k] == orfeus) marks[k] = 1u;
             continue;
         }
-        bits |= 1ull << (2u * k);
-        if (w == g_focused_window && !g_windows[w].minimized) bits |= 2ull << (2u * k);
+        uint8_t front = 0u;
+        for (size_t i = 0u; i < n; i++)
+            if (w[i] == g_focused_window && !g_windows[w[i]].minimized) front = (uint8_t)(i < 3u ? i + 1u : 3u);
+        marks[k] = (uint8_t)((n < 3u ? n : 3u) | (uint32_t)front << 2);
     }
-    return bits;
 }
 
 static void sl_launcher_track_animation_dirty(sl_ctx_t *ctx) {
     if (!ctx || !sl_dock_ready(ctx)) return;
+    sl_winpick_tick(ctx);
     int sliding = sl_dock_move_tick(ctx);
     sl_dock_layout_t L;
     sl_dock_layout(ctx, &L);
@@ -2040,9 +2065,10 @@ static void sl_launcher_track_animation_dirty(sl_ctx_t *ctx) {
         printf("starlight: dock: %u pinned + %u open\n", (unsigned)L.pinned, (unsigned)open);
     }
 
-    uint64_t bits = sl_dock_indicator_bits(&L);
-    if (bits != g_dock_indicators) {
-        g_dock_indicators = bits;
+    uint8_t marks[SL_DOCK_MAX];
+    sl_dock_marks_now(&L, marks);
+    if (memcmp(marks, g_dock_marks, sizeof(marks)) != 0) {
+        peos_memcpy(g_dock_marks, marks, sizeof(marks));
         // the dots and bars with their glow, which reaches past the panel's edge
         sl_dirty_add_i64(ctx, (int64_t)L.px - 12, L.py, 48, L.ph);
     }
@@ -2070,13 +2096,17 @@ static void sl_launcher_context_close(sl_ctx_t *ctx) {
 // SL_CTX_FULL: "the dock is full" in place of Keep in Dock; it does nothing.
 // SL_CTX_WIDGET, _EDIT, _WALLPAPER, _ARRANGE, _SETTINGS: the desktop's menu.
 enum { SL_CTX_OPEN, SL_CTX_SHOW, SL_CTX_CLOSE, SL_CTX_PIN, SL_CTX_UNPIN, SL_CTX_INFO, SL_CTX_FULL,
-       SL_CTX_WALLPAPER, SL_CTX_ARRANGE, SL_CTX_SETTINGS, SL_CTX_WIDGET, SL_CTX_EDIT };
+       SL_CTX_WALLPAPER, SL_CTX_ARRANGE, SL_CTX_SETTINGS, SL_CTX_WIDGET, SL_CTX_EDIT,
+       SL_CTX_NEW, SL_CTX_SHOW_ALL, SL_CTX_CLOSE_ALL };
 
 static const char *sl_launcher_context_action_name(uint8_t action) {
     switch (action) {
         case SL_CTX_OPEN: return sl_tr("apps.ctx.open");
         case SL_CTX_SHOW: return sl_tr("apps.ctx.show");
         case SL_CTX_CLOSE: return sl_tr("apps.ctx.close");
+        case SL_CTX_NEW: return sl_tr("apps.ctx.new");
+        case SL_CTX_SHOW_ALL: return sl_tr("apps.ctx.show_all");
+        case SL_CTX_CLOSE_ALL: return sl_tr("apps.ctx.close_all");
         case SL_CTX_PIN: return sl_tr("apps.ctx.pin");
         case SL_CTX_UNPIN: return sl_tr("apps.ctx.unpin");
         case SL_CTX_FULL: return sl_tr("apps.ctx.dock_full");
@@ -2103,9 +2133,11 @@ static uint32_t sl_launcher_context_build(const sl_ctx_t *ctx, size_t item_index
     app_instance_t *app = sl_app_host_instance_peek_at(item->slot);
     if (!app) return 0u;
     uint32_t n = 0u;
-    if (sl_window_index_for_task(app) != (size_t)-1) {
-        out[n++] = SL_CTX_SHOW;
-        out[n++] = SL_CTX_CLOSE;
+    size_t w[SL_APP_WINDOWS_MAX], open = sl_item_windows(item_index, w, SL_APP_WINDOWS_MAX, 0);
+    if (open) {
+        out[n++] = open > 1u ? SL_CTX_SHOW_ALL : SL_CTX_SHOW;
+        if (sl_item_may_new(item_index)) out[n++] = SL_CTX_NEW;
+        out[n++] = open > 1u ? SL_CTX_CLOSE_ALL : SL_CTX_CLOSE;
     } else {
         out[n++] = SL_CTX_OPEN;
     }
@@ -2297,13 +2329,26 @@ static void sl_launcher_context_label_cb(uint32_t option_index, char *out, size_
     out[0] = '\0';
     if (option_index >= g_launcher_ctx_rows) return;
     if (g_launcher_ctx_info) sl_copy_str(out, out_cap, g_info_row_quiet[option_index] ? "" : g_launcher_info_lines[option_index]);
-    else if (g_launcher_ctx_actions[option_index] == SL_CTX_FULL && out_cap > 1u) {
-        out[0] = '~';   // drawn off: it says why, it does nothing (context_menu_renderer.c)
-        sl_copy_str(out + 1, out_cap - 1u, sl_launcher_context_action_name(SL_CTX_FULL));
+    else if (g_launcher_ctx_actions[option_index] == SL_CTX_FULL && out_cap > 2u) {
+        uint8_t over = option_index ? g_launcher_ctx_actions[option_index - 1u] : 0u;
+        size_t n = 0u;
+        if (over == SL_CTX_CLOSE || over == SL_CTX_CLOSE_ALL) out[n++] = SL_CONTEXT_MENU_GROUP;
+        out[n++] = '~';   // drawn off: it says why, it does nothing (context_menu_renderer.c)
+        sl_copy_str(out + n, out_cap - n, sl_launcher_context_action_name(SL_CTX_FULL));
     } else {
-        uint8_t line = g_launcher_ctx_actions[option_index] == SL_CTX_WALLPAPER && out_cap > 1u;   // under the widgets' two
+        uint8_t act = g_launcher_ctx_actions[option_index], over = option_index ? g_launcher_ctx_actions[option_index - 1u] : 0u;
+        // under the widgets' two; and what is about the app under what is about its windows
+        uint8_t line = (act == SL_CTX_WALLPAPER || (option_index && (over == SL_CTX_CLOSE || over == SL_CTX_CLOSE_ALL))) &&
+                       out_cap > 1u;
         if (line) out[0] = SL_CONTEXT_MENU_GROUP;
-        sl_copy_str(out + line, out_cap - line, sl_launcher_context_action_name(g_launcher_ctx_actions[option_index]));
+        sl_copy_str(out + line, out_cap - line, sl_launcher_context_action_name(act));
+        if (act == SL_CTX_NEW) {   // the other way to it, where a shortcut goes
+            size_t len = strlen(out);
+            if (len + 2u < out_cap) {
+                out[len] = '\t';
+                sl_copy_str(out + len + 1u, out_cap - len - 1u, sl_tr("apps.ctx.new_key"));
+            }
+        }
     }
 }
 
@@ -2437,6 +2482,7 @@ static void sl_launcher_popup_open(sl_ctx_t *ctx, size_t item_index, uint32_t an
 
 static void sl_launcher_context_open(sl_ctx_t *ctx, size_t item_index, uint32_t anchor_x, uint32_t anchor_y) {
     if (!ctx || item_index >= g_launcher_count) return;
+    sl_winpick_close(ctx);
     uint8_t actions[SL_LAUNCHER_CTX_ROWS_MAX];
     uint32_t count = sl_launcher_context_build(ctx, item_index, actions);
     if (count == 0u) return;
@@ -2504,6 +2550,17 @@ static int sl_launcher_context_activate(sl_ctx_t *ctx, size_t item_index, uint8_
         sl_launcher_info_open(ctx, item_index, anchor_x, anchor_y, 0u);
         return 1;
     }
+    if (action == SL_CTX_NEW) return sl_launcher_new_window(ctx, item_index);
+    if (action == SL_CTX_SHOW_ALL) {
+        sl_winpick_show(ctx, item_index);
+        return 1;
+    }
+    if (action == SL_CTX_CLOSE_ALL) {
+        size_t w[SL_APP_WINDOWS_MAX], n = sl_item_windows(item_index, w, SL_APP_WINDOWS_MAX, 0);
+        printf("starlight: dock: %s: %u windows, all closing\n", item->title, (unsigned)n);
+        for (size_t i = 0u; i < n; i++) (void)sl_windows_title_button_act(ctx, w[i], SL_WIN_BTN_CLOSE);
+        return 1;
+    }
     app_instance_t *app = sl_app_host_instance_peek_at(item->slot);
     if (!app) return 0;
     item->instance = app;
@@ -2556,7 +2613,7 @@ const char *sl_launcher_path_at(size_t i) {
 // now, the rights those of the app that are in caps too, its own paths.
 int sl_launcher_runs_here(const char *min_peos) {
     const char *sys = sl_system_version();
-    return !min_peos[0] || !sys[0] || store_version_cmp(sys, min_peos) >= 0;
+    return !min_peos[0] || !sys[0] || store_peos_enough(sys, min_peos);
 }
 
 int sl_launcher_widget_slot(size_t slot, const char *bundle_path, const char *args, uint64_t caps) {
@@ -2693,13 +2750,15 @@ size_t sl_windows_capture_order(const sl_ctx_t *ctx, sl_window_t **out, const ch
     if (settings != (size_t)-1) order[norder++] = settings;
     for (size_t k = 0u; k < norder && n < max; k++) {
         const sl_launcher_item_t *item = &g_launcher_items[order[k]];
-        app_instance_t *app = sl_app_host_instance_peek_at(item->slot);
-        size_t w = app ? sl_window_index_for_task(app) : (size_t)-1;
-        if (w == (size_t)-1 || w >= sizeof(taken) || taken[w] || sl_window_is_closing(&g_windows[w])) continue;
-        taken[w] = 1u;
-        out[n] = &g_windows[w];
-        if (bundles) bundles[n] = item->bundle_path;
-        n++;
+        size_t all[SL_APP_WINDOWS_MAX], have = sl_item_windows(order[k], all, SL_APP_WINDOWS_MAX, 0);
+        for (size_t i = 0u; i < have && n < max; i++) {
+            size_t w = all[i];
+            if (w >= sizeof(taken) || taken[w]) continue;
+            taken[w] = 1u;
+            out[n] = &g_windows[w];
+            if (bundles) bundles[n] = item->bundle_path;
+            n++;
+        }
     }
     for (size_t w = 0u; w < g_window_count && w < sizeof(taken) && n < max; w++) {
         if (taken[w] || sl_window_is_closing(&g_windows[w])) continue;
@@ -2740,6 +2799,7 @@ static void sl_window_close_index(size_t index) {
     }
 
     g_window_count--;
+    sl_copies_window_gone(task);
     if (g_window_count == 0u) {
         free(g_windows);
         g_windows = NULL;
@@ -2903,6 +2963,7 @@ void sl_windows_remember(sl_window_t *win) {
     if (!win || win->maximized || !win->task) return;
     sl_launcher_item_t *item = sl_launcher_item_for_task(win->task);
     if (!item || !item->bundle_path[0] || strchr(item->bundle_path, ' ')) return;
+    if (item->instance != win->task) return;   // another window of the app: the first one's place is the app's
     int i = sl_geom_find(item->bundle_path);
     if (i < 0) {
         if (g_geom_count >= SL_GEOM_MAX) {   // the oldest goes
@@ -2930,6 +2991,10 @@ void sl_windows_remember(sl_window_t *win) {
 static sl_launcher_item_t *sl_launcher_item_for_task(const app_instance_t *task) {
     for (size_t i = 0u; task && i < g_launcher_count; i++) {
         if (g_launcher_items[i].instance == task) return &g_launcher_items[i];
+    }
+    for (size_t c = 0u; task && c < g_copy_n; c++) {
+        size_t i = g_copies[c].task == task ? sl_launcher_find_bundle(g_copies[c].bundle) : (size_t)-1;
+        if (i != (size_t)-1) return &g_launcher_items[i];
     }
     return NULL;
 }
@@ -3040,7 +3105,7 @@ static int sl_launcher_reload_manifest(sl_launcher_item_t *item) {
     // instead of failing later on what this PeOS does not have
     const char *sys = sl_system_version();
     item->needs_peos[0] = '\0';
-    if (app.min_peos[0] && sys[0] && store_version_cmp(sys, app.min_peos) < 0) {
+    if (app.min_peos[0] && sys[0] && !store_peos_enough(sys, app.min_peos)) {
         sl_copy_str(item->needs_peos, sizeof(item->needs_peos), app.min_peos);
         printf("starlight: %s wants PeOS %s, this is %s: not started\n", app.title, app.min_peos, sys);
         char why[160];
@@ -3072,10 +3137,18 @@ static int sl_launcher_prespawn(size_t slot) {
     for (size_t i = 0u; i < g_launcher_count; i++) {
         if (g_launcher_items[i].slot == slot) return sl_launcher_reload_manifest(&g_launcher_items[i]);
     }
+    for (size_t c = 0u; c < g_copy_n; c++) {   // another window: what the app's slot says, read again too
+        if (g_copies[c].slot != slot) continue;
+        size_t i = sl_launcher_find_bundle(g_copies[c].bundle);
+        return i == (size_t)-1 || (sl_launcher_reload_manifest(&g_launcher_items[i]) &&
+                                   sl_app_host_slot_copy(slot, g_launcher_items[i].slot));
+    }
     return 1;
 }
 
 static int sl_windows_open_launcher_item_try(sl_ctx_t *ctx, size_t launcher_index);
+static int sl_launcher_make_window(sl_ctx_t *ctx, sl_launcher_item_t *item, app_instance_t *app, uint32_t num,
+                                   const sl_window_t *beside);
 
 // Open (or bring up) an app; when it cannot, a notification says so (the
 // click on the dock is not silent).
@@ -3094,6 +3167,176 @@ static void sl_windows_notify_not_opened(sl_ctx_t *ctx, size_t launcher_index) {
 static size_t sl_launcher_item_window(size_t launcher_index) {
     const app_instance_t *app = sl_app_host_instance_peek_at(g_launcher_items[launcher_index].slot);
     return app ? sl_window_index_for_task(app) : (size_t)-1;
+}
+
+// ---- more windows of one app (design/piu-finestre)
+
+// The app's windows, in the order of their numbers; closing: also those
+// going away.
+static size_t sl_item_windows(size_t index, size_t *out, size_t cap, int closing) {
+    if (index >= g_launcher_count) return 0u;
+    const sl_launcher_item_t *item = &g_launcher_items[index];
+    uint32_t nums[SL_APP_WINDOWS_MAX];
+    size_t n = 0u;
+    if (cap > SL_APP_WINDOWS_MAX) cap = SL_APP_WINDOWS_MAX;
+    for (size_t c = 0u; c <= g_copy_n && n < cap; c++) {   // 0: the first one, in the app's own slot
+        if (c && strcmp(g_copies[c - 1u].bundle, item->bundle_path) != 0) continue;
+        const app_instance_t *task = c ? g_copies[c - 1u].task : sl_app_host_instance_peek_at(item->slot);
+        size_t w = task ? sl_window_index_for_task(task) : (size_t)-1;
+        if (w == (size_t)-1 || (!closing && sl_window_is_closing(&g_windows[w]))) continue;
+        uint32_t num = c ? g_copies[c - 1u].num : item->num ? item->num : 1u;
+        size_t at = n++;
+        for (; at > 0u && nums[at - 1u] > num; at--) {
+            nums[at] = nums[at - 1u];
+            out[at] = out[at - 1u];
+        }
+        nums[at] = num;
+        out[at] = w;
+    }
+    return n;
+}
+
+// It can have one more: the app says so while it runs, no list does.
+static int sl_item_may_new(size_t index) {
+    size_t w[SL_APP_WINDOWS_MAX], n = sl_item_windows(index, w, SL_APP_WINDOWS_MAX, 0);
+    if (n == 0u || n >= SL_APP_WINDOWS_MAX || g_copy_n >= SL_COPIES_MAX) return 0;
+    for (size_t i = 0u; i < n; i++)
+        if (g_windows[w[i]].task && sl_app_host_many_windows(g_windows[w[i]].task->userdata)) return 1;
+    return 0;
+}
+
+int sl_launcher_may_new(size_t item) {
+    return sl_item_may_new(item);
+}
+
+static void sl_copy_release(size_t slot) {
+    sl_app_host_slot_stop(slot);
+    if (g_copy_free_n < sizeof(g_copy_free) / sizeof(g_copy_free[0])) g_copy_free[g_copy_free_n++] = slot;
+}
+
+static void sl_copy_drop(size_t c) {
+    for (size_t i = c + 1u; i < g_copy_n; i++) g_copies[i - 1u] = g_copies[i];
+    g_copy_n--;
+}
+
+// A window closed. Another one of an app: its slot is free. The app's first:
+// the next takes its place, with its own number.
+static void sl_copies_window_gone(const app_instance_t *task) {
+    if (!g_copy_n || !task) return;
+    for (size_t c = 0u; c < g_copy_n; c++) {
+        if (g_copies[c].task != task) continue;
+        size_t slot = g_copies[c].slot;
+        sl_copy_drop(c);
+        sl_copy_release(slot);
+        return;
+    }
+    sl_launcher_item_t *item = sl_launcher_item_for_task(task);
+    if (!item) return;
+    size_t next = (size_t)-1;
+    for (size_t c = 0u; c < g_copy_n; c++)
+        if (strcmp(g_copies[c].bundle, item->bundle_path) == 0 && (next == (size_t)-1 || g_copies[c].num < g_copies[next].num))
+            next = c;
+    if (next == (size_t)-1) return;
+    size_t old = item->slot;
+    item->slot = g_copies[next].slot;
+    item->instance = g_copies[next].task;
+    item->num = g_copies[next].num;
+    sl_app_host_slot_set_main(item->slot);
+    sl_copy_drop(next);
+    sl_copy_release(old);
+}
+
+static size_t sl_open_window_at(uint32_t serial) {
+    for (size_t i = 0u; i < g_window_count; i++)
+        if (g_windows[i].serial == serial && !sl_window_is_closing(&g_windows[i])) return i;
+    return (size_t)-1;
+}
+
+size_t sl_launcher_windows(size_t item, sl_window_t **out, size_t cap) {
+    size_t w[SL_APP_WINDOWS_MAX], n = sl_item_windows(item, w, cap, 0);
+    for (size_t i = 0u; i < n; i++) out[i] = &g_windows[w[i]];
+    return n;
+}
+
+void sl_launcher_window_front(sl_ctx_t *ctx, uint32_t serial) {
+    size_t w = sl_open_window_at(serial);
+    if (!ctx || w == (size_t)-1) return;
+    sl_window_rect_snapshot_t prev_focus = sl_window_snapshot_index(g_focused_window);
+    printf("starlight: window %s: in front (dock)\n", g_windows[w].title);
+    g_windows[w].minimized = 0u;
+    g_windows[w].force_redraw = 1u;
+    sl_window_rect_snapshot_t target = sl_window_snapshot_index(w);
+    sl_focus_window(w);
+    sl_windows_mark_focused_activity();
+    sl_dirty_add_snapshot(ctx, &prev_focus);
+    sl_dirty_add_snapshot(ctx, &target);
+}
+
+void sl_launcher_window_close(sl_ctx_t *ctx, uint32_t serial) {
+    size_t w = sl_open_window_at(serial);
+    if (!ctx || w == (size_t)-1) return;
+    printf("starlight: window %s: close (dock)\n", g_windows[w].title);
+    (void)sl_windows_title_button_act(ctx, w, SL_WIN_BTN_CLOSE);
+}
+
+int sl_launcher_tile_place(sl_ctx_t *ctx, size_t item, uint32_t *right, uint32_t *mid_y) {
+    if (!sl_dock_ready(ctx)) return 0;
+    sl_dock_layout_t L;
+    sl_dock_layout(ctx, &L);
+    for (size_t k = 0u; k < L.count; k++) {
+        if (L.item[k] != item) continue;
+        *right = L.px + L.pw;
+        *mid_y = L.tile_y[k] + SL_DOCK_TILE / 2u;
+        return 1;
+    }
+    return 0;
+}
+
+void sl_launcher_tile_raise(sl_ctx_t *ctx, size_t item) {
+    sl_dock_set_hover(ctx, item);
+}
+
+// Another window of the app: the same program once more, with a slot of its
+// own. An app that is not open opens; one that cannot be open twice comes in
+// front.
+int sl_launcher_new_window(sl_ctx_t *ctx, size_t index) {
+    if (!ctx || index >= g_launcher_count) return 0;
+    size_t w[SL_APP_WINDOWS_MAX], n = sl_item_windows(index, w, SL_APP_WINDOWS_MAX, 0);
+    if (n == 0u) return sl_windows_open_launcher_item(ctx, index);
+    sl_launcher_item_t *item = &g_launcher_items[index];
+    if (!sl_item_may_new(index)) {
+        size_t top = w[0];   // the last one used: the windows are in the order they lie
+        for (size_t i = 1u; i < n; i++) top = w[i] > top ? w[i] : top;
+        printf("starlight: dock: %s: no other window (%s)\n", item->title, n >= SL_APP_WINDOWS_MAX ? "enough of them" : "one at a time");
+        sl_launcher_window_front(ctx, g_windows[top].serial);
+        return 1;
+    }
+    uint32_t num = 1u;   // the first number none of them has
+    for (uint8_t again = 1u; again;) {
+        again = item->num == num || (num == 1u && item->num == 0u);
+        for (size_t c = 0u; c < g_copy_n && !again; c++)
+            again = g_copies[c].num == num && strcmp(g_copies[c].bundle, item->bundle_path) == 0;
+        if (again) num++;
+    }
+    size_t slot = g_copy_free_n ? g_copy_free[--g_copy_free_n] : sl_app_host_next_slot_index();
+    if (!sl_app_host_slot_copy(slot, item->slot)) return 0;
+    sl_copy_t *c = &g_copies[g_copy_n++];   // before it starts: the hook that reads its app.ini again looks here
+    peos_memset(c, 0, sizeof(*c));
+    c->slot = slot;
+    c->num = num;
+    sl_copy_str(c->bundle, sizeof(c->bundle), item->bundle_path);
+    sl_cursor_set(ctx, SL_CUR_WAIT);
+    app_instance_t *app = sl_app_host_instance_at(slot);
+    c->task = app;
+    size_t beside = w[0];
+    for (size_t i = 1u; i < n; i++) beside = w[i] > beside ? w[i] : beside;
+    if (!app || !sl_launcher_make_window(ctx, item, app, num, &g_windows[beside])) {
+        g_copy_n--;
+        sl_copy_release(slot);
+        sl_windows_notify_not_opened(ctx, index);
+        return 0;
+    }
+    return 1;
 }
 
 static int sl_windows_open_launcher_item(sl_ctx_t *ctx, size_t launcher_index) {
@@ -3135,16 +3378,43 @@ static int sl_windows_open_launcher_item_try(sl_ctx_t *ctx, size_t launcher_inde
         return 1;
     }
 
+    item->num = 1u;
+    return sl_launcher_make_window(ctx, item, app, 1u, NULL);
+}
+
+// The window's title: the app's, with its number from the second on.
+static void sl_item_title(const sl_launcher_item_t *item, uint32_t num, char *out, size_t cap) {
+    if (num > 1u) snprintf(out, cap, "%s %u", item->title, (unsigned)num);
+    else sl_copy_str(out, cap, item->title);
+}
+
+// The app's window, for a program just started. beside: another window of the
+// app, this one opens a step down and right of it, as large.
+static int sl_launcher_make_window(sl_ctx_t *ctx, sl_launcher_item_t *item, app_instance_t *app, uint32_t num,
+                                   const sl_window_t *beside) {
     sl_window_rect_snapshot_t prev_focus = sl_window_snapshot_index(g_focused_window);
 
     uint32_t x = 0u, y = 0u, w = 0u, h = 0u;
     sl_launcher_pick_window_rect(ctx, item, &x, &y, &w, &h);
+    if (beside) {
+        uint8_t back = beside->maximized;   // where it goes back to, not the whole screen
+        uint32_t bx = back ? beside->restore_x : beside->fullscreen ? beside->fs_x : beside->x;
+        uint32_t by = back ? beside->restore_y : beside->fullscreen ? beside->fs_y : beside->y;
+        w = back ? beside->restore_w : beside->fullscreen ? beside->fs_w : beside->width;
+        h = back ? beside->restore_h : beside->fullscreen ? beside->fs_h : beside->height;
+        x = bx + SL_COPY_STEP;
+        y = by + SL_COPY_STEP;
+        // no room left there: from the desktop's corner again
+        if (x + w > ctx->fb.width) x = sl_launcher_reserved_left(ctx) + 16u;
+        if (y + h > ctx->fb.height) y = sl_windows_top(ctx);
+        if (x + w > ctx->fb.width) x = ctx->fb.width > w ? ctx->fb.width - w : 0u;
+    }
 
     sl_window_t win;
     if (!sl_window_init(&win, ctx, app, x, y, w, h)) {
         return 0;
     }
-    sl_copy_str(win.title, sizeof(win.title), item->title);
+    sl_item_title(item, num, win.title, sizeof(win.title));
     // The limits of a resize: app.ini's min_width/min_height (else its
     // width/height: the size its layout was made for), max_*, resizable.
     {
@@ -3408,6 +3678,14 @@ static void sl_launcher_release_items(sl_launcher_item_t *items, size_t count) {
     free(items);
 }
 
+static uint8_t sl_window_retitle(size_t w, const sl_launcher_item_t *item, uint32_t num) {
+    char title[sizeof(g_windows[0].title)];
+    sl_item_title(item, num, title, sizeof(title));
+    if (strcmp(g_windows[w].title, title) == 0) return 0u;
+    sl_copy_str(g_windows[w].title, sizeof(g_windows[w].title), title);
+    return 1u;
+}
+
 static int sl_launcher_reconcile_catalog(sl_ctx_t *ctx,
                                          sl_scanned_app_t *entries,
                                          size_t count,
@@ -3492,10 +3770,13 @@ static int sl_launcher_reconcile_catalog(sl_ctx_t *ctx,
     for (size_t i = 0u; i < g_launcher_count; i++) {
         if (!g_launcher_items[i].instance) continue;
         size_t w = sl_window_index_for_task(g_launcher_items[i].instance);
-        if (w == (size_t)-1 || strcmp(g_windows[w].title, g_launcher_items[i].title) == 0) continue;
-        sl_copy_str(g_windows[w].title, sizeof(g_windows[w].title), g_launcher_items[i].title);
-        retitled = 1u;
+        if (w != (size_t)-1) retitled |= sl_window_retitle(w, &g_launcher_items[i], g_launcher_items[i].num);
     }
+    for (size_t c = 0u; c < g_copy_n; c++) {
+        size_t i = sl_launcher_find_bundle(g_copies[c].bundle), w = sl_window_index_for_task(g_copies[c].task);
+        if (i != (size_t)-1 && w != (size_t)-1) retitled |= sl_window_retitle(w, &g_launcher_items[i], g_copies[c].num);
+    }
+    sl_winpick_close(ctx);   // its app may have another place now
     if (retitled) sl_windows_theme_changed(ctx);   // the title bars are drawn again
     g_launcher_hover_index = (size_t)-1;
     g_launcher_ctx_open = 0u;
@@ -4565,6 +4846,7 @@ int sl_launcher_covers_point(const sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     if (g_launcher_ctx_open && g_launcher_ctx_w && g_launcher_ctx_h &&
         sl_point_in_rect(x, y, g_launcher_ctx_x, g_launcher_ctx_y, g_launcher_ctx_w, g_launcher_ctx_h))
         return 1;
+    if (sl_winpick_covers(x, y)) return 1;
     if (g_launcher_extra_width == 0u) return 0;
     sl_dock_layout_t L;
     sl_dock_layout(ctx, &L);
@@ -4683,8 +4965,13 @@ static int sl_dock_pin_place(sl_ctx_t *ctx, size_t item_index, size_t slot) {
 // The click on a dock tile, on its release: the app in front goes down
 // (minimized), as the dash of other desktops; otherwise it opens or comes up.
 static void sl_dock_tile_click(sl_ctx_t *ctx, size_t index) {
-    app_instance_t *app = sl_app_host_instance_peek_at(g_launcher_items[index].slot);
-    size_t w = app ? sl_window_index_for_task(app) : (size_t)-1;
+    if (sl_winpick_just_closed(index)) return;   // this click closed its windows' card
+    size_t all[SL_APP_WINDOWS_MAX], n = sl_item_windows(index, all, SL_APP_WINDOWS_MAX, 0);
+    if (n > 1u) {   // which one: the user says
+        sl_winpick_show(ctx, index);
+        return;
+    }
+    size_t w = n ? all[0] : sl_launcher_item_window(index);
     if (w != (size_t)-1 && w == g_focused_window && !g_windows[w].minimized &&
         !sl_window_is_closing(&g_windows[w])) {
         printf("starlight: window %s: minimized (dock)\n", g_windows[w].title);
@@ -4919,6 +5206,7 @@ uint8_t sl_launcher_manager_open(void) {
 // the dock's tiles and its fin.
 int sl_launcher_focus_items(sl_ctx_t *ctx, sl_focus_list_t *l) {
     if (!ctx || !l || !sl_dock_ready(ctx)) return 0;
+    if (sl_winpick_focus_items(l)) return 1;
     if (g_launcher_ctx_open) {
         uint32_t pad = sl_context_menu_pad(ctx), row_h = sl_context_menu_row_h(ctx);
         for (uint32_t r = 0u; r < g_launcher_ctx_rows; r++) {
@@ -5015,7 +5303,7 @@ size_t sl_windows_guide_apps(size_t *idx, size_t cap) {
 void sl_windows_guide_draw_app(sl_ctx_t *ctx, const sl_target_t *t, size_t win, int hi, int32_t x, int32_t y) {
     if (win >= g_window_count) return;
     for (size_t i = 0u; i < g_launcher_count; i++) {
-        if (g_launcher_items[i].instance && g_launcher_items[i].instance == g_windows[win].task) {
+        if (g_windows[win].task && sl_launcher_item_for_task(g_windows[win].task) == &g_launcher_items[i]) {
             if (hi) sl_dock_draw_tile(ctx, t, &g_launcher_items[i], 1, x - SL_DOCK_HI_OUT, y - SL_DOCK_HI_OUT, SL_DOCK_HI);
             else sl_dock_draw_tile(ctx, t, &g_launcher_items[i], 0, x, y, SL_DOCK_TILE);
             return;
@@ -5442,8 +5730,23 @@ void sl_windows_app_menu(sl_ctx_t *ctx) {
     printf("starlight: pad: menu of %s\n", item->title);
 }
 
+// The wheel pressed on a tile of the dock: another window of the app, if it
+// can have one; else the app, as a click.
+int sl_launcher_handle_middle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
+    if (!ctx || g_launcher_extra_width != 0u || !sl_dock_ready(ctx)) return 0;
+    sl_dock_layout_t L;
+    sl_dock_layout(ctx, &L);
+    size_t index = 0u;
+    if (L.count == 0u || !sl_dock_hit_tile(&L, x, y, &index)) return 0;
+    sl_launcher_context_close(ctx);
+    sl_winpick_close(ctx);
+    (void)sl_launcher_new_window(ctx, index);
+    return 1;
+}
+
 int sl_launcher_handle_right_click(sl_ctx_t *ctx, uint32_t x, uint32_t y) {
     if (!ctx) return 0;
+    sl_winpick_close(ctx);
     size_t index = 0u;
     if (sl_launcher_hit_test(ctx, x, y, &index)) {
         sl_launcher_context_open(ctx, index, x, y);
@@ -5490,7 +5793,7 @@ void sl_launcher_handle_hover(sl_ctx_t *ctx) {
         sl_dock_dirty_fin(ctx, &L);
     }
 
-    if (g_launcher_ctx_open) return;
+    if (g_launcher_ctx_open || sl_winpick_open()) return;
     size_t next = (size_t)-1;
     uint8_t in_mgr = 0u;
     // While an app is dragged no tile is raised (the others slide under it).
@@ -5602,11 +5905,14 @@ static void sl_dock_draw(sl_ctx_t *ctx) {
             sl_ui_ctx_surface(ctx, SL_UI_SURF_NEON_DOT, bx, ty - 6u, bw, 20u, 10u);
             sl_text_draw(&t, f, (int32_t)(bx + bw / 2u) - (int32_t)nw / 2, (int32_t)ty + 9, num, 0x11, 0x16, 0x26);
         }
-        // Left of the tile: a dot if the app is open, a bar if it is focused.
-        uint64_t bits = g_dock_indicators >> (2u * k);
-        if (k < 32u && (bits & 1u)) {
-            uint32_t ih = (bits & 2u) ? 24u : 6u;
-            sl_ui_ctx_surface(ctx, SL_UI_SURF_NEON_DOT, tx - 14u, ty + (SL_DOCK_TILE - ih) / 2u, 6u, ih, 3u);
+        // Left of the tile: a dot for each window, a bar for the one in front.
+        uint32_t marks = k < SL_DOCK_MAX ? g_dock_marks[k] & 3u : 0u, front = marks ? (uint32_t)g_dock_marks[k] >> 2 : 0u;
+        uint32_t all = marks ? marks * 6u + (marks - 1u) * SL_DOCK_MARK_GAP + (front ? 18u : 0u) : 0u;
+        uint32_t my = ty + (SL_DOCK_TILE - all) / 2u;
+        for (uint32_t m = 1u; m <= marks; m++) {
+            uint32_t ih = m == front ? 24u : 6u;
+            sl_ui_ctx_surface(ctx, SL_UI_SURF_NEON_DOT, tx - 14u, my, 6u, ih, 3u);
+            my += ih + SL_DOCK_MARK_GAP;
         }
     }
 
@@ -5818,7 +6124,7 @@ static void sl_dock_label_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t
 
 void sl_dock_label_render(sl_ctx_t *ctx) {
     if (!ctx || !sl_dock_ready(ctx) || g_launcher_hover_index == (size_t)-1 || g_dock_hover_in_mgr) return;
-    if (sl_hub_on()) return;   // Artemis (or its app in full screen) is over the dock: no name of a tile
+    if (sl_hub_on() || sl_winpick_open()) return;   // Artemis over the dock, or the app's windows where its name goes
     sl_dock_layout_t L;
     sl_dock_layout(ctx, &L);
     char label[26];

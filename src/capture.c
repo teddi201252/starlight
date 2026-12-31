@@ -211,6 +211,32 @@ static int sl_cap_window_src(const sl_window_t *win, sl_cap_src_t *s) {
     return 1;
 }
 
+int sl_capture_window_thumb(const sl_ctx_t *ctx, const sl_window_t *win, uint32_t *dst, uint32_t tw, uint32_t th) {
+    sl_cap_src_t s;
+    if (!ctx || !dst || !tw || !th || !sl_cap_window_src(win, &s)) return 0;
+    // only what the app draws, not the title bar and the frame kept with it
+    sl_win_rect_t in = sl_window_inside(win);
+    uint32_t bx, by, bw, bh;
+    sl_window_body_rect(win, &bx, &by, &bw, &bh);
+    if ((int64_t)bx >= in.x && (int64_t)by >= in.y) {
+        uint32_t dx = (uint32_t)((int64_t)bx - in.x), dy = (uint32_t)((int64_t)by - in.y);
+        if (bw && bh && dx + bw <= s.w && dy + bh <= s.h) {
+            s.px += (size_t)dy * s.stride + (size_t)dx * ctx->bytespp;
+            s.w = bw;
+            s.h = bh;
+        }
+    }
+    uint32_t w = s.w, h = (uint32_t)((uint64_t)s.w * th / tw);   // the box's shape, as much of the window as it holds
+    if (h > s.h) {
+        h = s.h;
+        w = (uint32_t)((uint64_t)s.h * tw / th);
+    }
+    if (!w || !h) return 0;
+    sl_cap_thumb(s.px, s.stride, ctx->bytespp, w, h, dst, tw, tw, th);
+    for (size_t i = 0u; i < (size_t)tw * th; i++) dst[i] |= 0xFF000000u;
+    return 1;
+}
+
 static int sl_cap_screen_src(const sl_ctx_t *ctx, sl_cap_src_t *s) {
     if (!ctx || !ctx->frame || !ctx->fb.width || !ctx->fb.height) return 0;
     s->px = ctx->frame;
