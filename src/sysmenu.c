@@ -247,6 +247,7 @@ static void sm_power_now(sl_ctx_t *ctx, int reboot) {
     if (reboot) (void)peos_reboot();
     else (void)peos_poweroff();
     printf("[STARLIGHT] the firmware did not %s\n", reboot ? "reboot" : "power off");
+    sm_dirty_all(ctx);   // the closing was on the screen
     // The windows are gone already: say what to do, not an empty desktop.
     sl_notify_post(ctx, sl_tr("notify.system"), sl_tr(reboot ? "power.failed_restart" : "power.failed_off"));
 }
