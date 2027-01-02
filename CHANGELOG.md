@@ -4,6 +4,7 @@ All notable changes to this module are documented in this file.
 
 ## [Unreleased]
 - More windows of the same app: "New window" in the dock's menu and with the wheel, a mark for each, a card to choose among them; an app says it can (SLUI SDK 1.0.49), a program in the terminal always can
+- A window an app opens itself, its program once more with a word of its own (SLUI SDK 1.0.51); the folders an app's `paths` names in `/games` and `/starlight/config/private` are made before it starts
 
 ## [0.22.0] - 2026-12-10
 - Mouse gestures: Caps held and the pointer drawn, the trail and its sign, the actions, the gestures sent to an app that records them (Settings, Tips)

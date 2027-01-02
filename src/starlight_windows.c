@@ -169,6 +169,10 @@ typedef struct {
     uint32_t num;
     app_instance_t *task;
     char bundle[256];
+    // one the app opened itself ("HOST NEW_WINDOW"): who, its word, its title
+    void *by;
+    int64_t by_pid;
+    char word[128], title[64];
 } sl_copy_t;
 #define SL_COPIES_MAX 48u
 static sl_copy_t g_copies[SL_COPIES_MAX];
@@ -3141,7 +3145,8 @@ static int sl_launcher_prespawn(size_t slot) {
         if (g_copies[c].slot != slot) continue;
         size_t i = sl_launcher_find_bundle(g_copies[c].bundle);
         return i == (size_t)-1 || (sl_launcher_reload_manifest(&g_launcher_items[i]) &&
-                                   sl_app_host_slot_copy(slot, g_launcher_items[i].slot));
+                                   sl_app_host_slot_copy(slot, g_launcher_items[i].slot) &&
+                                   (!g_copies[c].word[0] || sl_app_host_slot_add_arg(slot, g_copies[c].word)));
     }
     return 1;
 }
@@ -3226,8 +3231,11 @@ static void sl_copies_window_gone(const app_instance_t *task) {
     for (size_t c = 0u; c < g_copy_n; c++) {
         if (g_copies[c].task != task) continue;
         size_t slot = g_copies[c].slot;
+        void *by = g_copies[c].by;
+        int64_t by_pid = g_copies[c].by_pid;
         sl_copy_drop(c);
         sl_copy_release(slot);
+        if (by) sl_app_host_tell_window(by, by_pid, 0);
         return;
     }
     sl_launcher_item_t *item = sl_launcher_item_for_task(task);
@@ -3299,6 +3307,7 @@ void sl_launcher_tile_raise(sl_ctx_t *ctx, size_t item) {
 // Another window of the app: the same program once more, with a slot of its
 // own. An app that is not open opens; one that cannot be open twice comes in
 // front.
+static int sl_launcher_add_window(sl_ctx_t *ctx, size_t index, const sl_copy_t *own);
 int sl_launcher_new_window(sl_ctx_t *ctx, size_t index) {
     if (!ctx || index >= g_launcher_count) return 0;
     size_t w[SL_APP_WINDOWS_MAX], n = sl_item_windows(index, w, SL_APP_WINDOWS_MAX, 0);
@@ -3311,6 +3320,14 @@ int sl_launcher_new_window(sl_ctx_t *ctx, size_t index) {
         sl_launcher_window_front(ctx, g_windows[top].serial);
         return 1;
     }
+    return sl_launcher_add_window(ctx, index, NULL);
+}
+
+// own: one the app asked for itself (by, its word and its title), or NULL.
+static int sl_launcher_add_window(sl_ctx_t *ctx, size_t index, const sl_copy_t *own) {
+    size_t w[SL_APP_WINDOWS_MAX], n = sl_item_windows(index, w, SL_APP_WINDOWS_MAX, 0);
+    if (n == 0u || n >= SL_APP_WINDOWS_MAX || g_copy_n >= SL_COPIES_MAX) return 0;
+    sl_launcher_item_t *item = &g_launcher_items[index];
     uint32_t num = 1u;   // the first number none of them has
     for (uint8_t again = 1u; again;) {
         again = item->num == num || (num == 1u && item->num == 0u);
@@ -3321,7 +3338,8 @@ int sl_launcher_new_window(sl_ctx_t *ctx, size_t index) {
     size_t slot = g_copy_free_n ? g_copy_free[--g_copy_free_n] : sl_app_host_next_slot_index();
     if (!sl_app_host_slot_copy(slot, item->slot)) return 0;
     sl_copy_t *c = &g_copies[g_copy_n++];   // before it starts: the hook that reads its app.ini again looks here
-    peos_memset(c, 0, sizeof(*c));
+    if (own) *c = *own;
+    else peos_memset(c, 0, sizeof(*c));
     c->slot = slot;
     c->num = num;
     sl_copy_str(c->bundle, sizeof(c->bundle), item->bundle_path);
@@ -3337,6 +3355,34 @@ int sl_launcher_new_window(sl_ctx_t *ctx, size_t index) {
         return 0;
     }
     return 1;
+}
+
+static size_t sl_copy_own(const void *by, int64_t by_pid) {
+    for (size_t c = 0u; c < g_copy_n; c++)
+        if (g_copies[c].by == by && g_copies[c].by_pid == by_pid) return c;
+    return (size_t)-1;
+}
+
+int sl_windows_open_own(sl_ctx_t *ctx, void *by, int64_t by_pid, const char *word, const char *title) {
+    if (!ctx || !by || sl_copy_own(by, by_pid) != (size_t)-1) return 0;
+    sl_launcher_item_t *item = NULL;
+    for (size_t i = 0u; i < g_window_count && !item; i++)
+        if (g_windows[i].task && g_windows[i].task->userdata == by) item = sl_launcher_item_for_task(g_windows[i].task);
+    if (!item) return 0;
+    sl_copy_t own;
+    peos_memset(&own, 0, sizeof(own));
+    own.by = by;
+    own.by_pid = by_pid;
+    sl_copy_str(own.word, sizeof(own.word), word);
+    sl_copy_str(own.title, sizeof(own.title), title);
+    if (!sl_launcher_add_window(ctx, (size_t)(item - g_launcher_items), &own)) return 0;
+    sl_app_host_tell_window(by, by_pid, 1);
+    return 1;
+}
+
+void sl_windows_close_own(sl_ctx_t *ctx, const void *by, int64_t by_pid) {
+    size_t c = sl_copy_own(by, by_pid);
+    if (ctx && c != (size_t)-1) sl_windows_close_task(ctx, g_copies[c].task);
 }
 
 static int sl_windows_open_launcher_item(sl_ctx_t *ctx, size_t launcher_index) {
@@ -3415,6 +3461,8 @@ static int sl_launcher_make_window(sl_ctx_t *ctx, sl_launcher_item_t *item, app_
         return 0;
     }
     sl_item_title(item, num, win.title, sizeof(win.title));
+    for (size_t c = 0u; c < g_copy_n; c++)
+        if (g_copies[c].task == app && g_copies[c].title[0]) sl_copy_str(win.title, sizeof(win.title), g_copies[c].title);
     // The limits of a resize: app.ini's min_width/min_height (else its
     // width/height: the size its layout was made for), max_*, resizable.
     {
@@ -3681,6 +3729,8 @@ static void sl_launcher_release_items(sl_launcher_item_t *items, size_t count) {
 static uint8_t sl_window_retitle(size_t w, const sl_launcher_item_t *item, uint32_t num) {
     char title[sizeof(g_windows[0].title)];
     sl_item_title(item, num, title, sizeof(title));
+    for (size_t c = 0u; c < g_copy_n; c++)
+        if (g_copies[c].task == g_windows[w].task && g_copies[c].title[0]) sl_copy_str(title, sizeof(title), g_copies[c].title);
     if (strcmp(g_windows[w].title, title) == 0) return 0u;
     sl_copy_str(g_windows[w].title, sizeof(g_windows[w].title), title);
     return 1u;

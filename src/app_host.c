@@ -286,6 +286,7 @@ typedef struct {
     char open_lend[PEOS_PATH_MAX_PREFIX];   // that file, to lend it when it listens ("" no)
     uint8_t widget;      // a widget on the desktop, not the app's window
     uint8_t copy;        // another window of an app whose first one is in its own slot
+    uint8_t own;         // one the app opened itself ("HOST NEW_WINDOW"): it ends with its program
 } orbit_slot_cfg_t;
 
 typedef struct {
@@ -404,6 +405,7 @@ typedef struct {
     // not answer (no frame) within ORBIT_CLOSE_FORCE_NS is closed at the next try.
     uint8_t close_guard;
     char widget_opens[PEOS_PATH_MAX];   // "HOST WIDGET_OPENS file" (SLUI SDK 1.0.46): what a click on the widget opens
+    uint8_t close_window_asked; // "HOST CLOSE_WINDOW": the window this app opened closes, at the next round
     uint8_t minimize_asked;     // "HOST MINIMIZE" (SLUI SDK 1.0.23): its window to the dock, at the next round
     uint32_t caret_sent_id, caret_sent_pos, caret_sent_anchor;   // the last TEXT_CARET told
     // The tip of the control under the mouse (SLUI SDK 1.0.18, TOOLTIP):
@@ -469,6 +471,8 @@ static sl_ctx_t *g_host_ctx = NULL;
 static uint8_t g_reload_display_requested = 0u;
 static uint8_t g_reload_theme_requested = 0u;
 static uint8_t g_open_app_requested = 0u;
+static void *g_new_window_by = NULL;          // "HOST NEW_WINDOW": the app that asked, until the next round
+static char g_new_window_word[128], g_new_window_title[64];
 static void *g_open_app_by = NULL;             // the app that asked, NULL: Starlight itself
 static char g_open_app_bundle_path[256];
 static char g_open_app_file[PEOS_PATH_MAX];   // with OPEN_FILE: what the app is to open ("" for none)
@@ -2587,6 +2591,34 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
             shell->pixels.quiet_line = 1u;
             return 1;
         }
+        // "HOST NEW_WINDOW <word> <title>", "HOST CLOSE_WINDOW" (SLUI SDK 1.0.51)
+        if (orbit_token_is(host_tok, host_len, "NEW_WINDOW")) {
+            const char *wt = NULL;
+            size_t wl = 0u;
+            shell->pixels.quiet_line = 1u;
+            int ok = orbit_next_token(&p, &wt, &wl) && wl && wl < sizeof(g_new_window_word);
+            for (size_t i = 0u; ok && i < wl; i++) {
+                char c = wt[i];
+                ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr("-_.:/", c) != NULL;
+            }
+            const char *no = !ok ? "it asked badly" : !orbit_in_front(shell) ? "not the window in front"
+                             : g_new_window_by ? "another one is opening" : NULL;
+            if (no) {
+                printf("starlight: new window: \"%s\" asked: %s\n", shell->title, no);
+                sl_app_host_tell_window(shell, shell->child_pid, 0);
+                return 1;
+            }
+            memcpy(g_new_window_word, wt, wl);
+            g_new_window_word[wl] = '\0';
+            orbit_copy_unescaped(g_new_window_title, sizeof(g_new_window_title), orbit_skip_spaces(p));
+            g_new_window_by = shell;
+            return 1;
+        }
+        if (orbit_token_is(host_tok, host_len, "CLOSE_WINDOW")) {
+            shell->pixels.quiet_line = 1u;
+            shell->close_window_asked = 1u;
+            return 1;
+        }
         if (orbit_token_is(host_tok, host_len, "GESTURE_RECORD")) {
             uint32_t on = 0u;
             if (!orbit_parse_u32(&p, &on)) {
@@ -4234,6 +4266,14 @@ static int orbit_spawn_process(orbit_shell_t *shell) {
         shell->scope_n = (uint32_t)count;
         memcpy(shell->scope, grants, count * sizeof(grants[0]));
     }
+    // The folders of its own its manifest names are there when it starts: it
+    // may not make the ones above them (/games, /starlight/config/private).
+    for (uint32_t i = 0u; shell->scoped && i < shell->scope_n; i++) {
+        const char *dir = shell->scope[i].prefix;
+        if ((shell->scope[i].rights & PEOS_PATH_WRITE) &&
+            (!strncmp(dir, "/games/", 7u) || !strncmp(dir, "/starlight/config/private/", 26u)))
+            (void)peos_mkdir_p(dir, peos_strlen(dir));
+    }
     int64_t pid = peos_spawnv(path, peos_strlen(path), arg,
                               child_stdin_rd, child_stdout_wr, child_stdout_wr);
 
@@ -4451,7 +4491,9 @@ static uint8_t orbit_poll_output(orbit_shell_t *shell) {
             // Its window goes too when it ended well (0: the app quit, as from
             // its own menu) or from outside (SYS_PROC_KILL: 137); after an
             // error it stays, with what the app wrote and Enter to restart.
-            if (app && (status == 0 || status == 137)) shell->ended = 1u;
+            // One the app opened itself goes however it ended: the app tells.
+            if (shell->slot_index < g_orbit_slot_count && g_orbit_cfg[shell->slot_index].own) shell->ended = 1u;
+            else if (app && (status == 0 || status == 137)) shell->ended = 1u;
             else if (app) {
                 shell->crashed = 1u;
                 printf("[STARLIGHT] %s ended with an error (status %d): its lines above\n", shell->title, status);
@@ -7407,7 +7449,7 @@ void sl_app_host_wake(void) {
     uint64_t now = sl_frame_time_ns();
     if (g_orbit_reap_count) sl_wake_at(now + 100000000ull);   // reaped again in a while
     // Asked by a line read this frame: done at the next one.
-    if (g_reload_display_requested || g_reload_theme_requested || g_open_app_requested) sl_wake_at(now + 1000000ull);
+    if (g_reload_display_requested || g_reload_theme_requested || g_open_app_requested || g_new_window_by) sl_wake_at(now + 1000000ull);
     for (size_t i = 0u; i < g_orbit_slot_count; i++) {
         const orbit_shell_t *shell = g_orbit[i];
         if (!shell || !shell->initialized) continue;
@@ -7473,11 +7515,21 @@ void sl_app_host_tick(sl_ctx_t *ctx) {
         g_open_app_file[0] = '\0';
         g_open_app_by = NULL;
     }
+    if (g_new_window_by) {
+        orbit_shell_t *by = (orbit_shell_t *)g_new_window_by;
+        g_new_window_by = NULL;
+        if (by->child_pid > 0 && !sl_windows_open_own(ctx, by, by->child_pid, g_new_window_word, g_new_window_title))
+            sl_app_host_tell_window(by, by->child_pid, 0);
+    }
     uint64_t now = peos_time_ns();
     for (size_t i = 0u; i < g_orbit_slot_count; i++) {
         orbit_shell_t *shell = g_orbit[i];
         if (!shell) continue;
         if (!shell->initialized) continue;
+        if (shell->close_window_asked) {
+            shell->close_window_asked = 0u;
+            sl_windows_close_own(ctx, shell, shell->child_pid);
+        }
         shell->ui.double_click_ms = g_orbit_double_click_ms;
         if (shell->body_changed) {
             shell->body_changed = 0u;
@@ -7918,11 +7970,31 @@ int sl_app_host_slot_copy(size_t index, size_t from) {
     g_orbit_cfg[index] = g_orbit_cfg[from];   // the same program, rights and folders
     g_orbit_cfg[index].widget = 0u;
     g_orbit_cfg[index].copy = 1u;
+    g_orbit_cfg[index].own = 0u;
     g_orbit_cfg[index].open_pending = 0u;
     g_orbit_cfg[index].open_file[0] = '\0';
     g_orbit_cfg[index].open_lend[0] = '\0';
     if (g_orbit[index] && !g_orbit[index]->initialized) orbit_cfg_apply_to_shell(index);
     return 1;
+}
+
+int sl_app_host_slot_add_arg(size_t index, const char *word) {
+    if (index >= g_orbit_slot_count || !word || !word[0]) return 0;
+    char *args = g_orbit_cfg[index].exec_args;
+    size_t n = peos_strlen(args), k = peos_strlen(word);
+    if (n + k + 2u > sizeof(g_orbit_cfg[index].exec_args)) return 0;
+    if (n) args[n++] = ' ';
+    memcpy(args + n, word, k + 1u);
+    g_orbit_cfg[index].own = 1u;
+    if (g_orbit[index] && !g_orbit[index]->initialized) orbit_cfg_apply_to_shell(index);
+    return 1;
+}
+
+void sl_app_host_tell_window(void *opener, int64_t opener_pid, int open) {
+    orbit_shell_t *shell = (orbit_shell_t *)opener;
+    if (!shell || shell->child_pid <= 0 || shell->child_pid != opener_pid || shell->child_stdin_fd < 0 || !shell->ui.host_hello_sent) return;
+    const char *msg = open ? "@SLUI EVENT WINDOW 1\n" : "@SLUI EVENT WINDOW 0\n";
+    (void)peos_fwrite((uint64_t)shell->child_stdin_fd, msg, peos_strlen(msg));
 }
 
 void sl_app_host_slot_set_main(size_t index) {

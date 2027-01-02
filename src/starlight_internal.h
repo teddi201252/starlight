@@ -102,6 +102,10 @@ int sl_launcher_handle_middle_click(sl_ctx_t *ctx, uint32_t x, uint32_t y);   //
 size_t sl_launcher_windows(size_t item, sl_window_t **out, size_t cap);
 int sl_launcher_may_new(size_t item);            // it can have one more
 int sl_launcher_new_window(sl_ctx_t *ctx, size_t item);
+// A window of its own that an app asks for ("HOST NEW_WINDOW"): by is its
+// app_host userdata. One at a time for each app; close_own closes it.
+int sl_windows_open_own(sl_ctx_t *ctx, void *by, int64_t by_pid, const char *word, const char *title);
+void sl_windows_close_own(sl_ctx_t *ctx, const void *by, int64_t by_pid);
 void sl_launcher_window_front(sl_ctx_t *ctx, uint32_t serial);
 void sl_launcher_window_close(sl_ctx_t *ctx, uint32_t serial);   // as its button: the app may ask first
 int sl_launcher_tile_place(sl_ctx_t *ctx, size_t item, uint32_t *right, uint32_t *mid_y);   // the dock's right edge, the tile's middle

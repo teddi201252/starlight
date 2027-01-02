@@ -46,6 +46,11 @@ size_t sl_app_host_slot_of_bundle(const char *bundle_path);
 // ("HOST MANY_WINDOWS 1"), or it is a program in the terminal.
 int sl_app_host_slot_copy(size_t index, size_t from);
 void sl_app_host_slot_set_main(size_t index);
+// One that the app itself opened ("HOST NEW_WINDOW", SLUI SDK 1.0.51): one
+// word more at the end of its arguments; the app that opened it is told when
+// it is open (1), and when it is not or is gone (0).
+int sl_app_host_slot_add_arg(size_t index, const char *word);
+void sl_app_host_tell_window(void *opener, int64_t opener_pid, int open);
 int sl_app_host_many_windows(const void *userdata);
 void sl_app_host_give_file(const char *bundle_path, const char *file, const void *by);
 // ---- an app's folders (docs/release-1.0.0-plan.md, phase 21, question 16)
