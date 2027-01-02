@@ -642,6 +642,23 @@ int sl_input_poll(sl_ctx_t *ctx, sl_input_frame_t *out) {
             abs[0] = (int32_t)sl_upscale_to_logical_x(&ctx->upscale, abs[0]);
             abs[1] = (int32_t)sl_upscale_to_logical_y(&ctx->upscale, abs[1]);
         }
+        // A tablet says where it is, not how far it went: that is from the last place.
+        static int32_t last_abs[2];
+        static uint8_t abs_known;
+        int32_t went_x = mev.dx, went_y = mev.dy;
+        if (has_abs) {
+            if (abs_known) {
+                went_x += abs[0] - last_abs[0];
+                went_y += abs[1] - last_abs[1];
+            }
+            last_abs[0] = abs[0] + mev.dx;
+            last_abs[1] = abs[1] + mev.dy;
+            abs_known = 1u;
+        }
+        if (ctx->pointer_locked) {   // it stays where it is (app_host.c sends the motion on)
+            has_abs = 0u;
+            mev.dx = mev.dy = 0;
+        }
         int64_t nx = (has_abs ? (int64_t)abs[0] : (int64_t)ctx->cursor_x) + (int64_t)mev.dx;
         int64_t ny = (has_abs ? (int64_t)abs[1] : (int64_t)ctx->cursor_y) + (int64_t)mev.dy;
 
@@ -656,6 +673,10 @@ int sl_input_poll(sl_ctx_t *ctx, sl_input_frame_t *out) {
         if (has_abs) {
             out->mouse_dx = (int32_t)ctx->cursor_x - (int32_t)old_x;
             out->mouse_dy = (int32_t)ctx->cursor_y - (int32_t)old_y;
+        }
+        if (ctx->pointer_locked) {
+            out->mouse_dx = went_x;
+            out->mouse_dy = went_y;
         }
 
         out->mouse_buttons = mev.buttons;
@@ -676,6 +697,7 @@ int sl_input_poll(sl_ctx_t *ctx, sl_input_frame_t *out) {
 
         uint8_t buttons_changed = (mev.buttons != g_prev_mouse_buttons) ? 1u : 0u;
         out->mouse_updated = (out->mouse_moved ||
+                              (ctx->pointer_locked && (out->mouse_dx || out->mouse_dy)) ||
                               buttons_changed ||
                               out->mouse_wheel_x != 0 ||
                               out->mouse_wheel_y != 0) ? 1u : 0u;

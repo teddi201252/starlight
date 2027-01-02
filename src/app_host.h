@@ -145,6 +145,8 @@ int sl_app_host_text_line(const void *userdata, char *out, uint32_t cap, uint32_
 // The app holds the pointer (a game hid it over its pixels, a press is
 // followed): no mouse gestures (gesture.c).
 int sl_app_host_holds_pointer(const void *userdata);
+// The app asked to hold the pointer over its pixels (SLUI_CURSOR_LOCKED).
+int sl_app_host_locks_pointer(const void *userdata);
 // The app records gestures (Settings, "HOST GESTURE_RECORD 1"): a gesture
 // drawn while its window is in front goes to it (GESTURE event, the shape as
 // peos/gesture.h's text), not to its action.

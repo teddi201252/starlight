@@ -28,6 +28,7 @@ typedef struct {
     uint8_t clip_enabled;
     uint8_t hub_at_start;       // settings.cfg hub_at_start=1: Artemis once Starlight is up
     uint8_t cursor_hidden;    // the controller's cross in use: no pointer (gamepad.h)
+    uint8_t pointer_locked;   // held by the app in front (SLUI_CURSOR_LOCKED): only its motion goes on
     uint8_t pad_log_pos;      // the controller's stick just stopped: its position to the log
     uint8_t pad_dirs[16];     // the cross's presses for the ring this frame (focus.h)
     uint8_t pad_ndirs;

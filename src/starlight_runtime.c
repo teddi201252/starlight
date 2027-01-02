@@ -1372,8 +1372,31 @@ void sl_cursor_update(sl_ctx_t *ctx) {
     sl_cursor_set(ctx, (sl_cursor_kind_t)k);
 }
 
+// The pointer held by the app in front (SLUI_CURSOR_LOCKED): while its window
+// has the focus, its pixels are shown and no menu or panel of Starlight's is
+// open. The pointer waits in the middle of the pixels, where a click is the
+// app's. Looked at before every frame's input: what ends it gives it back.
+static void sl_pointer_lock_update(sl_ctx_t *ctx) {
+    const sl_window_t *w = sl_window_get_focused();
+    int32_t x = 0, y = 0;
+    uint32_t pw = 0u, ph = 0u;
+    uint8_t on = w && !w->minimized && w->task && w->task->userdata && !g_drag_active && !sl_windows_resizing() &&
+                 sl_app_host_pixels_view(w->task->userdata, &x, &y, &pw, &ph) && pw && ph &&
+                 sl_app_host_locks_pointer(w->task->userdata) && !sl_shot_active() && !sl_focus_modal(ctx);
+    if (on == ctx->pointer_locked) return;
+    ctx->pointer_locked = on;
+    if (on) {
+        int64_t cx = (int64_t)x + pw / 2u, cy = (int64_t)y + ph / 2u;
+        sl_sw_cursor_dirty(ctx);
+        if (cx >= 0 && cx < (int64_t)ctx->fb.width) ctx->cursor_x = (uint32_t)cx;
+        if (cy >= 0 && cy < (int64_t)ctx->fb.height) ctx->cursor_y = (uint32_t)cy;
+    }
+    printf("starlight: the pointer is %s\n", on ? "held by the app in front" : "free again");
+}
+
 int sl_handle_input(sl_ctx_t *ctx) {
     sl_input_frame_t input;
+    sl_pointer_lock_update(ctx);
     uint8_t clipboard_changed = 0u;
     uint8_t clipboard_full_redraw = 0u;
     if (sl_input_poll(ctx, &input) < 0) return 1;

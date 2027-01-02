@@ -441,6 +441,7 @@ typedef struct {
     uint8_t many_windows;       // "HOST MANY_WINDOWS 1" (SLUI SDK 1.0.49): it can be open more than once
     int64_t child_stdin_fd;
     int64_t child_stdout_fd;
+    uint64_t out_ended_ns;      // its output closed (a big program still ending): no longer waited for, 0 while open
     uint64_t next_poll_ns;
     uint8_t enabled;
     char title[ORBIT_TITLE_CHARS];
@@ -1141,8 +1142,10 @@ static void orbit_pixels_request(orbit_shell_t *shell, uint32_t w, uint32_t h) {
         // right after opening it from the dock); a larger surface keeps it.
         uint8_t focused = px->base ? px->focused : (uint8_t)(shell->ui.ui.focused_id == 0u);
         if (!px->base || px->len < need) {
+            uint8_t cursor = px->cursor;   // the pointer asked for stays (a game gone full screen)
             orbit_pixels_free(shell);
             px->focused = focused;
+            px->cursor = cursor;
             int64_t id = peos_shm_create(need);
             peos_shm_map_t map;
             if (id > 0 && peos_shm_map((uint64_t)id, &map) == 0 && map.addr && map.len >= need &&
@@ -2121,6 +2124,16 @@ static void orbit_send_ui_event_pointer(orbit_shell_t *shell, uint32_t kind, int
     if (n > 0) (void)peos_fwrite((uint64_t)shell->child_stdin_fd, msg, (size_t)n);
 }
 
+// How far the mouse went while the app holds the pointer: a POINTER line of
+// kind 5, its two numbers signed in 32 bits (written as unsigned ones).
+static void orbit_send_ui_event_motion(orbit_shell_t *shell, int32_t dx, int32_t dy, uint32_t buttons, uint32_t mods) {
+    if (!shell || shell->child_stdin_fd < 0) return;
+    char msg[96];
+    int n = snprintf(msg, sizeof(msg), "@SLUI EVENT POINTER 5 %u %u %u %u 0\n", (unsigned)dx, (unsigned)dy,
+                     (unsigned)buttons, (unsigned)mods);
+    if (n > 0) (void)peos_fwrite((uint64_t)shell->child_stdin_fd, msg, (size_t)n);
+}
+
 // CLIPCMD copy|paste: Caps+A or Caps+S while the pixels have the keyboard
 // (SLUI SDK 1.0.10). What there is to copy, and where to paste, is the app's:
 // it answers with HOST CLIPBOARD_COPY, or asks with HOST CLIPBOARD_GET.
@@ -2623,9 +2636,9 @@ static int orbit_ui_handle_line(orbit_shell_t *shell, const char *line) {
                 return 1;
             }
             uint8_t was = shell->pixels.cursor;
-            shell->pixels.cursor = (uint8_t)(kind <= 3u ? kind : 0u);   // 3: none (SLUI SDK 1.0.15)
+            shell->pixels.cursor = (uint8_t)(kind <= 4u ? kind : 0u);   // 3: none (SLUI SDK 1.0.15); 4: held (1.0.50)
             if (shell->pixels.cursor != was) {   // in the log: which pointer a game asks for, when
-                static const char *const k_names[4] = { "arrow\n", "hand\n", "text\n", "none\n" };
+                static const char *const k_names[5] = { "arrow\n", "hand\n", "text\n", "none\n", "held\n" };
                 peos_puts("starlight: an app's pointer over its pixels: ");
                 peos_puts(k_names[shell->pixels.cursor]);
             }
@@ -4236,6 +4249,7 @@ static int orbit_spawn_process(orbit_shell_t *shell) {
     shell->child_pid = pid;
     shell->child_stdin_fd = parent_stdin_wr;
     shell->child_stdout_fd = parent_stdout_rd;
+    shell->out_ended_ns = 0u;
     shell->ui.host_hello_sent = 0u;
     shell->ui.hello_seen = 0u;
     shell->ui.client_proto_ver = 0u;
@@ -4413,6 +4427,9 @@ static uint8_t orbit_poll_output(orbit_shell_t *shell) {
             break;
         }
         if (n == 0u) {
+            // Nothing, though it woke the desktop: closed, and readable for
+            // ever from now on (sl_app_host_wake looks for the end instead).
+            if (i == 0u && !shell->out_ended_ns && sl_wake_fd_ready(shell->child_stdout_fd)) shell->out_ended_ns = peos_time_ns();
             break;
         }
         changed = 1u;
@@ -4427,6 +4444,8 @@ static uint8_t orbit_poll_output(orbit_shell_t *shell) {
         uint64_t w = peos_waitpid_flags((uint64_t)shell->child_pid, &status, PEOS_WAIT_NOHANG);
         if (w == (uint64_t)shell->child_pid) {
             uint8_t app = shell->ui.enabled;   // an app with its own window, not the terminal
+            uint64_t late = shell->out_ended_ns ? peos_time_ns() - shell->out_ended_ns : 0u;
+            if (late > 200000000ull) printf("starlight: %s took %u ms to end\n", shell->title, (unsigned)(late / 1000000u));
             orbit_mark_child_exited(shell);
             shell->pixels.other_line = 1u;   // drawn whole: it is gone
             // Its window goes too when it ended well (0: the app quit, as from
@@ -4740,6 +4759,8 @@ static void orbit_pixels_mouse(sl_ctx_t *ctx, orbit_shell_t *shell, const sl_inp
     uint8_t inside = (mx >= 0 && my >= 0 && (uint32_t)mx < px->view_w && (uint32_t)my < px->view_h) ? 1u : 0u;
     uint32_t buttons = frame->mouse_buttons & 0x07u;
     uint32_t mods = orbit_mod_mask(shell);
+    if (ctx->pointer_locked && px->cursor == 4u && (frame->mouse_dx || frame->mouse_dy))
+        orbit_send_ui_event_motion(shell, frame->mouse_dx, frame->mouse_dy, buttons, mods);
     uint8_t pressed = (frame->mouse_left_pressed || frame->mouse_right_pressed) ? 1u : 0u;
     uint8_t released = (frame->mouse_left_released || frame->mouse_right_released) ? 1u : 0u;
     if (pressed) {
@@ -5783,6 +5804,8 @@ int sl_app_host_cursor(const sl_window_t *win, const void *userdata, uint32_t x,
         case ORBIT_UI_CMD_SCROLL_V:
         case ORBIT_UI_CMD_PIXELS: {   // the app's own pixels: the pointer it asked for
             static const int k_kinds[4] = { SL_CUR_ARROW, SL_CUR_HAND, SL_CUR_TEXT, SL_CUR_NONE };
+            if (shell->pixels.cursor == 4u)   // asked for, and held only in front (sl_pointer_lock_update)
+                return shell->ui.ui.ctx && shell->ui.ui.ctx->pointer_locked ? SL_CUR_NONE : SL_CUR_ARROW;
             return k_kinds[shell->pixels.cursor <= 3u ? shell->pixels.cursor : 0u];
         }
         case ORBIT_UI_CMD_SURF:
@@ -6082,7 +6105,12 @@ void sl_app_host_send_gesture(void *userdata, const char *shape) {
 int sl_app_host_holds_pointer(const void *userdata) {
     const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
     if (!shell || !shell->initialized) return 0;
-    return (shell->pixels.shown && shell->pixels.cursor == 3u) || shell->press_captured || shell->pixels.captured;
+    return (shell->pixels.shown && shell->pixels.cursor >= 3u) || shell->press_captured || shell->pixels.captured;
+}
+
+int sl_app_host_locks_pointer(const void *userdata) {
+    const orbit_shell_t *shell = (const orbit_shell_t *)userdata;
+    return shell && shell->initialized && shell->child_pid > 0 && shell->pixels.base && shell->pixels.shown && shell->pixels.cursor == 4u;
 }
 
 int sl_app_host_mark_field(void *userdata, const sl_input_frame_t *frame) {
@@ -7383,7 +7411,8 @@ void sl_app_host_wake(void) {
     for (size_t i = 0u; i < g_orbit_slot_count; i++) {
         const orbit_shell_t *shell = g_orbit[i];
         if (!shell || !shell->initialized) continue;
-        if (shell->child_pid > 0 && shell->child_stdout_fd >= 0) sl_wake_fd(shell->child_stdout_fd);
+        if (shell->child_pid > 0 && shell->out_ended_ns) sl_wake_at(now + 20000000ull);   // ended soon
+        else if (shell->child_pid > 0 && shell->child_stdout_fd >= 0) sl_wake_fd(shell->child_stdout_fd);
         if (shell->body_changed || shell->veil_changed || shell->ended ||
             (g_orbit_cfg[i].open_pending && shell->ui.enabled)) sl_wake_at(now + 1000000ull);
         if (shell->tip_hover && !shell->tip_shown && !shell->tip_off) sl_wake_at(shell->tip_since_ns + ORBIT_TIP_DELAY_NS);
